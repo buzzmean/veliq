@@ -27,6 +27,7 @@ type FleetCohort struct {
 }
 
 type FleetRegistryNode struct {
+	Maintenance     bool                    `json:"idle_drain_maintenance,omitempty"`
 	ID              string                  `json:"relay_id"`
 	Address         string                  `json:"address"`
 	Legacy          bool                    `json:"legacy,omitempty"`
@@ -439,6 +440,20 @@ func changeFleetNode(ctx context.Context, tx pgx.Tx, n FleetRegistryNode, cohort
 	if err != nil && !missing {
 		return err
 	}
+	if n.Maintenance {
+		if missing {
+			return ErrFleetRegistryConflict
+		}
+		version, err := readFleetVersion(ctx, tx)
+		if err != nil {
+			return err
+		}
+		next, err := reviewFleetDrainMaintenance(n, current, cohort, version, time.Now())
+		if err != nil {
+			return err
+		}
+		return writeFleetMeta(ctx, tx, n.ID, &next)
+	}
 	if missing || current.Fleet == nil {
 		if len(nodes) >= security.FleetMaxCandidates {
 			return ErrFleetRegistryConflict
@@ -478,4 +493,43 @@ func changeFleetNode(ctx context.Context, tx pgx.Tx, n FleetRegistryNode, cohort
 		return ErrFleetRegistryConflict
 	}
 	return writeFleetMeta(ctx, tx, n.ID, meta)
+}
+
+// reviewFleetDrainMaintenance permits an explicit operator operation only on
+// an idle, freshly acknowledged managed node. Identity and artifact stay pinned.
+func reviewFleetDrainMaintenance(n FleetRegistryNode, current fleetRegistryRow, cohort FleetCohort, version uint64, now time.Time) (fleetRegistryMeta, error) {
+	if !n.Maintenance || n.Legacy || current.ID != n.ID || current.Address != n.Address || current.Fleet == nil ||
+		n.HeartbeatSHA256 != "" || n.ProbeDevice != "" || n.ProbeTarget != "" || n.CanaryDevice != "" || n.ProofSHA256 != "" {
+		return fleetRegistryMeta{}, ErrFleetRegistryConflict
+	}
+	old := current.Fleet
+	if !old.Managed || old.Phase != security.FleetDrain || old.FleetArtifact != n.FleetArtifact ||
+		!n.FleetArtifact.valid() || !n.Limits.ValidLimit() || n.Limits.Sessions > 128 || n.Limits.Flows > 8192 ||
+		!old.Sampled || old.Observed.IsZero() || !old.Observed.Add(security.FleetFreshness).After(now) ||
+		old.Observed.After(now.Add(3*time.Second)) || old.AppliedVersion != version || version == 0 ||
+		!old.Load.Valid() || old.Load.Sessions != 0 || old.Load.Flows != 0 ||
+		old.ProbeDevice != "" || old.ProbeTarget != "" || old.CanaryDevice != "" {
+		return fleetRegistryMeta{}, ErrFleetRegistryConflict
+	}
+	switch n.Phase {
+	case security.FleetDrain:
+		// Reconfigure while the audience is OFF. Nodes must ACK this new
+		// signed epoch before a separate activation can pass the guard.
+		if cohort.Enabled {
+			return fleetRegistryMeta{}, ErrFleetRegistryConflict
+		}
+	case security.FleetActive:
+		// Activation cannot also change the already acknowledged capacity.
+		if !cohort.Enabled || !cohort.valid() || n.Limits != old.Limits {
+			return fleetRegistryMeta{}, ErrFleetRegistryConflict
+		}
+	default:
+		return fleetRegistryMeta{}, ErrFleetRegistryConflict
+	}
+	next := *old
+	next.Phase, next.Limits = n.Phase, n.Limits
+	if n.Phase == security.FleetActive {
+		next.DrainDevices = nil
+	}
+	return next, nil
 }
