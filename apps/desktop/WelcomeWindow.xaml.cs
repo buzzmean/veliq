@@ -62,7 +62,7 @@ public partial class WelcomeWindow : Window
     {
         if (started) return;
         started = true;
-        if (quiet)
+        if (quiet || power is not null)
         {
             startupIcon = TrayIcons.Load("connecting");
             startupTray = new() { Icon = startupIcon, Text = "VELIQ: проверяем подключение", Visible = true };
@@ -72,12 +72,12 @@ public partial class WelcomeWindow : Window
             TrayMenuRenderer.Apply(menu); startupTray.ContextMenuStrip = menu;
             startupTray.MouseClick += (_, args) => { if (args.Button == System.Windows.Forms.MouseButtons.Left) Dispatcher.Invoke(ShowFromTray); };
         }
-        if (!quiet) ShowFromTray();
         await RestoreServiceForLaunchAsync();
         if (powerClosing || powerClosed || lifetime.IsCancellationRequested) return;
         await RefreshAsync();
-        if (transitioned || lifetime.IsCancellationRequested) return;
+        if (transitioned || powerClosing || powerClosed || lifetime.IsCancellationRequested) return;
         timer.Start();
+        if (!quiet) ShowFromTray();
     }
     async Task RestoreServiceForLaunchAsync()
     {

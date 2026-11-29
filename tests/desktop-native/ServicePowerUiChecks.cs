@@ -61,7 +61,7 @@ internal static partial class Program
   Require(start.IsCompletedSuccessfully && entered && service.Starts==1 && service.Stops==0 && !service.Stopped,"Welcome-to-main transition stopped its running service");
   service=new LaunchPowerUiClient{Ready=true,ActivationReply=new(),StopComplete=new()};entered=false;
   welcome=new WelcomeWindow(service,()=>entered=true,false);start=welcome.StartAsync(false);Pump();
-  Require(!start.IsCompleted,"Delayed activation fixture completed early");welcome.Exit();Pump();
+  Require(!start.IsCompleted,"Delayed activation fixture completed early");welcome.ShowFromTray();Pump();welcome.Exit();Pump();
   service.ActivationReply.SetResult(new ActivationView{State="ACTIVATED",HasIdentity=true,CapturePermitted=true});Pump();
   Require(!entered && welcome.IsVisible,"Late READY reopened the app during full OFF");
   service.StopComplete.SetResult();Pump();Require(service.Stopped && !entered,"Full exit lost its stop or opened MainWindow");
