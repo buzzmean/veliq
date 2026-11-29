@@ -15,7 +15,7 @@ internal static partial class Program
    if(method=="service.stop"){Stops++;return Task.FromResult((T)(object)new ServiceStopAccepted{Accepted=true});}
    if(State=="UNAVAILABLE")throw new ServiceException(ServiceFailure.Unavailable);
    object value=method switch {
-    "activation.status"=>new ActivationView{State=State,HasIdentity=State is "ACTIVATED" or "ACTIVATING",CapturePermitted=State=="ACTIVATED"},
+    "activation.status"=>new ActivationView{State=State=="BLOCKED"?"ACTIVATED":State,HasIdentity=State is "ACTIVATED" or "ACTIVATING" or "BLOCKED",CapturePermitted=State=="ACTIVATED"},
     "account.status"=>new AccountConnectionView{State="NOT_LINKED"},
     "subscription.status" or "subscription.refresh"=>new SubscriptionView(),
     _=>throw new InvalidOperationException(method)
@@ -25,7 +25,7 @@ internal static partial class Program
  }
  static void WelcomeStartupRace()
  {
-  foreach(bool quiet in new[]{false,true}) foreach(string initial in new[]{"UNAVAILABLE","ACTIVATING"})
+  foreach(bool quiet in new[]{false,true}) foreach(string initial in new[]{"UNAVAILABLE","ACTIVATING","BLOCKED"})
   {
    var service=new WarmingService{State=initial};int entries=0,shows=0;
    var window=new WelcomeWindow(service,()=>entries++,false);

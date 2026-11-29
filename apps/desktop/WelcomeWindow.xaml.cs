@@ -119,7 +119,8 @@ public partial class WelcomeWindow : Window
         startupIcon?.Dispose(); startupIcon = null;
     }
     bool Ready => access.CanContinue && (!forceSignIn || nativeApproved);
-    bool WaitingForStartup => !forceSignIn && access.State is ("CHECKING" or "UNAVAILABLE" or "ACTIVATING");
+    bool WaitingForStartup => !forceSignIn && (access.State is ("CHECKING" or "UNAVAILABLE" or "ACTIVATING") ||
+        activation.Status.HasIdentity && access.State == "BLOCKED");
     void ShowStartupWhenResolved()
     {
         // SCM Running does not imply that the first authenticated IPC snapshot
