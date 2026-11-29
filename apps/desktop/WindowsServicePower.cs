@@ -92,12 +92,20 @@ public sealed partial class WindowsServiceClient
                 {
                     var code = Marshal.GetLastWin32Error();
                     if (code == 87 || code == 1168) continue; // Already exited.
+                    // A SYSTEM worker may still be visible while stopping and
+                    // unreadable by the ordinary owner. Keep waiting for actual
+                    // disappearance; access denial never proves a completed OFF.
+                    if (code == 5) return false;
                     throw PowerError(); // Unknown is not proof that all workers exited.
                 }
                 try
                 {
                     var path = new StringBuilder(32768); uint count = (uint)path.Capacity;
-                    if (!QueryFullProcessImageName(handle, 0, path, ref count)) throw PowerError();
+                    if (!QueryFullProcessImageName(handle, 0, path, ref count))
+                    {
+                        if (Marshal.GetLastWin32Error() == 5) return false;
+                        throw PowerError();
+                    }
                     if (string.Equals(Path.GetFullPath(path.ToString()), image, StringComparison.OrdinalIgnoreCase)) return false;
                 }
                 finally { CloseHandle(handle); }
