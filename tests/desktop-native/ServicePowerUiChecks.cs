@@ -30,6 +30,8 @@ internal static partial class Program
   Require(button.IsEnabled,"Power button unavailable for live service");
   button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Pump();
   Require(client.Stops==1 && !button.IsEnabled && !model.PowerStopped,"IPC acceptance falsely became completed OFF");
+  using(var update=new EventWaitHandle(true,EventResetMode.ManualReset,SetupUpdateBarrier.NameFor(AppContext.BaseDirectory)))
+  { window.ExitForUpdate();Pump();Require(window.IsVisible && !model.PowerStopped,"Setup close detached a pending power operation"); }
   host.Completion.SetResult();Pump();
   Require(model.PowerStopped && !model.Available && button.IsEnabled && !model.Optimizing,"Confirmed OFF must retain usable Enable button");
   Require(model.OptimizationStatus==Text.Get("OptimizationOff") && string.IsNullOrEmpty(model.Error),"OFF status is not confirmed/clear");
@@ -40,6 +42,18 @@ internal static partial class Program
   button=(Button)window.FindName("PowerButton");button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Pump();
   Require(!model.PowerStopped && !string.IsNullOrEmpty(model.Error),"Unconfirmed worker exit must show error instead of OFF");
   host.Reject=false;host.Completion.SetResult();window.Exit();Pump();
+  // The same owner pipe signal must not introduce a second SCM stop while
+  // Setup's real path-bound barrier owns the installation transaction.
+  foreach(bool updating in new[]{false,true})
+  {
+   host=new PowerUiHost();host.Completion.SetResult();client=new PowerUiClient();
+   window=new MainWindow(new(){MinimizeToTray=false},false,false,settings,client,host);
+   window.Show();Pump();bool closed=false;window.Closed+=(_,_)=>closed=true;
+   using var barrier=new EventWaitHandle(updating,EventResetMode.ManualReset,SetupUpdateBarrier.NameFor(AppContext.BaseDirectory));
+   window.ExitForUpdate();Pump();
+   Require(closed,"Owner update-close did not close actual window");
+   Require(client.Stops==(updating?0:1) && host.Stopped==!updating,"Setup close and explicit full OFF were conflated");
+  }
   Pass("native BAML power button: confirmed stop, no optimistic OFF, re-enable available and worker failure visible; fake SCM only");
  }
 }

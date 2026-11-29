@@ -85,7 +85,7 @@ public partial class App : System.Windows.Application
         }
     }
     void ShowCurrentWindow(){if(MainWindow is ClubWindow club)club.ShowFromTray();else if(MainWindow is MainWindow main)main.ShowFromTray();else if(MainWindow is WelcomeWindow welcome)welcome.ShowFromTray();}
-    void ExitCurrentWindow(){if(MainWindow is ClubWindow club)club.Exit();else if(MainWindow is MainWindow main)main.Exit();else if(MainWindow is WelcomeWindow welcome)welcome.Exit();}
+    void ExitCurrentWindow(){if(MainWindow is ClubWindow club)club.Exit();else if(MainWindow is MainWindow main)main.ExitForUpdate();else if(MainWindow is WelcomeWindow welcome)welcome.Exit();}
     protected override void OnExit(ExitEventArgs e)
     {
         lifetime.Cancel();

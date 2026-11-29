@@ -7,6 +7,16 @@ public partial class MainWindow
         public Task StartAsync(CancellationToken ct) => Task.FromException(new ServiceException(ServiceFailure.Unavailable));
         public Task WaitStoppedAsync(CancellationToken ct) => Task.FromException(new ServiceException(ServiceFailure.Unavailable));
     }
+    internal void ExitForUpdate()
+    {
+        // Setup has already saved its before-image and owns the following SCM
+        // stop/start. Do not race it with a second full power-off from GUI exit.
+        if (!SetupUpdateBarrier.IsActive(AppContext.BaseDirectory)) { Exit(); return; }
+        if (model.Busy || closingPending) return; // Let Setup wait/refuse; never detach an in-flight power operation.
+        closingReady = true;
+        exiting = true;
+        Close();
+    }
     Task StopVeliqAsync() => StopVeliqAsync(lifetime.Token);
     async Task StopVeliqAsync(CancellationToken ct)
     {
