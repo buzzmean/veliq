@@ -89,6 +89,11 @@ try {
  if($env:OS -eq 'Windows_NT') {
   # Actual install/uninstall scripts and filesystem/ACL operations. SCM/task
   # commands and policy cleanup are isolated stubs; no real service/task/driver.
+  # Keep the actual installer helper loaded, but isolate its fixed native SCM
+  # operation exactly as New-Service/Get-Service above are isolated here.
+  if(-not ('VeliqOwnerServiceStart' -as [type])) {
+   Add-Type 'public static class VeliqOwnerServiceStart { public static string LastSid; public static void Grant(string sid) { LastSid=sid; } }'
+  }
   $global:neexitlagReinstallFixture=@{serviceCreated=$false;creates=0;deletes=0;task=$null;binaryPath=''}
   $global:neexitlagReinstallFixture.mockService=[pscustomobject]@{Status='Running';Disposed=$false}
   $global:neexitlagReinstallFixture.mockService|Add-Member ScriptMethod WaitForStatus {param($status,$timeout) $this.Status=$status}

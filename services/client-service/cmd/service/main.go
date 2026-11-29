@@ -67,6 +67,7 @@ func runReady(ctx context.Context, path string, ready func()) error {
 		return controller.FinishEmergencyStop()
 	})
 	controller.ConfigureEmergencyManager(emergencyManager)
+	controller.SetOwnerServiceStop(func() error { return requestOwnerServiceStop(cancelHost) })
 	gate.emergencyStopping=controller.EmergencyStopping
 	server, e := ipc.New(strings.TrimSpace(string(token)), gate.wrap(controller.HandleOwnerIPC))
 	if e != nil {

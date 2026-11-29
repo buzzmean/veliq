@@ -406,7 +406,18 @@ internal static partial class Program
     static int Main(string[] args)
     {
         if (args.Length >= 2 && args[0] is "--setup-barrier-startup-child" or "--setup-barrier-owner-child") return SetupBarrierChild(args);
+        if(args is ["--installed-service-power-fixture", var serviceHash]) return InstalledServicePowerFixture(serviceHash);
         Directory.CreateDirectory(Output); settings = Path.Combine(Path.GetTempPath(), "neexitlag-native-" + Guid.NewGuid() + ".json");
+        if (args is ["--welcome-startup-race"])
+        {
+            // An installed desktop may already own the production mutex. This
+            // fixture must load BAML without running App.OnStartup/owner pipes.
+            var startupApp = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            startupApp.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/VELIQ;component/Assets/Theme.xaml", UriKind.Relative) });
+            try { WelcomeStartupRace(); return 0; }
+            catch (Exception e) { Console.Error.WriteLine(e); return 1; }
+            finally { foreach (System.Windows.Window w in startupApp.Windows.Cast<System.Windows.Window>().ToArray()) w.Close(); startupApp.Shutdown(); }
+        }
         if (args is ["--browser-and-prompt"])
         {
             var testApp = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -428,7 +439,7 @@ internal static partial class Program
         }
         var app = new App(); app.InitializeComponent(); app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         try {
-            SetupUpdateBarrierChecks(); WelcomeUiChecks.Run(); CabinetUiChecks.Run(); EmergencyUiChecks.Run(); FreshPCSetupChecks.Run(); ChromeProxyValue(); ChromeRecoveryGuard(); ChromePolicyRecoveryLifecycle(); Picker(); StrategiesNull(); Lifecycle(); ServicesLayout(); Dropdowns(); BrowserAndPrompt(); ManualUpdateButton(); Pass("native WPF desktop regression suite"); return 0;
+            SetupUpdateBarrierChecks(); WelcomeUiChecks.Run(); CabinetUiChecks.Run(); EmergencyUiChecks.Run(); FreshPCSetupChecks.Run(); ChromeProxyValue(); ChromeRecoveryGuard(); ChromePolicyRecoveryLifecycle(); Picker(); StrategiesNull(); Lifecycle(); ServicesLayout(); Dropdowns(); BrowserAndPrompt(); ManualUpdateButton(); ServicePowerButton(); WelcomeStartupRace(); Pass("native WPF desktop regression suite"); return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); File.WriteAllText(Path.Combine(Output, "failure.txt"), e.ToString()); return 1; }
         finally { foreach (System.Windows.Window w in app.Windows.Cast<System.Windows.Window>().ToArray()) { if (w is MainWindow m) m.Exit(); else w.Close(); } app.Shutdown(); File.Delete(settings); }

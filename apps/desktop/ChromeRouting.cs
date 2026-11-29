@@ -38,6 +38,8 @@ public partial class MainWindow {
   return gaps.Length==0?null:Text.Get("BrowsersNotCovered")+" "+string.Join(", ",gaps)+".";
  }
  async Task EnableOptimizationAsync(){
+  await power.StartAsync(lifetime.Token);
+  if(model.PowerStopped){model.SetPowerStopped(false);await model.RefreshAsync(lifetime.Token);}
   await model.EnsureStartupBrowserProfilesAsync(BrowserDiscovery.Installed(),lifetime.Token);
   await BrowserOptimizationSequence.RunAsync(()=>model.OptimizeAsync(true,lifetime.Token),()=>model.Optimizing,()=>model.Snapshot?.Settings.Automatic==true,()=>Task.CompletedTask,()=>PrepareNativeBrowsersAsync());
  }

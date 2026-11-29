@@ -10,6 +10,8 @@ public partial class WelcomeWindow : Window
     readonly ActivationModel activation;
     readonly SubscriptionModel subscription;
     readonly Action connected;
+    readonly ServicePowerController? power;
+    bool powerClosing, powerClosed, powerStarting;
     readonly bool shutdownOnClose;
     readonly Func<Uri, INativeAccountClient> nativeFactory;
     PersonalCabinetSession? personalSession;
@@ -22,6 +24,7 @@ public partial class WelcomeWindow : Window
     DateTime resendAfter;
     DateTime? activationWaitingSince;
     bool refreshing, busy, codeSelected, transitioned, started, registration, forceSignIn, nativeApproved;
+    bool foregroundAfterStartup;
     System.Windows.Forms.NotifyIcon? startupTray;
     System.Drawing.Icon? startupIcon;
     WelcomeAccess access = new("CHECKING", "Проверяем подключение", "Подождите немного…", false);
@@ -29,6 +32,7 @@ public partial class WelcomeWindow : Window
     internal WelcomeWindow(IServiceClient service, Action connected, bool shutdownOnClose,
         Func<Uri, INativeAccountClient>? nativeFactory = null, bool forceSignIn = false, PersonalCabinetSession? session = null)
     {
+        if (service is IServicePowerHost host) power = new(service, host);
         this.connected = connected; this.shutdownOnClose = shutdownOnClose; this.forceSignIn = forceSignIn;
         personalSession = session;
         this.nativeFactory = nativeFactory ?? (uri => {
@@ -39,7 +43,8 @@ public partial class WelcomeWindow : Window
         var welcomeService = new WelcomeServiceClient(service);
         account = new(welcomeService); activation = new(welcomeService); subscription = new(welcomeService);
         InitializeComponent(); WindowTheme.UseDarkCaption(this); Render();
-        Loaded += async (_, _) => { if (!started) { started = true; await RefreshAsync(); if (!transitioned) timer.Start(); } };
+        Loaded += async (_, _) => { if (!started) { started = true; await RestoreServiceForLaunchAsync(); if (!powerClosing && !powerClosed) { await RefreshAsync(); if (!transitioned) timer.Start(); } } };
+        Closing += OnPowerClosing;
         timer.Tick += async (_, _) => await RefreshAsync();
         Closed += (_, _) => {
             timer.Stop(); lifetime.Cancel(); native?.Dispose(); native = null; DisposeStartupTray();
@@ -58,7 +63,8 @@ public partial class WelcomeWindow : Window
     {
         if (started) return;
         started = true;
-        if (quiet)
+        foregroundAfterStartup = !quiet;
+        if (quiet || power is not null)
         {
             startupIcon = TrayIcons.Load("connecting");
             startupTray = new() { Icon = startupIcon, Text = "VELIQ: проверяем подключение", Visible = true };
@@ -68,10 +74,44 @@ public partial class WelcomeWindow : Window
             TrayMenuRenderer.Apply(menu); startupTray.ContextMenuStrip = menu;
             startupTray.MouseClick += (_, args) => { if (args.Button == System.Windows.Forms.MouseButtons.Left) Dispatcher.Invoke(ShowFromTray); };
         }
+        await RestoreServiceForLaunchAsync();
+        if (powerClosing || powerClosed || lifetime.IsCancellationRequested) return;
         await RefreshAsync();
-        if (transitioned || lifetime.IsCancellationRequested) return;
+        if (transitioned || powerClosing || powerClosed || lifetime.IsCancellationRequested) return;
         timer.Start();
-        if (!quiet) ShowFromTray();
+        ShowStartupWhenResolved();
+    }
+    async Task RestoreServiceForLaunchAsync()
+    {
+        if (power is null || powerStarting || powerClosing || powerClosed) return;
+        powerStarting = true; Render();
+        try { await power.StartAsync(lifetime.Token); }
+        catch (ServiceException e) when (e.Failure == ServiceFailure.NotInstalled) { }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception e) { Feedback.Text = Text.Failure(e); }
+        finally { powerStarting = false; if (!lifetime.IsCancellationRequested) Render(); }
+    }
+    internal void ExitForUpdate()
+    {
+        if (!SetupUpdateBarrier.IsActive(AppContext.BaseDirectory)) { Exit(); return; }
+        if (powerStarting || powerClosing || busy || refreshing) return;
+        powerClosed = true; Close();
+    }
+    async void OnPowerClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (transitioned || powerClosed || power is null) return;
+        e.Cancel = true;
+        if (powerClosing) return;
+        powerClosing = true; timer.Stop(); Render();
+        try
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+            await GuiRoutingLifetime.StopAsync(() => power.StopAsync(deadline.Token));
+            powerClosed = true;
+            _ = Dispatcher.BeginInvoke(new Action(Close));
+        }
+        catch (Exception error) { Feedback.Text = Text.Failure(error); }
+        finally { powerClosing = false; if (!powerClosed) { Render(); timer.Start(); } }
     }
     void DisposeStartupTray()
     {
@@ -79,9 +119,19 @@ public partial class WelcomeWindow : Window
         startupIcon?.Dispose(); startupIcon = null;
     }
     bool Ready => access.CanContinue && (!forceSignIn || nativeApproved);
+    bool WaitingForStartup => !forceSignIn && (access.State is ("CHECKING" or "UNAVAILABLE" or "ACTIVATING") ||
+        activation.Status.HasIdentity && access.State == "BLOCKED");
+    void ShowStartupWhenResolved()
+    {
+        // SCM Running does not imply that the first authenticated IPC snapshot
+        // is ready. Keep the launch intent while the existing tray can be used.
+        if (!foregroundAfterStartup || WaitingForStartup || transitioned || powerClosing || powerClosed || lifetime.IsCancellationRequested) return;
+        foregroundAfterStartup = false;
+        ShowFromTray();
+    }
     internal async Task RefreshAsync(bool recheck = false)
     {
-        if (refreshing || busy || lifetime.IsCancellationRequested) return;
+        if (refreshing || busy || powerClosing || powerClosed || lifetime.IsCancellationRequested) return;
         refreshing = true;
         try
         {
@@ -90,28 +140,28 @@ public partial class WelcomeWindow : Window
             access = WelcomeAccess.Evaluate(activation.Status, account.Status, subscription.Status);
             if (activation.Status.State is "ACTIVATED" or "ACTIVATION_ERROR" or "CODE_REQUIRED") activationWaitingSince = null;
             timer.Interval = TimeSpan.FromSeconds(activationWaitingSince is not null || activation.Status.State == "ACTIVATING" ? 1 : 2);
-            if (Ready) Enter();
+            if (Ready && !powerClosing && !powerClosed) Enter();
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
-        finally { refreshing = false; if (!lifetime.IsCancellationRequested) Render(); }
+        finally { refreshing = false; if (!lifetime.IsCancellationRequested) { Render(); ShowStartupWhenResolved(); } }
     }
     static Visibility Visible(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
     void Render()
     {
-        bool ready = Ready, personal = !ready && !codeSelected;
-        bool available = !busy && !refreshing && access.State != "CHECKING";
-        ChoicePanel.Visibility = Visible(!ready && (codeSelected || stage == SignInStage.Email));
+        bool ready = Ready, startupWaiting = WaitingForStartup, personal = !ready && !startupWaiting && !codeSelected;
+        bool available = !busy && !refreshing && !powerStarting && !powerClosing && !powerClosed && access.State != "CHECKING";
+        ChoicePanel.Visibility = Visible(!ready && !startupWaiting && (codeSelected || stage == SignInStage.Email));
         EmailPanel.Visibility = Visible(personal && stage == SignInStage.Email);
         RememberPersonal.Visibility = Visible(personal && PersonalCabinetSession.PersonalDevice(account.Status, duringPersonalSetup: true));
         OtpPanel.Visibility = Visible(personal && stage == SignInStage.Code);
         ProfilePanel.Visibility = Visible(personal && stage == SignInStage.Profile);
         AccountPanel.Visibility = Visible(personal && stage == SignInStage.Account);
         ConnectingPanel.Visibility = Visible(personal && stage == SignInStage.Connecting);
-        CodePanel.Visibility = Visible(!ready && codeSelected);
+        CodePanel.Visibility = Visible(!ready && !startupWaiting && codeSelected);
         AuthBack.Visibility = Visible(personal && stage != SignInStage.Email);
         RetryButton.Visibility = Visible(access.State is "UNAVAILABLE" or "ERROR" or "EXPIRED" or "BLOCKED");
         EmailSubmit.IsEnabled = VerifySubmit.IsEnabled = ProfileSubmit.IsEnabled = ActivateButton.IsEnabled = available;
-        PersonalTab.IsEnabled = CodeTab.IsEnabled = RegisterButton.IsEnabled = AuthBack.IsEnabled = !busy;
+        PersonalTab.IsEnabled = CodeTab.IsEnabled = RegisterButton.IsEnabled = AuthBack.IsEnabled = !busy && !powerStarting && !powerClosing && !powerClosed;
         ReloadAccountButton.IsEnabled = available && native is not null;
         ApproveButton.IsEnabled = available && nativeAccount?.Kind == "player" && SubscriptionChoices.Items.Count > 0;
         RetryButton.IsEnabled = available;
@@ -121,7 +171,12 @@ public partial class WelcomeWindow : Window
         int remaining = Math.Max(0, (int)Math.Ceiling((resendAfter - DateTime.UtcNow).TotalSeconds));
         ResendButton.Content = remaining > 0 ? $"Отправить ещё раз через {remaining} с" : "Отправить код ещё раз";
         ResendButton.IsEnabled = available && remaining == 0;
-        if (ready)
+        if (startupWaiting)
+        {
+            Heading.Text = access.Title;
+            Lead.Text = access.Message;
+        }
+        else if (ready)
         {
             Heading.Text = "Всё готово";
             Lead.Text = account.Status.Linked ? account.Status.Summary : "Этот компьютер уже подключён по коду.";
@@ -155,7 +210,7 @@ public partial class WelcomeWindow : Window
             Feedback.Text = access.Message;
         if (stage == SignInStage.Connecting && access.State is "ERROR" or "EXPIRED" or "BLOCKED")
             Feedback.Text = access.Message;
-        FooterNote.Text = codeSelected ? "Личный аккаунт игрока не требуется." : "Без пароля. Подключение сохранится на этом ПК.";
+        FooterNote.Text = startupWaiting ? "" : codeSelected ? "Личный аккаунт игрока не требуется." : "Без пароля. Подключение сохранится на этом ПК.";
     }
     void ResetNative()
     {
@@ -275,19 +330,19 @@ public partial class WelcomeWindow : Window
     async void CodeKeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Enter) { e.Handled = true; await ActivateAsync(); } }
     async Task ActivateAsync()
     {
-        if (busy || refreshing) return;
+        if (busy || refreshing || powerStarting || powerClosing || powerClosed) return;
         string code = ConnectionCode.Password.Trim(); ConnectionCode.Clear();
         if (code.Length == 0) { Feedback.Text = "Введите код администратора."; return; }
         activationWaitingSince = DateTime.UtcNow;
         timer.Interval = TimeSpan.FromSeconds(1);
         await RunAsync(async () => { try { await activation.ActivateAsync(code, lifetime.Token); Feedback.Text = activation.Status.Message; } finally { code = ""; } });
     }
-    async void Retry(object sender, RoutedEventArgs e) { Feedback.Text = ""; await RefreshAsync(true); }
+    async void Retry(object sender, RoutedEventArgs e) { Feedback.Text = ""; await RestoreServiceForLaunchAsync(); await RefreshAsync(true); }
     void Enter()
     {
         if (transitioned || !Ready) return;
         transitioned = true; timer.Stop(); DisposeStartupTray(); connected(); Close();
     }
-    public void ShowFromTray() { ForegroundRequested = true; Show(); WindowState = WindowState.Normal; Activate(); }
+    public void ShowFromTray() { foregroundAfterStartup = false; ForegroundRequested = true; Show(); WindowState = WindowState.Normal; Activate(); }
     public void Exit() => Close();
 }

@@ -16,18 +16,19 @@ public interface IServiceClient
 }
 public sealed class ServiceClient : IServiceClient
 {
-    readonly string tokenFile; readonly string pipeName; readonly TimeSpan timeout;
+    readonly string tokenFile; readonly string pipeName; readonly TimeSpan timeout, stopTimeout;
     public ServiceClient(string? tokenFile = null, string pipeName = "neexitlag-v1", TimeSpan? timeout = null)
     {
         this.tokenFile = tokenFile ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "VELIQ", "ipc.token");
         this.pipeName = pipeName;
         this.timeout = timeout ?? TimeSpan.FromSeconds(8);
+        stopTimeout = timeout ?? TimeSpan.FromSeconds(20);
     }
     public async Task<T> Call<T>(string method, object? payload = null, CancellationToken cancellationToken = default)
     {
         byte[]? request = null;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(timeout);
+        deadline.CancelAfter(method == "service.stop" ? stopTimeout : timeout);
         var ct = deadline.Token;
         try
         {

@@ -13,3 +13,5 @@ func dialPolicyWatchdog(context.Context) (net.Conn, error) {
 }
 
 func recoverPolicyWatchdog(Manifest, string, *policyWatchdogRecovery) error { return nil }
+func policyWatchdogHostStopped() bool { return false }
+func StartOwnedPolicyWatchdog(string) error { return errors.New("WINDOWS_REQUIRED") }

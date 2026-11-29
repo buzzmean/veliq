@@ -106,7 +106,7 @@ public sealed partial class DesktopViewModel : Observable
         get => available; private set
         {
             if (Set(ref available, value))
-            { Changed(nameof(CanControl)); HealthChanged(); }
+            { Changed(nameof(CanControl)); Changed(nameof(CanPowerControl)); HealthChanged(); }
         }
     }
     public bool Busy
@@ -114,7 +114,7 @@ public sealed partial class DesktopViewModel : Observable
         get => busy; private set
         {
             if (Set(ref busy, value))
-            { Changed(nameof(CanControl)); NotifyBusyHome(); }
+            { Changed(nameof(CanControl)); Changed(nameof(CanPowerControl)); NotifyBusyHome(); }
         }
     }
     public bool CanControl => Available && !Busy;
@@ -136,7 +136,7 @@ public sealed partial class DesktopViewModel : Observable
     public ObservableCollection<Choice> ProfileFallbacks {get;}=[new("",Text.Get("InheritFallback")),new("FAIL_OPEN_DIRECT",Text.Get("DirectConnection")),new("RELAY_REQUIRED",Text.Get("RequiredRelayFallback")),new("BLOCK",Text.Get("Block"))];
     public ObservableCollection<Choice> Modes { get; } = [new("AUTO", Text.Mode("AUTO")), new("DIRECT", Text.Mode("DIRECT")), new("DIRECT_PLUS",Text.Mode("DIRECT_PLUS")), new("MANUAL", Text.Mode("MANUAL"))];
     public bool Optimizing => Available && Snapshot?.Optimizing == true; public string OptimizeLabel => Text.Get(Optimizing ? "DisableOptimization" : "EnableOptimization");
-    public string OptimizationStatus => !Available ? Text.Get("NoData") : !Optimizing ? Text.Get("OptimizationOff")
+    public string OptimizationStatus => PowerStopped ? Text.Get("OptimizationOff") : !Available ? Text.Get("NoData") : !Optimizing ? Text.Get("RoutingIdle")
         : Snapshot?.HotAttach?.State switch {
             "HOT_ATTACH_RECONNECTING" or "HOT_ATTACH_PREPARING" => Text.Get("HotAttachReconnecting"),
             "HOT_ATTACH_INCOMPLETE" => Text.Get("HotAttachIncomplete"),
@@ -243,6 +243,7 @@ public sealed partial class DesktopViewModel : Observable
     }
     public void Apply(Snapshot status, ProcessIdentity[]? processes = null, CaptureEvidence? capture = null)
     {
+        if (PowerStopped) return; // Ignore a poll that began before confirmed SCM stop.
         var previous = HomeValues();
         ObserveBrowserControlState(status);
         Snapshot = status;

@@ -25,7 +25,7 @@ func (g *startupGate) wrap(h ipc.Handler) ipc.Handler {
 	return func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 		emergencyCall := method == "emergency.status" || method == "emergency.stop" || method == "emergency.finish"
 		watchdog := method == "status" && g.emergencyStopping != nil && g.emergencyStopping()
-		if !g.ready.Load() && !emergencyCall && !watchdog && method != "activation.status" && method != "activation.set" && method != "flight.status" && method != "flight.context" {
+		if !g.ready.Load() && !emergencyCall && !watchdog && method != "service.stop" && method != "activation.status" && method != "activation.set" && method != "flight.status" && method != "flight.context" {
 			return nil, errStarting
 		}
 		return h(ctx, method, raw)
