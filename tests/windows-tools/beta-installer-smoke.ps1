@@ -270,6 +270,15 @@ func main(){
   }
  }
  Write-Output 'BETA_OWNER_GUI_FIXTURE_CLEAN_PASS resumed owner GUI closed through its pipe; executable unlocked'
+ # Explicit Exit now deliberately stops the service, including from Welcome.
+ # Restore the disposable VM's Running baseline before the independent failing
+ # service/rollback tests. This explicit preparation is NOT recovery evidence.
+ if((Get-OwnedServiceState) -cne 'Stopped'){throw 'OWNER_GUI_EXIT_SERVICE_NOT_STOPPED'}
+ Write-Output 'BETA_GUI_EXIT_FULL_OFF_PASS owner pipe Exit; SCM Stopped; no user process terminated'
+ Start-Service VELIQ
+ (Get-Service VELIQ).WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
+ Assert-InstalledCandidate
+ Write-Output 'BETA_ROLLBACK_FIXTURE_RUNNING_BASELINE_RESTORED explicit Start for independent rollback scenario; not automatic recovery'
  # A verified package with a deliberately failing service must restore both
  # the previous executable AND the previous GUI/package/uninstall metadata.
  $failureStage=Join-Path $env:RUNNER_TEMP ('beta-service-failure-'+[guid]::NewGuid().ToString('N'))
@@ -305,7 +314,12 @@ func main(){
  $serviceParent=[int][IO.File]::ReadAllText($startedMarker)
  $scmPids=@(Get-CimInstance Win32_Process -Filter "Name='services.exe'"|ForEach-Object {[int]$_.ProcessId})
  if($serviceParent -notin $scmPids){throw 'SERVICE_FAILURE_WAS_NOT_STARTED_BY_SCM'}
- if((Get-OwnedServiceState) -ne 'Running' -or (Get-FileHash -LiteralPath (Join-Path $app 'package.json')).Hash -cne $oldPackageHash){throw 'SERVICE_FAILURE_PREVIOUS_PACKAGE_NOT_RESTORED'}
+ $restoredServiceState=Get-OwnedServiceState
+ $restoredPackageHash=(Get-FileHash -LiteralPath (Join-Path $app 'package.json')).Hash
+ if($restoredServiceState -cne 'Running' -or $restoredPackageHash -cne $oldPackageHash){
+  Write-Output ('BETA_SERVICE_FAILURE_RESTORE_STATE '+(@{service_state=$restoredServiceState;package_hash_match=($restoredPackageHash -ceq $oldPackageHash)}|ConvertTo-Json -Compress))
+  throw 'SERVICE_FAILURE_PREVIOUS_PACKAGE_NOT_RESTORED'
+ }
  foreach($name in $preserved.Keys){if((Get-FileHash -LiteralPath (Join-Path $installed $name)).Hash -cne $preserved[$name]){throw 'SERVICE_FAILURE_CONFIGURATION_CHANGED'}}
  if((Get-FileHash -LiteralPath (Join-Path $installed 'veliq-service.exe')).Hash -cne (Get-FileHash -LiteralPath (Join-Path $payload 'service/veliq-service.exe')).Hash){throw 'SERVICE_FAILURE_PREVIOUS_BINARY_NOT_RESTORED'}
  if(Test-Path -LiteralPath (Join-Path $app 'install-success.json')){throw 'SERVICE_FAILURE_FALSE_SUCCESS'}
