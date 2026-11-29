@@ -372,14 +372,16 @@ func (c *Controller) handleOptimize(ctx context.Context, raw json.RawMessage) (a
 		if err := c.releaseBrowserAuthority(); err != nil {
 			return nil, err
 		}
-		_ = c.cleanupBrowserPoliciesForMutation()
+		if err := c.cleanupBrowserPoliciesForMutation(); err != nil {
+			return nil, err
+		}
 	}
 	c.nativeBrowserActivation(v.Enabled, wasEnabled, activationStarted)
 	if c.Backend != nil {
 		if v.Enabled {
 			if !c.Backend.Status().Ready {
 				if e := c.Backend.Start(c.ctx, c.Classify); e != nil {
-					c.ObserveDiagnosticError("CAPTURE_START",e)
+					c.ObserveDiagnosticError("CAPTURE_START", e)
 					c.mu.Lock()
 					c.enabled = wasEnabled
 					c.captureStartError = "CAPTURE_START_FAILED"

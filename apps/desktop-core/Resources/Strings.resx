@@ -686,4 +686,8 @@
   <data name="OptimizeSystemPlanned" xml:space="preserve"><value>Оптимизация системы</value></data>
   <data name="ComingSoon" xml:space="preserve"><value>Скоро</value></data>
   <data name="NoOptimizedApplications" xml:space="preserve"><value>Нет приложений с активной оптимизацией</value></data>
+  <data name="PowerStopFailed" xml:space="preserve"><value>Не удалось подтвердить полную остановку VELIQ.</value></data>
+  <data name="PowerStartFailed" xml:space="preserve"><value>Служба VELIQ не запустилась. Повторите включение.</value></data>
+  <data name="PowerServiceUnknown" xml:space="preserve"><value>Не удалось подтвердить установленную службу VELIQ.</value></data>
+ <data name="RoutingIdle" xml:space="preserve"><value>Работает без оптимизации</value></data>
 </root>

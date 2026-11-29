@@ -78,9 +78,9 @@
         <TextBlock Text="{Binding BrowserReadinessText}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="{Binding Optimizing, Converter={StaticResource BoolToVisible}}"/>
        </StackPanel>
       </Border>
-      <Button Style="{StaticResource GoButton}" Click="ToggleOptimize" IsEnabled="{Binding CanControl}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,20" AutomationProperties.Name="{Binding OptimizeLabel}">
+      <Button x:Name="PowerButton" Style="{StaticResource GoButton}" Click="ToggleOptimize" IsEnabled="{Binding CanPowerControl}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,20" AutomationProperties.Name="{Binding PowerLabel}">
        <StackPanel>
-        <TextBlock Text="{Binding OptimizeLabel}" HorizontalAlignment="Center" FontSize="20" FontWeight="Bold"/>
+        <TextBlock Text="{Binding PowerLabel}" HorizontalAlignment="Center" FontSize="20" FontWeight="Bold"/>
         <TextBlock Text="{Binding GoSub}" HorizontalAlignment="Center" FontSize="13" FontWeight="Medium" Foreground="{StaticResource TextFaint}" Margin="0,6,0,0" TextTrimming="CharacterEllipsis" MaxWidth="190"/>
        </StackPanel>
       </Button>

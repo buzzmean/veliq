@@ -40,3 +40,16 @@ func TestStartupFlightReadsDoNotOpenMutationGate(t *testing.T) {
 		t.Fatal("unexpected handler access", calls)
 	}
 }
+
+func TestStartupAllowsAuthenticatedOwnerStopBeforeInitialization(t *testing.T) {
+	var g startupGate
+	calls := 0
+	h := g.wrap(func(context.Context, string, json.RawMessage) (any, error) {
+		calls++
+		return nil, errors.New("CLUB_ADMIN_MANAGED")
+	})
+	_, err := h(context.Background(), "service.stop", nil)
+	if err == nil || err.Error() != "CLUB_ADMIN_MANAGED" || calls != 1 {
+		t.Fatal("startup swallowed owner/club authorization", err, calls)
+	}
+}

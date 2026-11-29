@@ -8,6 +8,15 @@ import (
 	"time"
 )
 
+type ownerStopConnectionKey struct{}
+
+func extendOwnerStopReply(ctx context.Context) error {
+	if conn, ok := ctx.Value(ownerStopConnectionKey{}).(net.Conn); ok {
+		return conn.SetDeadline(time.Now().Add(20 * time.Second))
+	}
+	return nil
+}
+
 func serveIPC(ctx context.Context, l net.Listener, server *ipc.Server) error {
 	sem := make(chan struct{}, 16)
 	var wg sync.WaitGroup
@@ -36,7 +45,7 @@ func serveIPC(ctx context.Context, l net.Listener, server *ipc.Server) error {
 			conn.SetDeadline(time.Now().Add(5 * time.Second))
 			request, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
-			server.Serve(request, conn)
+			server.Serve(context.WithValue(request, ownerStopConnectionKey{}, conn), conn)
 		}()
 	}
 }

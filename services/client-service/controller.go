@@ -93,6 +93,7 @@ type Controller struct {
 	flightIPCInFlight atomic.Uint32
 	diagnostics       atomic.Pointer[persistentDiagnostics]
 	emergencyHandler  func(context.Context, string, json.RawMessage) (any, error)
+	ownerServiceStop func() error
 	emergencyStopped  atomic.Bool
 	emergencyClosed   atomic.Bool
 	closeOnce         sync.Once
@@ -769,6 +770,10 @@ func (c *Controller) handleRequest(ctx context.Context, method string, raw json.
 		}()
 	}
 	switch method {
+	case "service.stop":
+		var request struct{}
+		if len(raw) > 0 { if err := security.Parse(raw, &request); err != nil { return nil, err } }
+		return c.requestOwnerServiceStop(ctx)
 	case "emergency.status", "emergency.stop", "emergency.finish":
 		if c.emergencyHandler == nil {
 			return nil, errors.New("EMERGENCY_PASSWORD_NOT_CONFIGURED")

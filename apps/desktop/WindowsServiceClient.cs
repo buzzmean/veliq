@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 namespace Veliq.Desktop;
-public sealed class WindowsServiceClient : IServiceClient
+public sealed partial class WindowsServiceClient : IServiceClient, IServicePowerHost
 {
     readonly ServiceClient client = new();
     public async Task<T> Call<T>(string method, object? payload = null, CancellationToken cancellationToken = default)

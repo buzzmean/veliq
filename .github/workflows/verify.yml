@@ -55,6 +55,12 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Owner service start ACL (Windows PowerShell)
+        run: '& ./tests/windows-tools/service-owner-start-checks.ps1'
+        shell: powershell
+      - name: Owner service start ACL (PowerShell 7)
+        run: '& ./tests/windows-tools/service-owner-start-checks.ps1'
+        shell: pwsh
       - name: Background update GUI resume (Windows PowerShell)
         run: '& ./tests/windows-tools/installer-background-resume-checks.ps1'
         shell: powershell

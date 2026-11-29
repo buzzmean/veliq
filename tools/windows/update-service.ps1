@@ -112,8 +112,10 @@ try{
  if($NativeTcpFirewall){Write-Host 'Native TCP firewall admission verified: this service executable only; no global firewall or VPS changes.'}
  foreach($lane in @('browser','edge')){try{$view=Invoke-ServiceIPC ($lane+'.status') $null (Join-Path $root 'ipc.token');$silent=$view.PSObject.Properties['silent_activation'];if($null -ne $silent){$state=[string]$silent.Value.state;if($state -notin @('NOT_CONFIGURED','POLICY_PENDING_BROWSER_REFRESH','PAC_REQUEST_OBSERVED','POLICY_OR_LISTENER_UNAVAILABLE','POLICY_SUSPENDED')){$state='UNKNOWN'};Write-Host ($lane+' silent PAC: '+$state+'; browser processes untouched; effective uptake separate from update success')}}catch{Write-Host ($lane+' silent PAC: STATUS_UNAVAILABLE; no website PASS claimed')}}
  Install-VeliqPolicyWatchdog $InstallDirectory
+ . (Join-Path $PSScriptRoot 'service-owner-start.ps1')
+ Set-VeliqOwnerServiceStart $owner.Value
  Write-Host "VELIQ Windows service and independent policy watchdog updated. Backup: $backup"
- Write-Host 'Only service executable ACL changed: owner RX, SYSTEM/admins F. Identity, credentials, driver and state ACLs preserved.'
+ Write-Host 'Service executable ACL: owner RX, SYSTEM/admins F; service START granted to the installation owner. Identity, credentials, driver and state ACLs preserved.'
 }catch{
  $failure=$_.Exception.Message
  $failureCode='SERVICE_UPDATE_FAILED';if($failure -cmatch '^([A-Z][A-Z0-9_]{3,80})(;|$)'){$failureCode=$Matches[1]}

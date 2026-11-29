@@ -76,6 +76,8 @@ $binary='"'+(Join-Path $InstallDirectory "veliq-service.exe")+'" -config "'+$man
 New-Service -Name VELIQ -BinaryPathName $binary -DisplayName "VELIQ Routing Service" -StartupType Automatic | Out-Null
 Set-VeliqServiceAutomatic
 Set-VeliqServiceRecovery
+. (Join-Path $PSScriptRoot 'service-owner-start.ps1')
+Set-VeliqOwnerServiceStart $OwnerSid
 # Owner-authorized native browser TCP requires this app-scoped inbound reflection rule.
 # Installing a rule does not load WinDivert or activate traffic before enrollment.
 if($NativeTcpFirewall){[void](Add-NativeTcpFirewallAdmission (Join-Path $InstallDirectory 'veliq-service.exe'))}

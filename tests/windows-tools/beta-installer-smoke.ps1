@@ -346,6 +346,10 @@ func main(){
  Assert-InstalledCandidate
  foreach($name in $repairHashes.Keys){if((Get-FileHash -LiteralPath (Join-Path $installed $name)).Hash -cne $repairHashes[$name]){throw 'REINSTALL_EXISTING_STATE_CHANGED'}}
  Write-Output 'BETA_REINSTALL_PASS explicit action; cleared SCM recovery restored restart5s x3/reset86400/noncrash; Auto/Running/IPC; owner/config/token preserved'
+ & dotnet run --project (Join-Path $PSScriptRoot '../desktop-native/Veliq.Desktop.NativeTests.csproj') --configuration Release -- --installed-service-power-fixture (Get-FileHash -LiteralPath (Join-Path $payload 'service/veliq-service.exe')).Hash
+ if($LASTEXITCODE){throw 'BETA_SERVICE_POWER_STOP_START_FAILED'}
+ foreach($name in $repairHashes.Keys){if((Get-FileHash -LiteralPath (Join-Path $installed $name)).Hash -cne $repairHashes[$name]){throw 'POWER_STOP_START_EXISTING_STATE_CHANGED'}}
+ Assert-InstalledCandidate
  $recovered=Assert-OwnedCrashRecovery $installed $ExpectedCommit (Get-FileHash -LiteralPath (Join-Path $payload 'service/veliq-service.exe')).Hash $repairHashes
  Assert-InstalledCandidate
  Write-Output ('BETA_CRASH_RECOVERY_PASS '+($recovered|ConvertTo-Json -Compress)+'; SCM automatic restart; no manual start; config/token preserved')

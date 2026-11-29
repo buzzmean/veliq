@@ -48,6 +48,11 @@ func RunBrowserPolicyWatchdog(ctx context.Context, manifestPath string) error {
 			}
 		}
 
+		// A deliberate stopped host must not leave an independent process
+		// behind. Cleanup above completes before this successful task exit.
+		if status == nil && policyWatchdogHostStopped() {
+			return nil
+		}
 		if status == nil && recovery.failures >= 3 {
 			_ = recoverPolicyWatchdog(m, manifestPath, &recovery)
 		}

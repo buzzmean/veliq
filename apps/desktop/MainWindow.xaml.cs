@@ -7,16 +7,21 @@ namespace Veliq.Desktop;
 public partial class MainWindow : Window
 {
     readonly GameCatalogViewModel games;
+    readonly ServicePowerController power;
+    readonly IServicePowerHost powerHost;
     readonly IServiceClient service;
     readonly DesktopViewModel model; readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(2) }; readonly CancellationTokenSource lifetime = new();
     readonly LocalPreferences preferences; readonly bool shutdownOnClose; readonly string? preferencesPath; readonly System.Windows.Forms.NotifyIcon tray; readonly System.Drawing.Icon trayImage; bool exiting, settingsLoaded, startupApplied;
     public MainWindow() : this(LocalPreferences.Load(), true, true) { }
     // The native test host uses the same BAML, event handlers and NotifyIcon,
     // without starting IPC timers or shutting down the host Application.
-    internal MainWindow(LocalPreferences preferences, bool background, bool shutdownOnClose, string? preferencesPath = null, IServiceClient? serviceClient = null)
+    internal MainWindow(LocalPreferences preferences, bool background, bool shutdownOnClose, string? preferencesPath = null, IServiceClient? serviceClient = null, IServicePowerHost? servicePowerHost = null)
     {
         service = serviceClient ?? new WindowsServiceClient();
         model = new(service);games=new(service);
+        // A fake IPC client in native tests must never start/stop the real SCM.
+        powerHost = servicePowerHost ?? service as IServicePowerHost ?? new UnavailablePowerHost();
+        power = new(service, powerHost);
         this.preferences = preferences;
         this.shutdownOnClose = shutdownOnClose;
         this.preferencesPath = preferencesPath;
@@ -48,13 +53,13 @@ public partial class MainWindow : Window
         var menu = new System.Windows.Forms.ContextMenuStrip();
         menu.Items.Add(Text.Get("OpenApp"), null, (_, _) => Dispatcher.Invoke(ShowFromTray));
         var enable = menu.Items.Add(Text.Get("TrayEnable"), null, async (_, _) => await Execute(EnableOptimizationAsync));
-        var disable = menu.Items.Add(Text.Get("TrayDisable"), null, async (_, _) => await Execute(() => model.OptimizeAsync(false, lifetime.Token)));
+        var disable = menu.Items.Add(Text.Get("TrayDisable"), null, async (_, _) => await Execute(StopVeliqAsync));
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add(Text.Get("TrayDiagnostics"), null, (_, _) => Dispatcher.Invoke(() => { ShowFromTray(); ShowPage("Diagnostics"); }));
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add(Text.Get("Exit"), null, (_, _) => Dispatcher.Invoke(Exit));
         TrayMenuRenderer.Apply(menu);
-        menu.Opening += (_, _) => { enable.Enabled = model.Available && !model.Busy && !model.Optimizing; disable.Enabled = model.Available && !model.Busy && model.Optimizing; };
+        menu.Opening += (_, _) => { enable.Enabled = model.CanPowerControl && model.PowerStopped; disable.Enabled = model.Available && !model.Busy && !model.PowerStopped; };
         tray.ContextMenuStrip = menu;
         tray.MouseClick += (_, args) => { if (args.Button == System.Windows.Forms.MouseButtons.Left) Dispatcher.Invoke(ShowFromTray); };
         model.PropertyChanged += (_, _) => UpdateTrayState();
@@ -138,8 +143,8 @@ public partial class MainWindow : Window
         closingPending = true;
         timer.Stop(); // Do not let polling re-prepare a lane during shutdown.
         try {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-            await GuiRoutingLifetime.StopAsync(() => model.DisableRoutingForExitAsync(deadline.Token));
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+            await GuiRoutingLifetime.StopAsync(() => StopVeliqAsync(deadline.Token));
             {
                 // StopAsync may complete synchronously (e.g. no service). Never
                 // re-enter Window.Close while WPF is raising Closing.
@@ -161,8 +166,14 @@ public partial class MainWindow : Window
     bool presetsLoaded,refreshingWindow;
     async Task Refresh()
     {
-        if(refreshingWindow)return;refreshingWindow=true;
-        try{
+        if(refreshingWindow)return;
+        refreshingWindow=true;
+        try {
+        bool stopped;
+        try { stopped = await powerHost.IsStoppedAsync(lifetime.Token); }
+        catch(Exception e) { model.SetPowerStopped(false); model.ReportActionFailure(e); return; }
+        if(stopped){if(!model.PowerStopped)await powerHost.WaitStoppedAsync(lifetime.Token);model.SetPowerStopped(true);return;}
+        if(model.PowerStopped)model.SetPowerStopped(false);
         var wasOptimizing=model.Optimizing;
         await Execute(() => model.RefreshAsync(lifetime.Token));
         await RefreshActivationAsync();
@@ -175,7 +186,8 @@ public partial class MainWindow : Window
             LoadSettings(snapshot);
             settingsLoaded = true;
         }
-        }finally{refreshingWindow=false;}
+        } catch(Exception error) { model.SetPowerStopped(false);model.ReportActionFailure(error); }
+        finally{refreshingWindow=false;}
     }
     void LoadSettings(Snapshot snapshot)
     {
@@ -258,7 +270,7 @@ public partial class MainWindow : Window
         if(!string.IsNullOrWhiteSpace(LocalCA.Text)){p.ArgumentList.Add("-EndpointCA");p.ArgumentList.Add(LocalCA.Text);}try{System.Diagnostics.Process.Start(p);}catch{ShowMessage("LocalSelect");}
     }
     async void Reconnect(object sender, RoutedEventArgs e) => await Refresh();
-    async void ToggleOptimize(object sender, RoutedEventArgs e) => await Execute(() => model.Optimizing?model.OptimizeAsync(false,lifetime.Token):EnableOptimizationAsync());
+    async void ToggleOptimize(object sender, RoutedEventArgs e) => await Execute(() => model.PowerStopped?EnableOptimizationAsync():StopVeliqAsync());
     void AddApplication(object sender, RoutedEventArgs e) => new AddApplicationWindow(this, model, lifetime.Token).ShowDialog();
     async void ApplyPreset(object sender,RoutedEventArgs e)
     {
