@@ -23,12 +23,14 @@ internal static partial class Program
  sealed class LaunchPowerUiClient : IServiceClient, IServicePowerHost
  {
   public bool Stopped=true,Ready;public int Starts,Stops;
+  public TaskCompletionSource<ActivationView>? ActivationReply;public TaskCompletionSource? StopComplete;
   public Task<bool> IsStoppedAsync(CancellationToken ct)=>Task.FromResult(Stopped);
   public Task StartAsync(CancellationToken ct){Starts++;Stopped=false;return Task.CompletedTask;}
-  public Task WaitStoppedAsync(CancellationToken ct){Stopped=true;return Task.CompletedTask;}
+  public async Task WaitStoppedAsync(CancellationToken ct){if(StopComplete is {} stop)await stop.Task.WaitAsync(ct);Stopped=true;}
   public Task<T> Call<T>(string method,object? payload=null,CancellationToken cancellationToken=default)
   {
    if(method=="service.stop"){Stops++;return Task.FromResult((T)(object)new ServiceStopAccepted{Accepted=true});}
+   if(method=="activation.status" && ActivationReply is {} reply)return (Task<T>)(object)reply.Task;
    if(Ready)
    {
     object value=method switch {
@@ -57,6 +59,12 @@ internal static partial class Program
   service=new LaunchPowerUiClient{Ready=true};bool entered=false;
   welcome=new WelcomeWindow(service,()=>entered=true,false);start=welcome.StartAsync(true);Pump();
   Require(start.IsCompletedSuccessfully && entered && service.Starts==1 && service.Stops==0 && !service.Stopped,"Welcome-to-main transition stopped its running service");
+  service=new LaunchPowerUiClient{Ready=true,ActivationReply=new(),StopComplete=new()};entered=false;
+  welcome=new WelcomeWindow(service,()=>entered=true,false);start=welcome.StartAsync(false);Pump();
+  Require(!start.IsCompleted,"Delayed activation fixture completed early");welcome.Exit();Pump();
+  service.ActivationReply.SetResult(new ActivationView{State="ACTIVATED",HasIdentity=true,CapturePermitted=true});Pump();
+  Require(!entered && welcome.IsVisible,"Late READY reopened the app during full OFF");
+  service.StopComplete.SetResult();Pump();Require(service.Stopped && !entered,"Full exit lost its stop or opened MainWindow");
   service=new LaunchPowerUiClient();welcome=new WelcomeWindow(service,()=>{},false);start=welcome.StartAsync(true);Pump();
   using(var barrier=new EventWaitHandle(true,EventResetMode.ManualReset,SetupUpdateBarrier.NameFor(AppContext.BaseDirectory)))
   {welcome.ExitForUpdate();Pump();Require(service.Stops==0 && !service.Stopped,"Setup close of Welcome introduced a second service stop");}

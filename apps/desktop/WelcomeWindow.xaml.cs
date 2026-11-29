@@ -82,12 +82,12 @@ public partial class WelcomeWindow : Window
     async Task RestoreServiceForLaunchAsync()
     {
         if (power is null || powerStarting || powerClosing || powerClosed) return;
-        powerStarting = true;
+        powerStarting = true; Render();
         try { await power.StartAsync(lifetime.Token); }
         catch (ServiceException e) when (e.Failure == ServiceFailure.NotInstalled) { }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception e) { Feedback.Text = Text.Failure(e); }
-        finally { powerStarting = false; }
+        finally { powerStarting = false; if (!lifetime.IsCancellationRequested) Render(); }
     }
     internal void ExitForUpdate()
     {
@@ -100,7 +100,7 @@ public partial class WelcomeWindow : Window
         if (transitioned || powerClosed || power is null) return;
         e.Cancel = true;
         if (powerClosing) return;
-        powerClosing = true; timer.Stop();
+        powerClosing = true; timer.Stop(); Render();
         try
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
@@ -109,7 +109,7 @@ public partial class WelcomeWindow : Window
             _ = Dispatcher.BeginInvoke(new Action(Close));
         }
         catch (Exception error) { Feedback.Text = Text.Failure(error); }
-        finally { powerClosing = false; if (!powerClosed) timer.Start(); }
+        finally { powerClosing = false; if (!powerClosed) { Render(); timer.Start(); } }
     }
     void DisposeStartupTray()
     {
@@ -128,7 +128,7 @@ public partial class WelcomeWindow : Window
             access = WelcomeAccess.Evaluate(activation.Status, account.Status, subscription.Status);
             if (activation.Status.State is "ACTIVATED" or "ACTIVATION_ERROR" or "CODE_REQUIRED") activationWaitingSince = null;
             timer.Interval = TimeSpan.FromSeconds(activationWaitingSince is not null || activation.Status.State == "ACTIVATING" ? 1 : 2);
-            if (Ready) Enter();
+            if (Ready && !powerClosing && !powerClosed) Enter();
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         finally { refreshing = false; if (!lifetime.IsCancellationRequested) Render(); }
@@ -137,7 +137,7 @@ public partial class WelcomeWindow : Window
     void Render()
     {
         bool ready = Ready, personal = !ready && !codeSelected;
-        bool available = !busy && !refreshing && access.State != "CHECKING";
+        bool available = !busy && !refreshing && !powerStarting && !powerClosing && !powerClosed && access.State != "CHECKING";
         ChoicePanel.Visibility = Visible(!ready && (codeSelected || stage == SignInStage.Email));
         EmailPanel.Visibility = Visible(personal && stage == SignInStage.Email);
         RememberPersonal.Visibility = Visible(personal && PersonalCabinetSession.PersonalDevice(account.Status, duringPersonalSetup: true));
@@ -149,7 +149,7 @@ public partial class WelcomeWindow : Window
         AuthBack.Visibility = Visible(personal && stage != SignInStage.Email);
         RetryButton.Visibility = Visible(access.State is "UNAVAILABLE" or "ERROR" or "EXPIRED" or "BLOCKED");
         EmailSubmit.IsEnabled = VerifySubmit.IsEnabled = ProfileSubmit.IsEnabled = ActivateButton.IsEnabled = available;
-        PersonalTab.IsEnabled = CodeTab.IsEnabled = RegisterButton.IsEnabled = AuthBack.IsEnabled = !busy;
+        PersonalTab.IsEnabled = CodeTab.IsEnabled = RegisterButton.IsEnabled = AuthBack.IsEnabled = !busy && !powerStarting && !powerClosing && !powerClosed;
         ReloadAccountButton.IsEnabled = available && native is not null;
         ApproveButton.IsEnabled = available && nativeAccount?.Kind == "player" && SubscriptionChoices.Items.Count > 0;
         RetryButton.IsEnabled = available;
@@ -313,7 +313,7 @@ public partial class WelcomeWindow : Window
     async void CodeKeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Enter) { e.Handled = true; await ActivateAsync(); } }
     async Task ActivateAsync()
     {
-        if (busy || refreshing) return;
+        if (busy || refreshing || powerStarting || powerClosing || powerClosed) return;
         string code = ConnectionCode.Password.Trim(); ConnectionCode.Clear();
         if (code.Length == 0) { Feedback.Text = "Введите код администратора."; return; }
         activationWaitingSince = DateTime.UtcNow;
