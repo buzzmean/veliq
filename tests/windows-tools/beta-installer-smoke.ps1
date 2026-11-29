@@ -348,6 +348,15 @@ func main(){
  Write-Output 'BETA_REINSTALL_PASS explicit action; cleared SCM recovery restored restart5s x3/reset86400/noncrash; Auto/Running/IPC; owner/config/token preserved'
  & dotnet run --project (Join-Path $PSScriptRoot '../desktop-native/Veliq.Desktop.NativeTests.csproj') --configuration Release -- --installed-service-power-fixture (Get-FileHash -LiteralPath (Join-Path $payload 'service/veliq-service.exe')).Hash
  if($LASTEXITCODE){throw 'BETA_SERVICE_POWER_STOP_START_FAILED'}
+ . (Join-Path $PSScriptRoot '../../tools/windows/browser-policy-watchdog.ps1')
+ $watchdogDeadline=[DateTime]::UtcNow.AddSeconds(5)
+ do {
+  $ownedWatchdog=Get-VeliqPolicyWatchdog $installed
+  if($null -ne $ownedWatchdog -and [string]$ownedWatchdog.State -ceq 'Running'){break}
+  Start-Sleep -Milliseconds 100
+ } while([DateTime]::UtcNow -lt $watchdogDeadline)
+ if($null -eq $ownedWatchdog -or [string]$ownedWatchdog.State -cne 'Running'){throw 'BETA_SERVICE_POWER_WATCHDOG_NOT_REARMED'}
+ Write-Output 'BETA_SERVICE_POWER_WATCHDOG_REARMED exact owned task Running after owner Enable; no manual task start'
  foreach($name in $repairHashes.Keys){if((Get-FileHash -LiteralPath (Join-Path $installed $name)).Hash -cne $repairHashes[$name]){throw 'POWER_STOP_START_EXISTING_STATE_CHANGED'}}
  Assert-InstalledCandidate
  $recovered=Assert-OwnedCrashRecovery $installed $ExpectedCommit (Get-FileHash -LiteralPath (Join-Path $payload 'service/veliq-service.exe')).Hash $repairHashes

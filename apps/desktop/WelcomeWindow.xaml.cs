@@ -10,6 +10,8 @@ public partial class WelcomeWindow : Window
     readonly ActivationModel activation;
     readonly SubscriptionModel subscription;
     readonly Action connected;
+    readonly ServicePowerController? power;
+    bool powerClosing, powerClosed, powerStarting;
     readonly bool shutdownOnClose;
     readonly Func<Uri, INativeAccountClient> nativeFactory;
     PersonalCabinetSession? personalSession;
@@ -29,6 +31,7 @@ public partial class WelcomeWindow : Window
     internal WelcomeWindow(IServiceClient service, Action connected, bool shutdownOnClose,
         Func<Uri, INativeAccountClient>? nativeFactory = null, bool forceSignIn = false, PersonalCabinetSession? session = null)
     {
+        if (service is IServicePowerHost host) power = new(service, host);
         this.connected = connected; this.shutdownOnClose = shutdownOnClose; this.forceSignIn = forceSignIn;
         personalSession = session;
         this.nativeFactory = nativeFactory ?? (uri => {
@@ -39,7 +42,8 @@ public partial class WelcomeWindow : Window
         var welcomeService = new WelcomeServiceClient(service);
         account = new(welcomeService); activation = new(welcomeService); subscription = new(welcomeService);
         InitializeComponent(); WindowTheme.UseDarkCaption(this); Render();
-        Loaded += async (_, _) => { if (!started) { started = true; await RefreshAsync(); if (!transitioned) timer.Start(); } };
+        Loaded += async (_, _) => { if (!started) { started = true; await RestoreServiceForLaunchAsync(); if (!powerClosing && !powerClosed) { await RefreshAsync(); if (!transitioned) timer.Start(); } } };
+        Closing += OnPowerClosing;
         timer.Tick += async (_, _) => await RefreshAsync();
         Closed += (_, _) => {
             timer.Stop(); lifetime.Cancel(); native?.Dispose(); native = null; DisposeStartupTray();
@@ -68,10 +72,44 @@ public partial class WelcomeWindow : Window
             TrayMenuRenderer.Apply(menu); startupTray.ContextMenuStrip = menu;
             startupTray.MouseClick += (_, args) => { if (args.Button == System.Windows.Forms.MouseButtons.Left) Dispatcher.Invoke(ShowFromTray); };
         }
+        if (!quiet) ShowFromTray();
+        await RestoreServiceForLaunchAsync();
+        if (powerClosing || powerClosed || lifetime.IsCancellationRequested) return;
         await RefreshAsync();
         if (transitioned || lifetime.IsCancellationRequested) return;
         timer.Start();
-        if (!quiet) ShowFromTray();
+    }
+    async Task RestoreServiceForLaunchAsync()
+    {
+        if (power is null || powerStarting || powerClosing || powerClosed) return;
+        powerStarting = true;
+        try { await power.StartAsync(lifetime.Token); }
+        catch (ServiceException e) when (e.Failure == ServiceFailure.NotInstalled) { }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception e) { Feedback.Text = Text.Failure(e); }
+        finally { powerStarting = false; }
+    }
+    internal void ExitForUpdate()
+    {
+        if (!SetupUpdateBarrier.IsActive(AppContext.BaseDirectory)) { Exit(); return; }
+        if (powerStarting || powerClosing || busy || refreshing) return;
+        powerClosed = true; Close();
+    }
+    async void OnPowerClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (transitioned || powerClosed || power is null) return;
+        e.Cancel = true;
+        if (powerClosing) return;
+        powerClosing = true; timer.Stop();
+        try
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+            await GuiRoutingLifetime.StopAsync(() => power.StopAsync(deadline.Token));
+            powerClosed = true;
+            _ = Dispatcher.BeginInvoke(new Action(Close));
+        }
+        catch (Exception error) { Feedback.Text = Text.Failure(error); }
+        finally { powerClosing = false; if (!powerClosed) timer.Start(); }
     }
     void DisposeStartupTray()
     {
@@ -81,7 +119,7 @@ public partial class WelcomeWindow : Window
     bool Ready => access.CanContinue && (!forceSignIn || nativeApproved);
     internal async Task RefreshAsync(bool recheck = false)
     {
-        if (refreshing || busy || lifetime.IsCancellationRequested) return;
+        if (refreshing || busy || powerClosing || powerClosed || lifetime.IsCancellationRequested) return;
         refreshing = true;
         try
         {
@@ -282,7 +320,7 @@ public partial class WelcomeWindow : Window
         timer.Interval = TimeSpan.FromSeconds(1);
         await RunAsync(async () => { try { await activation.ActivateAsync(code, lifetime.Token); Feedback.Text = activation.Status.Message; } finally { code = ""; } });
     }
-    async void Retry(object sender, RoutedEventArgs e) { Feedback.Text = ""; await RefreshAsync(true); }
+    async void Retry(object sender, RoutedEventArgs e) { Feedback.Text = ""; await RestoreServiceForLaunchAsync(); await RefreshAsync(true); }
     void Enter()
     {
         if (transitioned || !Ready) return;
