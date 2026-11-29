@@ -27,7 +27,14 @@ try {
  if($noService){
   # An unavailable first IPC reply is not permission to display sign-in.
   # Request the existing owner's status window through the real second-instance path.
-  Start-Sleep -Milliseconds 500
+  $mutexName='Local\NeExitLag-'+[Security.Principal.WindowsIdentity]::GetCurrent().User.Value+'-'+[Diagnostics.Process]::GetCurrentProcess().SessionId
+  $ownerReady=$false;$ownerDeadline=[DateTime]::UtcNow.AddSeconds(30)
+  do {
+   $first.Refresh();if($first.HasExited){throw 'Нативное приложение завершилось до регистрации владельца'}
+   try {$ownerMutex=[Threading.Mutex]::OpenExisting($mutexName);$ownerMutex.Dispose();$ownerReady=$true}catch [Threading.WaitHandleCannotBeOpenedException]{}
+   if(!$ownerReady){Start-Sleep -Milliseconds 100}
+  }while(!$ownerReady -and [DateTime]::UtcNow -lt $ownerDeadline)
+  if(!$ownerReady){throw 'Первый экземпляр не зарегистрировал владельца'}
   $second=Start-Process $Executable -PassThru
   if(!$second.WaitForExit(10000)){throw 'Второй экземпляр не передал активацию первому'}
  }
