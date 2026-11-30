@@ -167,7 +167,7 @@ func promoQuote(ctx context.Context, tx pgx.Tx, acc Account, sub Subscription, p
 		return q, nil
 	}
 	q.DiscountSource = "promotion"
-	q.DiscountExplanation = "Применена одна более выгодная скидка по промокоду вместо бета-скидки."
+	q.DiscountExplanation = "Применена одна более выгодная скидка по промокоду. Скидки не суммируются."
 	q.Discount = discount
 	q.Amount = (q.BaseAmount*int64(100-discount) + 50) / 100
 	if q.Amount < 1 {

@@ -82,6 +82,12 @@ func TestOpenBetaPersonalBestSinglePromotion(t *testing.T) {
 	if err != nil || q.Amount != 399 || q.Discount != 99 || q.DiscountSource != "promotion" || q.PromotionID != id {
 		t.Fatalf("better single promo not selected %+v %v", q, err)
 	}
+	p.OpenBeta = false
+	off, err := s.QuotePromotion(context.Background(), a, sub, p, 1, code)
+	if err != nil || off.Amount != 399 || off.DiscountSource != "promotion" {
+		t.Fatalf("OFF changed valid promotion %+v %v", off, err)
+	}
+
 }
 
 func TestOpenBetaExistingClubBenefitAndReviewRemainIntact(t *testing.T) {

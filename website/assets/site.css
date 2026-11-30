@@ -630,3 +630,5 @@ html { scroll-padding-top: 0; }
 .plan__price [data-price-kind] { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .65rem; }
 .plan__price [data-price-kind] del { font-size: .55em; letter-spacing: 0; }
 .plan__price small { display: block; margin-top: .4rem; }
+
+.note[data-beta-banner] { display: block; }
