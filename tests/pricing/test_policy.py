@@ -18,6 +18,7 @@ class PricingPolicyTests(unittest.TestCase):
    self.assertIn('<strong>399,00 ₽</strong>',pricing)
    self.assertIn('<strong>1\u00a0137,15 ₽</strong>',pricing)
    self.assertIn('data-beta-banner hidden',pricing)
+   self.assertIn('pricing-policy.js?v=20261130-beta1-off',pricing)
    self.assertIn('data-beta-cost value="299.0"',(root/'website/clubs.html').read_text())
    policy['open_beta']['enabled']=True;(root/files[2]).write_text(json.dumps(policy))
    subprocess.run(['python3',str(root/'tools/pricing/refresh.py')],check=True)

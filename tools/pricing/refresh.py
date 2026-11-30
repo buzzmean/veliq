@@ -21,7 +21,7 @@ for filename in ['pricing','clubs','index','account','terms','support']:
  s=re.sub(r'(<td data-term-discount="(\d+)">).*?</td>',lambda m:m[1]+str(quote('player',int(m[2]),1)[2])+'%</td>',s)
  s=re.sub(r'(data-beta-cost value=")[^"]+',lambda m:m[1]+str(quote('club',1,1)[1]/100),s)
  s=re.sub(r'(<[^>]*data-beta-banner)(?: hidden)?(>)',lambda m:m[1]+('' if p['open_beta']['enabled'] else ' hidden')+m[2],s)
- s=re.sub(r'(pricing-policy\.js\?v=)[^"\s]+',lambda m:m[1]+p['version'],s)
+ s=re.sub(r'(pricing-policy\.js\?v=)[^"\s]+',lambda m:m[1]+p['version']+('-on' if p['open_beta']['enabled'] else '-off'),s)
  # Structured data is plain text rather than price markup.
  if filename in ['index','support']:
   parts=s.split('</script>',1)
