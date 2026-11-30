@@ -3,6 +3,7 @@ package clientservice
 import (
 	"context"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +15,9 @@ import (
 const clubLinkInterval = 2 * time.Second
 const clubLinkPeers = 64
 
+// A duration distinguishes sustained TCP absence, never application failure.
+const clubLinkSustainedAbsence = 15 * time.Second
+
 type clubPeerKey struct {
 	peer     netip.AddrPort
 	protocol string
@@ -24,7 +28,8 @@ type clubPeerState struct {
 	owner           wp.ProcessIdentity
 	lastEstablished time.Time
 	missing         int
-	lost            bool
+	missingSince    time.Time
+	lost, sustained bool
 }
 
 type clubLinkFact struct {
@@ -40,13 +45,14 @@ type clubLinkTracker struct {
 func (t *clubLinkTracker) resetConfirmation() {
 	for _, peer := range t.peers {
 		peer.missing = 0
+		peer.missingSince = time.Time{}
 	}
 	t.lastSample = time.Time{}
 }
 
 // observe groups all established sockets by the real peer, not the ephemeral
-// local socket. A replacement connection to that peer is not a loss. Two full
-// successful snapshots must agree; errors and gaps never supply absence proof.
+// local socket. Missing TCP is observation uncertainty, not application failure.
+// Errors and gaps cannot contribute to the sustained-absence duration.
 func (t *clubLinkTracker) observe(snapshot wp.ClubLinkSnapshot, sampleErr error, at time.Time) []clubLinkFact {
 	if sampleErr != nil || len(snapshot.Sockets) > clubLinkPeers*16 || len(snapshot.UnknownPeers) > clubLinkPeers*16 {
 		t.resetConfirmation()
@@ -90,6 +96,29 @@ func (t *clubLinkTracker) observe(snapshot wp.ClubLinkSnapshot, sampleErr error,
 		unknown[peer] = true
 	}
 	var facts []clubLinkFact
+	// A new peer for the same verified process can be a backend/socket change.
+	// Record the move without claiming that the old endpoint or application healed.
+	for key, peer := range t.peers {
+		if _, present := current[key]; present {
+			continue
+		}
+		for next, owner := range current {
+			if t.peers[next] != nil || owner != peer.owner {
+				continue
+			}
+			if peer.linkID == "" {
+				id, err := security.NewID()
+				if err != nil {
+					continue
+				}
+				peer.linkID = id
+			}
+			facts = append(facts, clubLinkFact{clubhealth.ClubLink{Kind: "LANGAME", LinkID: peer.linkID, PeerID: peer.peerID,
+				Protocol: key.protocol, Event: "OBSERVATION_MOVED", LastEstablishedAt: peer.lastEstablished}, peer.owner})
+			delete(t.peers, key)
+			break
+		}
+	}
 	for key, owner := range current {
 		peer := t.peers[key]
 		if peer == nil {
@@ -103,29 +132,39 @@ func (t *clubLinkTracker) observe(snapshot wp.ClubLinkSnapshot, sampleErr error,
 		peer.owner, peer.lastEstablished, peer.missing = owner, at, 0
 		if peer.lost {
 			facts = append(facts, clubLinkFact{clubhealth.ClubLink{Kind: "LANGAME", LinkID: peer.linkID, PeerID: peer.peerID,
-				Protocol: key.protocol, Event: "CONNECTION_RESTORED", Previous: "ABSENT", Current: "ESTABLISHED", LastEstablishedAt: at}, owner})
-			peer.lost = false
+				Protocol: key.protocol, Event: "OBSERVATION_RESTORED", Previous: "ABSENT", Current: "ESTABLISHED", LastEstablishedAt: at}, owner})
+			peer.lost, peer.sustained, peer.missingSince = false, false, time.Time{}
 		}
 	}
 	for key, peer := range t.peers {
-		if _, exists := current[key]; exists || peer.lost {
+		if _, exists := current[key]; exists {
 			continue
 		}
 		if unknown[key.peer] || at.Before(peer.lastEstablished) {
 			peer.missing = 0
+			peer.missingSince = time.Time{}
 			continue
 		}
 		peer.missing++
-		if peer.missing < 2 {
-			continue
+		if peer.missingSince.IsZero() {
+			peer.missingSince = at
 		}
-		id, err := security.NewID()
-		if err != nil {
-			continue
+		event := ""
+		if !peer.lost {
+			id, err := security.NewID()
+			if err != nil {
+				continue
+			}
+			peer.linkID, peer.lost = id, true
+			event = "OBSERVATION_LOST"
+		} else if !peer.sustained && peer.missing >= 2 && at.Sub(peer.missingSince) >= clubLinkSustainedAbsence {
+			peer.sustained = true
+			event = "TCP_ABSENT_SUSTAINED"
 		}
-		peer.linkID, peer.lost = id, true
-		facts = append(facts, clubLinkFact{clubhealth.ClubLink{Kind: "LANGAME", LinkID: id, PeerID: peer.peerID,
-			Protocol: key.protocol, Event: "CONNECTION_LOST", Previous: "ESTABLISHED", Current: "ABSENT", LastEstablishedAt: peer.lastEstablished}, peer.owner})
+		if event != "" {
+			facts = append(facts, clubLinkFact{clubhealth.ClubLink{Kind: "LANGAME", LinkID: peer.linkID, PeerID: peer.peerID,
+				Protocol: key.protocol, Event: event, Previous: "ESTABLISHED", Current: "ABSENT", LastEstablishedAt: peer.lastEstablished}, peer.owner})
+		}
 	}
 	return facts
 }
@@ -134,6 +173,7 @@ func (d *persistentDiagnostics) observeClubLinks(ctx context.Context) {
 	ticker := time.NewTicker(clubLinkInterval)
 	defer ticker.Stop()
 	var tracker clubLinkTracker
+	d.note("CLUB_LINK_OBSERVER", "PASSIVE_TCP_TABLE", "unknown", "OBSERVER_STARTED", 0, "club-link-observer")
 	for {
 		snapshot, err := wp.PassiveClubLinks()
 		at := time.Now().UTC()
@@ -162,13 +202,17 @@ func (d *persistentDiagnostics) observeClubLinks(ctx context.Context) {
 }
 
 func (d *persistentDiagnostics) clubLinkEvent(fact clubLinkFact, at time.Time) (clubhealth.Diagnostic, bool) {
-	e := d.event("CLUB_LINK", "PASSIVE_TCP_TABLE", "failed", fact.link.Event)
-	e.At, e.ClubLink, e.Incident = at, fact.link, fact.link.LinkID
+	// The historical signed CLUB_LINK/failed codec stays intact for audit.
+	// New passive observations use existing generic fields understood by old CP
+	// and journals: no claim of application failure, no endpoint or raw traffic.
+	e := d.event("CLUB_LINK_OBSERVER", "PASSIVE_TCP_TABLE", "unknown", fact.link.Event)
+	e.At, e.Incident = at, fact.link.LinkID
 	e.PID, e.Birth, e.App, e.ProcessVerified = fact.owner.PID, fact.owner.CreationTime, "langameservice.exe", true
-	if fact.link.Event == "CONNECTION_RESTORED" {
-		e.State = "recovered" // TCP was observed again; no application recovery is attempted.
+	e.Operation = fact.link.Protocol + "_" + strings.ToUpper(fact.link.PeerID) + "_" + strconv.FormatInt(fact.link.LastEstablishedAt.UnixNano(), 10)
+	if fact.link.Event == "OBSERVATION_RESTORED" {
+		e.State = "recovered" // Positive TCP observation only, not application availability.
 	}
-	return e.WithClubLinkShadow()
+	return e, e.Valid(at)
 }
 
 func (d *persistentDiagnostics) wakeDiagnosticUpload() {

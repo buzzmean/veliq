@@ -39,67 +39,63 @@ func clubDiagnosticFixture(d *persistentDiagnostics, at time.Time) clubhealth.Di
 	return e
 }
 
-func TestClubLinkProducerAlwaysPreservesDownlevelEnvelope(t *testing.T) {
-	d := &persistentDiagnostics{base: clubhealth.Diagnostic{PC: "PC13", Version: "0.3.792", Source: "095c8ac8", Session: strings.Repeat("b", 32), ServicePID: 10}}
+func TestClubLinkObservationUsesOldGenericEnvelopeWithoutFailureClaim(t *testing.T) {
+	d := &persistentDiagnostics{base: clubhealth.Diagnostic{PC: "PC13", Version: "0.3.812", Source: "fixture", Session: strings.Repeat("b", 32), ServicePID: 10}}
 	at := time.Now().UTC()
-	for _, protocol := range []string{"TCP4", "TCP6"} {
-		for _, event := range []string{"CONNECTION_LOST", "CONNECTION_RESTORED"} {
-			link := clubDiagnosticFixture(d, at).ClubLink
-			link.Protocol = protocol
-			if event == "CONNECTION_RESTORED" {
-				link.Event, link.Previous, link.Current, link.LastEstablishedAt = event, "ABSENT", "ESTABLISHED", at
-			}
-			e, ok := d.clubLinkEvent(clubLinkFact{link: link, owner: clubSocketFixture("10.2.3.4:9917", 24, 100).Identity}, at)
-			if !ok || !e.Valid(at) || !strings.HasPrefix(e.Operation, "CL1_") || e.ClubLink != link {
-				t.Fatal("producer omitted a valid typed/envelope pair")
-			}
-			e.ClubLink = clubhealth.ClubLink{}
-			effective, ok := e.EffectiveClubLink()
-			if !ok || effective != link {
-				t.Fatal("old journal would lose producer evidence")
-			}
+	for _, code := range []string{"OBSERVATION_LOST", "TCP_ABSENT_SUSTAINED", "OBSERVATION_RESTORED", "OBSERVATION_MOVED"} {
+		link := clubDiagnosticFixture(d, at).ClubLink
+		link.Event = code
+		e, ok := d.clubLinkEvent(clubLinkFact{link: link, owner: clubSocketFixture("10.2.3.4:9917", 24, 100).Identity}, at)
+		if !ok || !e.Valid(at) || e.Component != "CLUB_LINK_OBSERVER" || e.State == "failed" || !e.ClubLink.IsZero() || strings.Contains(e.Operation, "10.2.3.4") {
+			t.Fatal("invalid or overclaimed passive observation", e)
+		}
+		if (e.State == "recovered") != (code == "OBSERVATION_RESTORED") {
+			t.Fatal("nonpositive evidence called recovery")
+		}
+		raw, _ := json.Marshal(e)
+		var cold clubhealth.Diagnostic
+		if json.Unmarshal(raw, &cold) != nil || cold != e {
+			t.Fatal("generic journal lost observation")
 		}
 	}
 }
 
-func TestClubLinkPeerLossNeedsTwoCompleteSamplesAndPositiveRestoration(t *testing.T) {
+func TestClubLinkObservationLossSustainedAndPositiveReturn(t *testing.T) {
 	at := time.Now().UTC()
-	first := clubSocketFixture("10.2.3.4:9917", 24, 100)
-	other := clubSocketFixture("10.2.3.5:3456", 28, 101)
+	socket := clubSocketFixture("10.2.3.4:9917", 24, 100)
 	var tracker clubLinkTracker
-	observe := func(seconds int, sockets ...wp.ClubLinkSocket) []clubLinkFact {
-		return tracker.observe(wp.ClubLinkSnapshot{Sockets: sockets}, nil, at.Add(time.Duration(seconds)*time.Second))
+	observe := func(sec int, sockets ...wp.ClubLinkSocket) []clubLinkFact {
+		return tracker.observe(wp.ClubLinkSnapshot{Sockets: sockets}, nil, at.Add(time.Duration(sec)*time.Second))
 	}
-	if len(observe(0)) != 0 || len(observe(2, first, first, other)) != 0 {
-		t.Fatal("startup empty/baseline reported as an outage")
+	if len(observe(0)) != 0 || len(observe(2, socket)) != 0 || len(observe(4, socket, socket)) != 0 {
+		t.Fatal("startup/parallel socket created loss")
 	}
-	// A socket generation changes, but another established socket to the same
-	// peer is already present: this is a replacement, not a disconnection.
-	replacement := first
-	replacement.Identity.PID, replacement.Identity.CreationTime = 32, 102
-	if len(observe(4, replacement, other)) != 0 || len(observe(6, other)) != 0 {
-		t.Fatal("replacement/one missing sample produced a loss")
+	loss := observe(6)
+	if len(loss) != 1 || loss[0].link.Event != "OBSERVATION_LOST" {
+		t.Fatal("absence not recorded as uncertainty", loss)
 	}
-	lost := observe(8, other)
-	if len(lost) != 1 || lost[0].link.Event != "CONNECTION_LOST" || lost[0].owner != replacement.Identity ||
-		!lost[0].link.LastEstablishedAt.Equal(at.Add(4*time.Second)) {
-		t.Fatal("exact last observed owner/baseline missing", lost)
+	for sec := 8; sec <= 20; sec += 2 {
+		if len(observe(sec)) != 0 {
+			t.Fatal("premature sustained absence")
+		}
 	}
-	if len(observe(10, other)) != 0 {
-		t.Fatal("same sustained absence generated another incident")
+	sustained := observe(22)
+	if len(sustained) != 1 || sustained[0].link.Event != "TCP_ABSENT_SUSTAINED" || sustained[0].link.LinkID != loss[0].link.LinkID {
+		t.Fatal("sustained episode lost", sustained)
 	}
-	restored := observe(12, first, other)
-	if len(restored) != 1 || restored[0].link.Event != "CONNECTION_RESTORED" ||
-		restored[0].link.LinkID != lost[0].link.LinkID || restored[0].link.PeerID != lost[0].link.PeerID ||
-		!restored[0].link.LastEstablishedAt.Equal(at.Add(12*time.Second)) || restored[0].owner != first.Identity {
-		t.Fatal("positive TCP observation did not retain exact episode", restored)
+	if len(observe(24)) != 0 {
+		t.Fatal("repeated absence duplicated episode")
 	}
-	if len(observe(14, first, other)) != 0 || len(observe(16, other)) != 0 {
-		t.Fatal("stable connection/first missing sample duplicated event")
+	restored := observe(26, socket)
+	if len(restored) != 1 || restored[0].link.Event != "OBSERVATION_RESTORED" || restored[0].link.LinkID != loss[0].link.LinkID {
+		t.Fatal("positive return not linked")
 	}
-	next := observe(18, other)
-	if len(next) != 1 || next[0].link.LinkID == lost[0].link.LinkID || next[0].link.PeerID != lost[0].link.PeerID {
-		t.Fatal("new outage reused old incident ID", next)
+	if len(observe(28, socket)) != 0 {
+		t.Fatal("duplicate recovery")
+	}
+	next := observe(30)
+	if len(next) != 1 || next[0].link.LinkID == loss[0].link.LinkID {
+		t.Fatal("new episode reused prior identity")
 	}
 }
 
