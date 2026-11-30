@@ -15,6 +15,7 @@ import (
 	"github.com/buzzmean/veliq/core/security"
 	"github.com/buzzmean/veliq/internal/releaseinfo"
 	controlplane "github.com/buzzmean/veliq/services/control-plane"
+	pricingpolicy "github.com/buzzmean/veliq/website"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -194,6 +195,11 @@ func main() {
 		if plans, e = controlplane.LoadPlans(*plansFile); e != nil {
 			fail(fmt.Errorf("plans file: %w", e))
 		}
+	}
+	pricing := pricingpolicy.PricingPolicy()
+	for i := range plans {
+		plans[i].OpenBeta = pricing.OpenBeta.Enabled
+		plans[i].PricingVersion = pricing.Version
 	}
 	var mailer controlplane.Mailer
 	if *smtpAddr != "" {

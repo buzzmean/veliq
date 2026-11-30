@@ -623,3 +623,10 @@ html { scroll-padding-top: 0; }
  #veliq-support .vs-panel { position: fixed; inset: 80px 12px max(12px,env(safe-area-inset-bottom)); width: auto; height: auto; z-index: 1001; }
 }
 @media print { .document-links, #veliq-support { display: none !important; } }
+
+/* Базовая и итоговая цены остаются читаемыми на узком экране. */
+[data-price-kind] del { font-weight: 400; opacity: .65; white-space: nowrap; }
+[data-price-kind] strong { white-space: nowrap; }
+.plan__price [data-price-kind] { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .65rem; }
+.plan__price [data-price-kind] del { font-size: .55em; letter-spacing: 0; }
+.plan__price small { display: block; margin-top: .4rem; }

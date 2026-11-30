@@ -11,6 +11,7 @@
   if (!/^[a-f0-9]{32}$/.test(linkID)) linkID = '';
 
   var MESSAGES = {
+    PRICING_POLICY_UNAVAILABLE: 'Не удалось сверить версию тарифов. Обновите страницу; новая оплата временно недоступна.',
     PROMO_REVIEW_REQUIRED: 'Для новой льготы нужно подтвердить историю клуба. Старые заказы сохраняют свои условия. Обратитесь в поддержку.',
     PAYMENT_CONFIRMATION_REQUIRED: 'Сначала проверьте и подтвердите условия заказа.',
     PAYMENT_IDEMPOTENCY_REQUIRED: 'Не удалось подготовить номер заказа. Обновите кабинет.',
@@ -218,7 +219,14 @@
       var card = el('form', 'card acc-plan');
       card.appendChild(el('h3', 'h3', p.title));
       var publicPrice = state.paymentsOn ? p.price_per_seat_rub : window.veliqPricing && window.veliqPricing.prices[p.kind];
-      card.appendChild(el('p', 'muted', publicPrice ? (rub(publicPrice) + (p.kind === 'club' ? ' за ПК' : ' за одно место') + ' за 30 дней') : 'Условия подключения — в поддержке'));
+      var priceLine=el('p','muted');
+      if(publicPrice && window.veliqPricing) {
+        var priced=window.veliqPrice(p.kind,1,1,publicPrice);
+        if(priced.discount)priceLine.appendChild(el('del',null,rub(priced.base/100)+' '));
+        priceLine.appendChild(el('strong',null,rub(priced.amount/100)));
+        priceLine.appendChild(document.createTextNode((p.kind==='club'?' за ПК':' за одно место')+' за 30 дней'));
+      } else priceLine.textContent='Условия подключения — в поддержке';
+      card.appendChild(priceLine);
       var seats = null;
       if (p.max_seats > 1) {
         var label = el('label', 'field'); label.appendChild(el('span', null, 'Сколько компьютеров'));
@@ -381,7 +389,10 @@
     var quote=el('p','muted');quote.setAttribute('aria-live','polite');
     var appliedCode='', appliedQuote=null, quoteVersion=0, checking=false;
     function quotedAmount(){var term=terms.find(function(t){return t.months===Number(duration.value);});var base=paymentsOn?p.price_per_seat_rub:policy&&policy.prices[s.kind];return appliedQuote?appliedQuote.amount_kopecks:term&&base?base*s.seats*term.months*(100-term.discount):0;}
-    function showQuote(){var term=terms.find(function(t){return t.months===Number(duration.value);});if(!term)return;var base=(paymentsOn?p.price_per_seat_rub:policy&&policy.prices[s.kind])*s.seats*term.months*100;var reduction=appliedQuote?appliedQuote.base_amount_kopecks-appliedQuote.amount_kopecks:base-quotedAmount();quote.textContent='За '+term.days+' дней. Базовая сумма: '+rub(base/100)+'. Скидка: '+rub(reduction/100)+'. К оплате: '+rub(quotedAmount()/100)+'. Комиссия для вас: 0 ₽. Разовая оплата без автосписаний.';}
+    function showQuote(){var term=terms.find(function(t){return t.months===Number(duration.value);});if(!term)return;var base=(paymentsOn?p.price_per_seat_rub:policy&&policy.prices[s.kind])*s.seats*term.months*100;var reduction=appliedQuote?appliedQuote.base_amount_kopecks-appliedQuote.amount_kopecks:base-quotedAmount();quote.textContent='За '+term.days+' дней. ';
+      if(reduction>0)quote.appendChild(el('del',null,rub(base/100)+' '));
+      quote.appendChild(el('strong',null,rub(quotedAmount()/100)));
+      quote.appendChild(document.createTextNode(' к оплате. '+(appliedQuote&&appliedQuote.discount_explanation || (policy.open_beta.enabled?'Открытая бета: 50%. Скидки не суммируются.':''))+' Разовая оплата без автосписаний.'));}
 
     var promo=el('details','acc-promo'), summary=el('summary',null,'У меня есть промокод');promo.appendChild(summary);
     var promoForm=el('form','acc-promo__form'), promoLabel=el('label','field'), promoInput=el('input','input');
@@ -419,6 +430,7 @@
         if(refreshed){var changeNote=el('p','acc-small',message('PAYMENT_PRICE_CHANGED'));changeNote.setAttribute('role','status');dialog.appendChild(changeNote);}
         var operation=(frozen.operation || (s.paid_until?'renewal':'purchase'))==='renewal'?'Продление':'Первая покупка';
         [ (state.name || 'Мой аккаунт')+(frozen.club_reference?' · Клуб '+frozen.club_reference:''), 'Подписка: '+s.id, operation+' · '+p.title, 'Компьютеров: '+s.seats+'. Срок: '+frozen.days+' дней.', 'Базовая сумма: '+rub(frozen.base_amount_kopecks/100), 'Скидка: '+rub((frozen.base_amount_kopecks-frozen.amount_kopecks)/100), 'К оплате: '+rub(frozen.amount_kopecks/100)+'. Комиссия для вас: 0 ₽.' ].forEach(function(line){dialog.appendChild(el('p',null,line));});
+        if(frozen.discount_explanation)dialog.appendChild(el('p',null,frozen.discount_explanation));
         if(frozen.referral_discount)dialog.appendChild(el('p',null,'Клубное приглашение даёт скидку 30% на это продление на 30 дней.'));
         else if(frozen.eligible_seconds>0)dialog.appendChild(el('p',null,'По текущему расчёту скидка 30% действует на '+frozen.eligible_seats+' первоначальных мест и '+(frozen.eligible_seconds/86400).toLocaleString('ru-RU',{maximumFractionDigits:6})+' дней льготного периода. Остальной срок — по полной цене.'));
         if(!frozen.referral_discount&&frozen.window_end)dialog.appendChild(el('p',null,'Льготное окно заканчивается '+new Date(frozen.window_end).toLocaleString('ru-RU')+'. Оно не начинается заново при продлении.'));
@@ -562,7 +574,12 @@
   function load() {
     return call('GET', '').then(function (data) {
       state.serverTime=data.server_time||new Date().toISOString();
-      state.name=data.name||'';state.orders=data.club_orders||[];state.plans = data.plans || []; state.terms=data.payment_terms || (!data.payments_enabled && window.veliqPricing ? (data.kind==='club'?window.veliqPricing.club_terms:window.veliqPricing.terms).map(function(t){return {months:t.months,discount:t.discount,days:t.months*30};}):[]); state.paymentsOn=!!data.payments_enabled; state.kind=data.kind || ''; state.subscriptions=data.subscriptions || []; state.enforced=!!data.subscription_enforced;
+      var policy=window.veliqPricing;
+      if(!policy || !policy.open_beta || typeof window.veliqPrice!=='function')throw new Error('PRICING_POLICY_UNAVAILABLE');
+      var pricingMatches=policy && data.pricing_version===policy.version && data.open_beta===policy.open_beta.enabled;
+      data.payments_enabled=!!data.payments_enabled && !!pricingMatches;
+      if(!pricingMatches) { data.payment_terms=null; }
+      state.name=data.name||'';state.orders=data.club_orders||[];state.plans = data.plans || []; state.terms=data.payment_terms || (!data.payments_enabled && window.veliqPricing ? (data.kind==='club'?window.veliqPricing.club_terms:window.veliqPricing.terms).map(function(t){return {months:t.months,discount:window.veliqPricing.open_beta.enabled?Math.max(t.discount,50):t.discount,days:t.months*30};}):[]); state.paymentsOn=!!data.payments_enabled; state.kind=data.kind || ''; state.subscriptions=data.subscriptions || []; state.enforced=!!data.subscription_enforced;
       if(!state.kind){ updateProfileFields(); show('profile'); return; }
       trialCode.textContent = state.kind === 'player' ? (data.trial_code || '') : '';
       $('[data-trial-panel]').hidden = !trialCode.textContent;

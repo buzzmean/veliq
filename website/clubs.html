@@ -27,7 +27,7 @@
   <link rel="preload" href="assets/fonts/Onest-var.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="assets/tokens.css">
   <link rel="stylesheet" href="assets/components.css">
-  <link rel="stylesheet" href="assets/site.css?v=d597281e7e2b">
+  <link rel="stylesheet" href="assets/site.css?v=20261130-beta1">
   <link rel="stylesheet" href="assets/header-account.css?v=20261105-1">
   <script>document.documentElement.classList.add('js');try{var t=localStorage.getItem('veliq-theme');if(t)document.documentElement.setAttribute('data-theme',t)}catch(e){}</script>
 <link rel="stylesheet" href="/assets/club-application.css?v=d925cadcc80e">
@@ -62,6 +62,7 @@
     </div>
   </div>
 </header>
+<aside class="wrap note" data-beta-banner>Открытая бета VELIQ. На время тестирования все платные тарифы на 50% дешевле. Скидки не суммируются</aside>
 <main id="main">
 
 <section class="page-head">
@@ -147,7 +148,7 @@
     <div class="calc__row"><label for="c-load">Средняя загрузка, %</label><input class="input" id="c-load" data-k="load" inputmode="numeric" value="50"><input type="range" data-k="load" min="5" max="100" step="1" value="50" aria-label="Средняя загрузка"></div>
     <div class="calc__row"><label for="c-price">Цена часа, ₽</label><input class="input" id="c-price" data-k="price" inputmode="numeric" value="150"><input type="range" data-k="price" min="40" max="500" step="10" value="150" aria-label="Цена часа"></div>
     <div class="calc__row"><label for="c-lost">Часов теряете из-за лагов и обрывов, %</label><input class="input" id="c-lost" data-k="lost" inputmode="decimal" value="3"><input type="range" data-k="lost" min="0" max="20" step="0.5" value="3" aria-label="Потерянные часы"><small>Гости, которые ушли или не пришли из-за лагов, высокого пинга или нестабильной связи.</small></div>
-    <div class="calc__row"><label for="c-cost">VELIQ за ПК в месяц, ₽</label><input class="input" id="c-cost" data-k="cost" inputmode="numeric" value="299"><input type="range" data-k="cost" min="0" max="1000" step="1" value="299" aria-label="Стоимость VELIQ"><small>Тариф «Клуб» — 299 ₽ за ПК в месяц. Для 36 ПК — 10 764 ₽ в месяц.</small></div>
+    <div class="calc__row"><label for="c-cost">VELIQ за ПК в месяц, ₽</label><input class="input" id="c-cost" data-k="cost" inputmode="decimal" data-beta-cost value="149.5"><input type="range" data-k="cost" min="0" max="1000" step="0.5" data-beta-cost value="149.5" aria-label="Стоимость VELIQ"><small>Тариф «Клуб» — <span data-price-kind="club" data-months="1" data-seats="1"><del>299,00 ₽</del> <strong>149,50 ₽</strong></span> за ПК за 30 дней. Для 36 ПК — <span data-price-kind="club" data-months="1" data-seats="36"><del>10 764,00 ₽</del> <strong>5 382,00 ₽</strong></span> за 30 дней.</small></div>
   </div>
   <div class="calc__out" aria-live="polite">
     <div><div style="color:var(--c-ink-300);margin-bottom:10px">Возвращённая выручка в месяц</div><div class="calc__big" data-out="net">—</div></div>
@@ -218,7 +219,7 @@
     <div class="faq"><details><summary>Нужно ли что-то делать гостю?<svg class="i" aria-hidden="true"><use href="#i-chevron-down"/></svg></summary><div class="a"><p>Нет. Гостю ничего настраивать не нужно.</p></div></details>
 <details><summary>Как VELIQ влияет на пинг в играх?<svg class="i" aria-hidden="true"><use href="#i-chevron-down"/></svg></summary><div class="a"><p>VELIQ выбирает самый быстрый путь до игрового сервера. Если обычный путь быстрее, маршрут не меняется.</p></div></details>
 <details><summary>Подходит ли VELIQ для моей системы управления клубом?<svg class="i" aria-hidden="true"><use href="#i-chevron-down"/></svg></summary><div class="a"><p>Напишите нам, подскажем.</p></div></details>
-<details><summary>Сколько это стоит?<svg class="i" aria-hidden="true"><use href="#i-chevron-down"/></svg></summary><div class="a"><p>Тариф «Клуб» — 299 ₽ за ПК в месяц. Для 36 ПК — 10 764 ₽ в месяц. <a href="/pricing">Подробнее о тарифах</a>. Условия подключения и оплаты уточняйте в <a href="/support#chat" data-support-open>онлайн-поддержке</a>. Выгоду можно прикинуть <a href="#calc">в калькуляторе</a>.</p></div></details></div>
+<details><summary>Сколько это стоит?<svg class="i" aria-hidden="true"><use href="#i-chevron-down"/></svg></summary><div class="a"><p>Тариф «Клуб» — <span data-price-kind="club" data-months="1" data-seats="1"><del>299,00 ₽</del> <strong>149,50 ₽</strong></span> за ПК за 30 дней. Для 36 ПК — <span data-price-kind="club" data-months="1" data-seats="36"><del>10 764,00 ₽</del> <strong>5 382,00 ₽</strong></span> за 30 дней. <a href="/pricing">Подробнее о тарифах</a>. Условия подключения и оплаты уточняйте в <a href="/support#chat" data-support-open>онлайн-поддержке</a>. Выгоду можно прикинуть <a href="#calc">в калькуляторе</a>.</p></div></details></div>
   </div>
 </section>
 
@@ -253,9 +254,9 @@
   </div>
 </footer>
 <script src="assets/charts.js"></script>
-<script src="assets/site.js?v=20261105-prices2"></script>
+<script src="assets/site.js?v=20261130-beta1"></script>
 <script src="assets/release.js?v=20261105-prices1"></script>
 <script src="/assets/club-application.js?v=03d157e7533c" defer></script>
-<script src="/assets/pricing-policy.js?v=20261107"></script>
+<script src="/assets/pricing-policy.js?v=20261130-beta1"></script>
 </body>
 </html>

@@ -115,7 +115,7 @@ func clubQuoteLocked(ctx context.Context, tx pgx.Tx, acc Account, requested Subs
 	if e != nil {
 		return q, e
 	}
-	q.PaymentQuote = PaymentQuote{BaseAmount: amount, Amount: amount, Days: term.Days, Months: months}
+	q.PaymentQuote = PaymentQuote{BaseAmount: p.PricePerSeatRub * int64(sub.Seats) * int64(months) * 100, Amount: amount, Discount: term.Discount, Days: term.Days, Months: months}
 	q.SubscriptionID = sub.ID
 	q.Seats = sub.Seats
 	q.Operation = "purchase"
@@ -127,6 +127,7 @@ func clubQuoteLocked(ctx context.Context, tx pgx.Tx, acc Account, requested Subs
 		}
 	}
 	q.ServiceEnd = q.ServiceStart.Add(time.Duration(q.Days) * 24 * time.Hour)
+
 	referralCode := clubReferralCode(code)
 	var ent clubEntitlement
 	e = tx.QueryRow(ctx, `SELECT promotion_id,coalesce(club_reference,''),coalesce(initial_subscription_id,''),coalesce(initial_seats,0),review_required,starts_at,ends_at,allocated_until_seconds,discount_numerator,discount_kopecks FROM club_promotion_entitlements WHERE account_id=$1 FOR UPDATE`, acc.ID).Scan(&ent.promotion, &ent.club, &ent.subscription, &ent.seats, &ent.review, &ent.start, &ent.end, &ent.cursor, &ent.numerator, &ent.discount)
@@ -136,6 +137,20 @@ func clubQuoteLocked(ctx context.Context, tx pgx.Tx, acc Account, requested Subs
 	}
 	if exists && ent.review {
 		return q, errors.New("PROMO_REVIEW_REQUIRED")
+	}
+	if p.OpenBeta {
+		open, err := clubOpenOrder(ctx, tx, acc.ID)
+		if err != nil {
+			return q, err
+		}
+		if open {
+			return q, errors.New("PROMO_RECONCILIATION_REQUIRED")
+		}
+		q.DiscountSource = "open_beta"
+		q.DiscountExplanation = "Открытая бета: 50%, выгоднее клубных льгот 30%. Льготы и реферальный кредит не расходуются. Скидки не суммируются."
+		q.DiscountAmount = q.BaseAmount - q.Amount
+		q.Version = clubDigest([]any{"beta-v1", p.PricingVersion, q.SubscriptionID, sub.PlanID, sub.PaidUntil, q.Seats, q.Months, q.Days, q.BaseAmount, q.Amount})
+		return q, nil
 	}
 	q.Entitlement = exists
 	if exists || code != "" {
@@ -174,7 +189,7 @@ func clubQuoteLocked(ctx context.Context, tx pgx.Tx, acc Account, requested Subs
 				return q, err
 			}
 			var purchased bool
-			if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM payments p JOIN subscriptions s ON s.id=p.subscription_id WHERE s.account_id=$1 AND p.status='succeeded' AND p.amount_kopecks>0)`, acc.ID).Scan(&purchased); err != nil {
+			if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM payments p JOIN subscriptions s ON s.id=p.subscription_id WHERE s.account_id=$1 AND p.status='succeeded' AND p.amount_kopecks>0 AND coalesce(p.reference,'') <> 'club-order-v2:open-beta')`, acc.ID).Scan(&purchased); err != nil {
 				return q, err
 			}
 			if purchased {
@@ -347,7 +362,7 @@ func (s *Store) ReserveClubOrder(ctx context.Context, acc Account, sub Subscript
 	if e != nil {
 		return out, e
 	}
-	if _, e = tx.Exec(ctx, `INSERT INTO payments(id,subscription_id,provider,provider_payment_id,amount_kopecks,period_days,status,reference) VALUES($1,$2,$3,$4,$5,$6,'pending','club-order-v2')`, id, sub.ID, provider, "reservation:"+id, q.Amount, q.Days); e != nil {
+	if _, e = tx.Exec(ctx, `INSERT INTO payments(id,subscription_id,provider,provider_payment_id,amount_kopecks,period_days,status,reference) VALUES($1,$2,$3,$4,$5,$6,'pending',$7)`, id, sub.ID, provider, "reservation:"+id, q.Amount, q.Days, clubOrderReference(q)); e != nil {
 		return out, e
 	}
 	if q.Referral {
@@ -492,3 +507,10 @@ func (s *Store) AccountClubOrders(ctx context.Context, acc Account) ([]ClubOrder
 }
 
 // No release API exists: CANCELED is not proof that a payment cannot confirm.
+
+func clubOrderReference(q ClubQuote) string {
+	if q.DiscountSource == "open_beta" {
+		return "club-order-v2:open-beta"
+	}
+	return "club-order-v2"
+}

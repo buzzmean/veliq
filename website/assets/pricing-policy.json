@@ -1,5 +1,5 @@
 {
-  "version": "20261118",
+  "version": "20261130-beta1",
   "currency": "RUB",
   "period_days": 30,
   "prices": {
@@ -42,5 +42,9 @@
       "months": 12,
       "discount": 0
     }
-  ]
+  ],
+  "open_beta": {
+    "enabled": true,
+    "discount": 50
+  }
 }

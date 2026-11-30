@@ -28,6 +28,9 @@ func (p Plan) QuotePayment(seats, months int) (int64, PaymentTerm, error) {
 	}
 	for _, term := range paymentTermsFor(p.Kind) {
 		if term.Months == months {
+			if p.OpenBeta && term.Discount < 50 {
+				term.Discount = 50
+			}
 			amount := p.PricePerSeatRub * int64(seats) * int64(months) * int64(100-term.Discount)
 			if amount > 100_000_000_00 {
 				return 0, PaymentTerm{}, errors.New("PAYMENT_INVALID")

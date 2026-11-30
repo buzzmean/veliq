@@ -27,7 +27,7 @@
   <link rel="preload" href="assets/fonts/Onest-var.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="assets/tokens.css">
   <link rel="stylesheet" href="assets/components.css">
-  <link rel="stylesheet" href="assets/site.css?v=d597281e7e2b">
+  <link rel="stylesheet" href="assets/site.css?v=20261130-beta1">
   <link rel="stylesheet" href="assets/header-account.css?v=20261105-1">
   <script>document.documentElement.classList.add('js');try{var t=localStorage.getItem('veliq-theme');if(t)document.documentElement.setAttribute('data-theme',t)}catch(e){}</script>
 </head>
@@ -72,18 +72,18 @@
 </section>
 <section class="sec sec--tight">
   <div class="wrap">
-    <div class="note" style="margin-bottom:var(--sp-6)"><svg class="i" aria-hidden="true"><use href="#i-info"/></svg><div><strong>Тарифы VELIQ.</strong> Личный аккаунт — 399 ₽ за 30 дней и одно место. Клуб — 299 ₽ за каждый подключённый ПК за 30 дней.</div></div>
+    <div class="note" style="margin-bottom:var(--sp-6)"><svg class="i" aria-hidden="true"><use href="#i-info"/></svg><div><strong data-beta-banner>Открытая бета VELIQ. На время тестирования все платные тарифы на 50% дешевле. Скидки не суммируются</strong></div></div>
     <div class="plans">
       <div class="plan">
         <h2 class="h3">Игрок</h2>
-        <div class="plan__price">399 ₽ <small>за 30 дней</small></div>
+        <div class="plan__price"><span data-price-kind="player" data-months="1" data-seats="1"><del>399,00 ₽</del> <strong>199,50 ₽</strong></span> <small>за 30 дней</small></div>
         <p class="muted" style="margin:0">Для личного использования. Одно место — один компьютер.</p>
         <ul><li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Выбор маршрута для поддерживаемых игр</li><li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Маршрутизация голосовых чатов и стримов</li><li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Собственная сеть серверов</li><li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Управление подключением в личном кабинете</li></ul>
         <a class="btn btn--ghost" href="/account">Перейти в личный кабинет</a>
       </div>
       <div class="plan plan--main">
         <h2 class="h3">Клуб</h2>
-        <div class="plan__price">299 ₽ <small>за ПК / 30 дней</small></div>
+        <div class="plan__price"><span data-price-kind="club" data-months="1" data-seats="1"><del>299,00 ₽</del> <strong>149,50 ₽</strong></span> <small>за ПК / 30 дней</small></div>
         <p class="muted" style="margin:0">Для компьютерных клубов. Число мест выбирается при подключении.</p>
         <ul><li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Всё из тарифа «Игрок»</li><li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Подключение компьютеров из личного кабинета</li><li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Гость не может изменить настройки</li><li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Подбор подключения для клуба</li><li><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Помощь с установкой</li></ul>
         <a class="btn" href="/clubs#apply">Оставить заявку</a>
@@ -103,7 +103,7 @@
   <div class="wrap cols">
     <div class="prose">
       <h2 style="margin-top:0">Подключение и оплата</h2><p>Войдите в <a href="/account">личный кабинет</a>, выберите тариф и срок. При наличии промокода примените его до создания заказа. Проверьте итоговую сумму и оплатите на защищённой странице Platega.</p>
-      <h2>Оплата за длительный срок</h2><div class="pricing-table" role="region" aria-label="Стоимость подписки за весь период" tabindex="0"><table><caption>Стоимость за весь выбранный срок</caption><thead><tr><th>Период</th><th>Скидка личного тарифа</th><th>Личный тариф</th><th>Клубный тариф</th></tr></thead><tbody><tr><td>1 месяц (30 дней)</td><td>0%</td><td>399,00 ₽</td><td>299,00 ₽ / ПК</td></tr><tr><td>3 мес. (90 дней)</td><td>5%</td><td>1137,15 ₽</td><td>897,00 ₽ / ПК</td></tr><tr><td>6 мес. (180 дней)</td><td>10%</td><td>2154,60 ₽</td><td>1794,00 ₽ / ПК</td></tr><tr><td>12 мес. (360 дней)</td><td>20%</td><td>3830,40 ₽</td><td>3588,00 ₽ / ПК</td></tr></tbody></table></div><p>Итог за весь период. Расчётный месяц — 30 дней. Клуб: цена умножается на число мест; личная подписка — одно место. Скидки за срок действуют для личного тарифа. Для клуба — 299 ₽ за ПК за каждые 30 дней без скидки за срок. Бессрочный доступ по ранее согласованным условиям сохраняется.</p><h2 id="renew">Продление</h2><p>Автоматического продления и списаний нет. Продлить подписку можно в <a href="/account">личном кабинете</a>. Уже предоставленный срок доступа сохраняется.</p>
+      <h2>Стоимость за выбранный срок</h2><div class="pricing-table" role="region" aria-label="Стоимость подписки за весь период" tabindex="0"><table><caption>Полная базовая сумма и одна применённая скидка</caption><thead><tr><th>Период</th><th>Скидка личного тарифа</th><th>Личный тариф</th><th>Клубный тариф</th></tr></thead><tbody><tr><td>1 мес. (30 дней)</td><td data-term-discount="1">50%</td><td><span data-price-kind="player" data-months="1" data-seats="1"><del>399,00 ₽</del> <strong>199,50 ₽</strong></span></td><td><span data-price-kind="club" data-months="1" data-seats="1"><del>299,00 ₽</del> <strong>149,50 ₽</strong></span> / ПК</td></tr><tr><td>3 мес. (90 дней)</td><td data-term-discount="3">50%</td><td><span data-price-kind="player" data-months="3" data-seats="1"><del>1 197,00 ₽</del> <strong>598,50 ₽</strong></span></td><td><span data-price-kind="club" data-months="3" data-seats="1"><del>897,00 ₽</del> <strong>448,50 ₽</strong></span> / ПК</td></tr><tr><td>6 мес. (180 дней)</td><td data-term-discount="6">50%</td><td><span data-price-kind="player" data-months="6" data-seats="1"><del>2 394,00 ₽</del> <strong>1 197,00 ₽</strong></span></td><td><span data-price-kind="club" data-months="6" data-seats="1"><del>1 794,00 ₽</del> <strong>897,00 ₽</strong></span> / ПК</td></tr><tr><td>12 мес. (360 дней)</td><td data-term-discount="12">50%</td><td><span data-price-kind="player" data-months="12" data-seats="1"><del>4 788,00 ₽</del> <strong>2 394,00 ₽</strong></span></td><td><span data-price-kind="club" data-months="12" data-seats="1"><del>3 588,00 ₽</del> <strong>1 794,00 ₽</strong></span> / ПК</td></tr></tbody></table></div><p>Расчётный месяц — 30 дней. Клуб: цена умножается на число мест. Применяется одна наиболее выгодная доступная скидка. Уже созданные заказы, оплаченные сроки и бессрочный доступ сохраняются. Доступность оплаты указана в личном кабинете.</p><h2 id="renew">Продление</h2><p>Автоматического продления и списаний нет. Продлить подписку можно в <a href="/account">личном кабинете</a>. Уже предоставленный срок доступа сохраняется.</p>
       <h2 id="refund">Отмена и возвраты</h2><p>Для отмены или возврата напишите на <a href="mailto:support@veliqapp.ru">support@veliqapp.ru</a> или в <a href="/support#chat" data-support-open>онлайн-чат поддержки</a>. Укажите почту аккаунта и сведения об оплате, если она была. Порядок рассмотрения и права покупателя описаны в <a href="/terms#refund">соглашении</a>.</p>
     </div>
     <aside class="aside">
@@ -143,8 +143,8 @@
   </div>
 </footer>
 <script src="assets/charts.js"></script>
-<script src="assets/site.js?v=20261105-prices2"></script>
+<script src="assets/site.js?v=20261130-beta1"></script>
 <script src="assets/release.js?v=20261105-prices1"></script>
-<script src="/assets/pricing-policy.js?v=20261107"></script>
+<script src="/assets/pricing-policy.js?v=20261130-beta1"></script>
 </body>
 </html>

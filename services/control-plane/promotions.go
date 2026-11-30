@@ -19,12 +19,14 @@ const OwnerPromoAccountID = "00000000000000000000000000000000"
 const OwnerPromoEmail = "redacted-owner@example.invalid"
 
 type PaymentQuote struct {
-	BaseAmount  int64  `json:"base_amount_kopecks"`
-	Amount      int64  `json:"amount_kopecks"`
-	Discount    int    `json:"discount"`
-	Days        int    `json:"days"`
-	Months      int    `json:"months"`
-	PromotionID string `json:"-"`
+	BaseAmount          int64  `json:"base_amount_kopecks"`
+	Amount              int64  `json:"amount_kopecks"`
+	Discount            int    `json:"discount"`
+	Days                int    `json:"days"`
+	Months              int    `json:"months"`
+	PromotionID         string `json:"-"`
+	DiscountSource      string `json:"discount_source,omitempty"`
+	DiscountExplanation string `json:"discount_explanation,omitempty"`
 }
 
 func promotionHash(code string) ([]byte, error) {
@@ -84,6 +86,10 @@ func promoQuote(ctx context.Context, tx pgx.Tx, acc Account, sub Subscription, p
 	if err != nil {
 		return q, err
 	}
+	if p.OpenBeta {
+		q.DiscountSource = "open_beta"
+		q.DiscountExplanation = "Открытая бета: 50% от базовой цены. Скидки не суммируются."
+	}
 	if code == "" {
 		return q, nil
 	}
@@ -139,7 +145,7 @@ func promoQuote(ctx context.Context, tx pgx.Tx, acc Account, sub Subscription, p
 	if kind == "club-launch" {
 		var purchased, unresolved bool
 		err = tx.QueryRow(ctx, `SELECT
- EXISTS(SELECT 1 FROM payments p JOIN subscriptions s ON s.id=p.subscription_id WHERE s.account_id=$1 AND p.status='succeeded' AND p.amount_kopecks>0),
+ EXISTS(SELECT 1 FROM payments p JOIN subscriptions s ON s.id=p.subscription_id WHERE s.account_id=$1 AND p.status='succeeded' AND p.amount_kopecks>0 AND coalesce(p.reference,'') <> 'club-order-v2:open-beta'),
  EXISTS(SELECT 1 FROM payments p JOIN subscriptions s ON s.id=p.subscription_id WHERE s.account_id=$1 AND p.status IN ('pending','canceled'))`, acc.ID).Scan(&purchased, &unresolved)
 		if err != nil {
 			return q, err
@@ -156,6 +162,12 @@ func promoQuote(ctx context.Context, tx pgx.Tx, acc Account, sub Subscription, p
 		return q, errors.New("PROMO_EXHAUSTED")
 	}
 	// Replaces, never stacks with, a period discount. Integer kopecks, round half up.
+	if p.OpenBeta && discount <= q.Discount {
+		q.PromotionID = ""
+		return q, nil
+	}
+	q.DiscountSource = "promotion"
+	q.DiscountExplanation = "Применена одна более выгодная скидка по промокоду вместо бета-скидки."
 	q.Discount = discount
 	q.Amount = (q.BaseAmount*int64(100-discount) + 50) / 100
 	if q.Amount < 1 {

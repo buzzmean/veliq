@@ -120,6 +120,10 @@ func (s *Store) ReservePersonalOrder(ctx context.Context, acc Account, subID str
 	}
 	q := PersonalQuote{PaymentQuote: PaymentQuote{BaseAmount: p.PricePerSeatRub * int64(sub.Seats) * int64(months) * 100,
 		Amount: amount, Discount: term.Discount, Months: months, Days: term.Days}, SubscriptionID: sub.ID, PlanID: sub.PlanID, Seats: sub.Seats}
+	if p.OpenBeta {
+		q.DiscountSource = "open_beta"
+		q.DiscountExplanation = "Открытая бета: 50%. Скидки не суммируются."
+	}
 	raw, err := json.Marshal(q)
 	if err != nil {
 		return out, err

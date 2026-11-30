@@ -17,6 +17,8 @@ type Plan struct {
 	PricePerSeatRub int64  `json:"price_per_seat_rub"`
 	PeriodDays      int    `json:"period_days"`
 	MaxSeats        int    `json:"max_seats"`
+	OpenBeta        bool   `json:"open_beta,omitempty"`
+	PricingVersion  string `json:"pricing_version,omitempty"`
 }
 
 var planID = regexp.MustCompile(`^[a-z0-9-]{1,40}$`)

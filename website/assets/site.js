@@ -188,7 +188,7 @@
   /* Калькулятор для клубов */
   var calc = document.querySelector('[data-calc]');
   if (calc) {
-    var fmt = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 });
+    var fmt = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
     var inputs = calc.querySelectorAll('[data-k]');
     function v(k) { var el = calc.querySelector('[data-k="' + k + '"].input'); return Math.max(0, parseFloat(el.value.replace(',', '.')) || 0); }
     function recalc() {
@@ -196,7 +196,7 @@
       var paidHours = pcs * hours * 30 * load;
       var revenue = paidHours * price;
       var back = revenue * lost;
-      var veliq = pcs * cost;
+      var veliq = Math.round(pcs * Math.round(cost * 100)) / 100;
       var net = back - veliq;
       calc.querySelector('[data-out="net"]').textContent = (net < 0 ? '−' : '') + fmt.format(Math.abs(net)) + ' ₽';
       calc.querySelector('[data-out="hours"]').textContent = fmt.format(paidHours) + ' ч';

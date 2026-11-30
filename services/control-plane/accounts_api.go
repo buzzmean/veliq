@@ -226,6 +226,22 @@ func (a *API) accountView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]any{"server_time": time.Now(), "email": acc.Email, "kind": kind, "name": name, "subscriptions": subs, "payments": pays, "club_orders": orders, "plans": a.Settings.Plans, "payment_terms": paymentTermsFor(kind), "payments_enabled": a.Settings.Payments != nil, "auto_renew_available": false, "subscription_enforced": a.Settings.EnforceSubscription}
+	for _, plan := range a.Settings.Plans {
+		if plan.Kind == kind {
+			out["pricing_version"] = plan.PricingVersion
+			out["open_beta"] = plan.OpenBeta
+			terms := paymentTermsFor(kind)
+			if plan.OpenBeta {
+				for i := range terms {
+					if terms[i].Discount < 50 {
+						terms[i].Discount = 50
+					}
+				}
+			}
+			out["payment_terms"] = terms
+			break
+		}
+	}
 	if kind == "club" && a.Settings.ClubVerificationToken != "" {
 		referrals, err := a.Store.clubReferrals(r.Context(), acc.ID)
 		if err != nil {
@@ -441,6 +457,17 @@ func (a *API) pay(w http.ResponseWriter, r *http.Request, acc Account, id string
 		if quoteOnly {
 			quote, err = a.Store.QuotePromotion(r.Context(), acc, *sub, p, months, q.PromoCode)
 		} else {
+			if p.OpenBeta {
+				candidate, qe := a.Store.QuotePromotion(r.Context(), acc, *sub, p, months, q.PromoCode)
+				if qe != nil {
+					a.promoFail(w, qe)
+					return
+				}
+				if candidate.DiscountSource == "open_beta" {
+					a.payPersonal(w, r, acc, *sub, p, months, q.ExpectedAmount, q.IdempotencyKey)
+					return
+				}
+			}
 			reservation, quote, err = a.Store.ReservePromotion(r.Context(), acc, *sub, p, months, q.PromoCode, q.ExpectedAmount, a.Settings.Payments.Name())
 		}
 		if err != nil {
