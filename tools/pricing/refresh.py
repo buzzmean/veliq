@@ -12,7 +12,7 @@ def quote(kind,months,seats):
 def rub(k):return f'{k//100:,}'.replace(',','\u00a0')+f',{k%100:02d} ₽'
 js='(function(){\'use strict\';window.veliqPricing='+json.dumps(p,ensure_ascii=False,separators=(',',':'))+';\n'+(ROOT/'tools/pricing/browser.js').read_text()+'\n})();\n'
 (ROOT/'website/assets/pricing-policy.js').write_text(js)
-for filename in ['pricing','clubs','index','account']:
+for filename in ['pricing','clubs','index','account','terms','support']:
  f=ROOT/f'website/{filename}.html';s=f.read_text()
  def render(m):
   base,amount,d=quote(m[1],int(m[2]),int(m[3]))
@@ -23,14 +23,14 @@ for filename in ['pricing','clubs','index','account']:
  s=re.sub(r'(<[^>]*data-beta-banner)(?: hidden)?(>)',lambda m:m[1]+('' if p['open_beta']['enabled'] else ' hidden')+m[2],s)
  s=re.sub(r'(pricing-policy\.js\?v=)[^"\s]+',lambda m:m[1]+p['version'],s)
  # Structured data is plain text rather than price markup.
- if filename=='index':
+ if filename in ['index','support']:
   parts=s.split('</script>',1)
   # JSON-LD may follow other scripts: update the exact FAQ answer only.
   def faq(m):
    data=json.loads(m[1])
-   for obj in data:
+   for obj in (data if isinstance(data,list) else [data]):
     for q in obj.get('mainEntity',[]):
-     if q.get('name')=='Сколько стоит и как оплатить?':
+     if q.get('name') in ['Сколько стоит и как оплатить?','Сколько стоит VELIQ?']:
       q['acceptedAnswer']['text']=f"Личный тариф — {rub(quote('player',1,1)[1])} за 30 дней; клубный — {rub(quote('club',1,1)[1])} за ПК за 30 дней. "+('Открытая бета: 50% от базовых 399/299 ₽, скидки не суммируются. ' if p['open_beta']['enabled'] else '')+'Доступность оплаты указана в личном кабинете. Автосписаний нет.'
    return '<script type="application/ld+json">'+json.dumps(data,ensure_ascii=False,separators=(',',':'))+'</script>'
   s=re.sub(r'<script type="application/ld\+json">(.*?)</script>',faq,s,flags=re.S)

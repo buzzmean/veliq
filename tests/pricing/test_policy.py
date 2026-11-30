@@ -5,7 +5,7 @@ class PricingPolicyTests(unittest.TestCase):
  def test_generated_assets_and_four_periods(self):
   with tempfile.TemporaryDirectory() as d:
    root=pathlib.Path(d)
-   files=['tools/pricing/refresh.py','tools/pricing/browser.js','website/assets/pricing-policy.json','website/assets/pricing-policy.js']+['website/'+x+'.html' for x in ['pricing','clubs','index','account']]
+   files=['tools/pricing/refresh.py','tools/pricing/browser.js','website/assets/pricing-policy.json','website/assets/pricing-policy.js']+['website/'+x+'.html' for x in ['pricing','clubs','index','account','terms','support']]
    for name in files:
     dst=root/name;dst.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(ROOT/name,dst)
    subprocess.run(['python3',str(root/'tools/pricing/refresh.py')],check=True)
