@@ -117,13 +117,13 @@ func (g *FleetAdmission) pilotResource(device string, flow bool, now time.Time, 
 	}
 	d := g.devices[device]
 	if flow {
-		if g.flows >= l.Flows || !g.newOpens.take(now, l.Opens, min(l.Flows, 32)) {
+		if g.flows >= l.Flows || d.flows >= 48 || !g.newOpens.take(now, l.Opens, min(l.Flows, 32)) {
 			return nil, false
 		}
 		g.flows++
 		d.flows++
 	} else {
-		if g.sessions >= l.Sessions {
+		if g.sessions >= l.Sessions || d.sessions >= 2 {
 			return nil, false
 		}
 		g.sessions++
