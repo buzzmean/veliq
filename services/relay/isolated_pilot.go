@@ -108,11 +108,11 @@ func (p *pilotAdmission) reserveFlow(ctx context.Context, raw []byte, g security
 	var once sync.Once
 	return func() { once.Do(func() { p.mu.Lock(); p.flows--; p.mu.Unlock() }) }, 0
 }
-func (g *FleetAdmission) pilotResource(device string, flow bool, now time.Time) (func(), bool) {
+func (g *FleetAdmission) pilotResource(device string, flow bool, now time.Time, rate uint64) (func(), bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	l := g.policy.Limits
-	if g.policy.Phase != security.FleetDrain || !g.policy.AdmitUntil.After(now) || !g.belowRateLocked() {
+	if g.policy.Phase != security.FleetDrain || !g.policy.AdmitUntil.After(now) || !g.belowRateLocked() || rate > l.Bits-g.used.Bits {
 		return nil, false
 	}
 	d := g.devices[device]
@@ -193,7 +193,7 @@ func (x *session) authenticatePilot() error {
 		protocol.WriteLeaseAck(stream, protocol.LeaseAck{Status: 1})
 		return e
 	}
-	fleetRelease, ok := x.server.config.Fleet.pilotResource(g.Scope.Device, false, time.Now())
+	fleetRelease, ok := x.server.config.Fleet.pilotResource(g.Scope.Device, false, time.Now(), g.Scope.BitsPerSecond)
 	if !ok {
 		release()
 		protocol.WriteLeaseAck(stream, protocol.LeaseAck{Status: 1})

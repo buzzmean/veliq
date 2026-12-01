@@ -94,7 +94,7 @@ func (s *Store) AuthorizePilot(ctx context.Context, q PilotAuthorization, now ti
 	}
 	version, e := readFleetVersion(ctx, tx)
 	m := node.Fleet
-	if e != nil || !m.Sampled || m.AppliedVersion != version || m.Observed.After(now.Add(3*time.Second)) || !m.Observed.Add(security.FleetFreshness).After(now) || m.Load.Sessions >= m.Limits.Sessions || m.Load.Flows >= m.Limits.Flows || !m.Load.Valid() || m.Load.Bits >= m.Limits.Bits || m.Load.Packets >= m.Limits.Packets {
+	if e != nil || !m.Sampled || m.AppliedVersion != version || m.Observed.After(now.Add(3*time.Second)) || !m.Observed.Add(security.FleetFreshness).After(now) || m.Load.Sessions >= m.Limits.Sessions || m.Load.Flows >= m.Limits.Flows || !m.Load.Valid() || m.Load.Bits >= m.Limits.Bits || q.Scope.BitsPerSecond > m.Limits.Bits-m.Load.Bits || m.Load.Packets >= m.Limits.Packets {
 		return security.PilotGrant{}, security.ErrPilot
 	}
 	var public string

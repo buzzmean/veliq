@@ -715,3 +715,30 @@ func TestPilotServerRejectsSequentialSecondFlow(t *testing.T) {
 		t.Fatal("second upstream dial")
 	}
 }
+
+func TestPilotCannotExceedNodeSpareRateBudget(t *testing.T) {
+	f := newPilotFixture(t)
+	ctx := context.Background()
+	var original []byte
+	if e := f.s.DB.QueryRow(ctx, "SELECT metadata FROM relay_nodes WHERE id=$1", f.scope.Node).Scan(&original); e != nil {
+		t.Fatal(e)
+	}
+	var row fleetRegistryRow
+	if json.Unmarshal(original, &row) != nil {
+		t.Fatal("fixture row")
+	}
+	row.Fleet.Load.Bits = row.Fleet.Limits.Bits - f.scope.BitsPerSecond + 1
+	changed, _ := json.Marshal(row)
+	if _, e := f.s.DB.Exec(ctx, "UPDATE relay_nodes SET metadata=$2 WHERE id=$1", f.scope.Node, changed); e != nil {
+		t.Fatal(e)
+	}
+	defer func() {
+		if _, e := f.s.DB.Exec(ctx, "UPDATE relay_nodes SET metadata=$2 WHERE id=$1", f.scope.Node, original); e != nil {
+			t.Fatal(e)
+		}
+	}()
+	op, _ := security.NewID()
+	if st, _ := f.operator("/api/v1/fleet/pilot/authorize", PilotAuthorization{Operation: op, Scope: f.scope, ExpiresAt: time.Now().UTC().Add(time.Minute)}); st != 409 {
+		t.Fatal("pilot rate exceeded shared node spare budget")
+	}
+}

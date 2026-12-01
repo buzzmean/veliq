@@ -402,7 +402,7 @@ func (x *session) open(s *quic.Stream) {
 			reject(code)
 			return
 		}
-		shared, ok := x.server.config.Fleet.pilotResource(x.deviceID, true, time.Now())
+		shared, ok := x.server.config.Fleet.pilotResource(x.deviceID, true, time.Now(), x.pilot.Scope.BitsPerSecond)
 		if !ok {
 			release()
 			x.mu.Unlock()
