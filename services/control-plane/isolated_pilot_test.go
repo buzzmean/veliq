@@ -31,6 +31,7 @@ import (
 	"github.com/buzzmean/veliq/core/transport"
 	"github.com/buzzmean/veliq/services/relay"
 	"github.com/buzzmean/veliq/tools/echo"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/quic-go/quic-go"
 )
 
@@ -740,5 +741,30 @@ func TestPilotCannotExceedNodeSpareRateBudget(t *testing.T) {
 	op, _ := security.NewID()
 	if st, _ := f.operator("/api/v1/fleet/pilot/authorize", PilotAuthorization{Operation: op, Scope: f.scope, ExpiresAt: time.Now().UTC().Add(time.Minute)}); st != 409 {
 		t.Fatal("pilot rate exceeded shared node spare budget")
+	}
+}
+
+// A current-state check must fit in one database connection. Otherwise concurrent
+// handshakes can occupy the whole pool with read-only transactions and wait for
+// a second connection until every authenticated client times out.
+func TestPilotCurrentCheckSingleConnection(t *testing.T) {
+	f := newPilotFixture(t)
+	raw := f.ticket(f.authorize(time.Minute))
+	grant, err := security.VerifyPilot(f.keys, raw, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := f.s.DB.Config()
+	cfg.MaxConns = 1
+	cfg.MinConns = 0
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	ctx, stop := context.WithTimeout(context.Background(), time.Second)
+	defer stop()
+	if err = (&Store{DB: pool}).checkPilot(ctx, grant, time.Now()); err != nil {
+		t.Fatalf("current admission with one connection: %v", err)
 	}
 }

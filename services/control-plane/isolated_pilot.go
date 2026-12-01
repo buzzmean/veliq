@@ -284,15 +284,17 @@ func (s *Store) checkPilot(ctx context.Context, g security.PilotGrant, now time.
 	if e != nil || node.Fleet == nil || node.Fleet.Phase != security.FleetDrain || node.Address != g.Scope.Address {
 		return security.ErrPilot
 	}
-	d, e := s.Device(ctx, g.Scope.Device)
-	if e != nil || d.Revoked {
+	var public string
+	var deviceRevoked bool
+	e = tx.QueryRow(ctx, "SELECT public_key,revoked FROM devices WHERE id=$1", g.Scope.Device).Scan(&public, &deviceRevoked)
+	if e != nil || deviceRevoked {
 		return security.ErrPilot
 	}
-	pub, e := security.DecodePublicKey(d.PublicKey)
+	pub, e := security.DecodePublicKey(public)
 	if e != nil || security.Fingerprint(pub) != g.Scope.DeviceKey {
 		return security.ErrPilot
 	}
-	ent, e := s.DeviceEntitlement(ctx, d.ID)
+	ent, e := deviceEntitlement(ctx, tx, g.Scope.Device)
 	if e != nil || !ent.Active(now) {
 		return security.ErrPilot
 	}
