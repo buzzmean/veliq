@@ -8,8 +8,9 @@ import (
 
 func TestSTUN687AutoCutoffsAndPinnedDirect(t *testing.T) {
 	e, k, at := cs2Fixture()
+	e.SetCS2Auto(false) // Explicit legacy strategy is separate from ordinary AUTO.
 	e.SetSTUNAuto(true)
-	f, err := e.OpenCS2(k, at)
+	f, err := e.Open(k, at)
 	if err != nil || e.Evidence(f).Stage != Local {
 		t.Fatal(err)
 	}
@@ -26,11 +27,11 @@ func TestSTUN687AutoCutoffsAndPinnedDirect(t *testing.T) {
 	}
 	other := advanceCS2Source(k, 1)
 	other.Destination = netip.MustParseAddrPort("203.0.113.9:27015")
-	if otherFlow, err := e.OpenCS2(other, at); err != nil || e.Evidence(otherFlow).Stage != Local {
+	if otherFlow, err := e.Open(other, at); err != nil || e.Evidence(otherFlow).Stage != Local {
 		t.Fatal(err)
 	}
 	lateKey := advanceCS2Source(k, 7)
-	late, err := e.OpenCS2(lateKey, at)
+	late, err := e.Open(lateKey, at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,6 +43,7 @@ func TestSTUN687AutoCutoffsAndPinnedDirect(t *testing.T) {
 		t.Fatal("disabled strategy sent decoys")
 	}
 	// Positive game evidence keeps an ordinary direct endpoint on its proven route.
+	e.SetCS2Auto(true)
 	f = openCS2(t, e, k, at, Direct)
 	e.Outgoing(f, 10, at)
 	e.Reply(f, 10, at)

@@ -293,16 +293,9 @@ func (e *Engine) open(k Key, now time.Time, measuredRelay string, cs2Only bool) 
 		if cs2Only {
 			stage, selection = e.cs2Route(k, now)
 		}
-		var f *Flow
-		if e.stunAuto && (selection == "CS2_DIRECT_DEFAULT" || stage == Local) {
-			var err error
-			f, err = e.openSTUN(k, now)
-			if err != nil {
-				return nil, err
-			}
-		} else {
-			f = e.addFlow(k, now, stage, selection, Variant{}, nil)
-		}
+		// Ordinary CS2 AUTO sends only the game's original datagrams. The
+		// separate legacy STUN strategy must never prime this path.
+		f := e.addFlow(k, now, stage, selection, Variant{}, nil)
 		f.cs2Auto, f.e.CS2Auto = true, true
 		return f, nil
 	}

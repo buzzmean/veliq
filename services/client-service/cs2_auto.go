@@ -100,7 +100,7 @@ func stunGameImage(image string) bool {
 func (g *gameEntry) syncCS2Mode(p profiles.Profile) {
 	selected := p.ID == g.ProfileID && gameProfileSafe(p) && stunGameImage(g.Path)
 	active := g.SteamCS2 && selected && p.Mode == profiles.Auto && !(g.LocalOnly && g.Enabled)
-	stun := selected && (p.Mode == profiles.Auto || g.LocalOnly && g.Enabled)
+	stun := selected && (!active && p.Mode == profiles.Auto || g.LocalOnly && g.Enabled)
 	g.CS2Auto, g.STUNAuto = active, stun
 	g.Engine.SetCS2Auto(active)
 	g.Engine.SetSTUNAuto(stun)

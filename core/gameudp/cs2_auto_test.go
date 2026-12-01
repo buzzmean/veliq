@@ -41,6 +41,23 @@ func advanceCS2Source(k Key, n uint16) Key {
 	return k
 }
 
+func TestCS2AutoNeverPrimesAnUnmeasuredPeer(t *testing.T) {
+	e, k, at := cs2Fixture()
+	// Legacy STUN can be enabled for other games without authorizing extra
+	// packets on the ordinary CS2 AUTO path.
+	e.SetSTUNAuto(true)
+	f, err := e.OpenCS2(k, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := e.Evidence(f); got.Stage != Direct || got.Selection != "CS2_DIRECT_DEFAULT" || got.Fakes != 0 {
+		t.Fatalf("first CS2 AUTO flow changed: %+v", got)
+	}
+	if payload, count := e.Plan(f, at); payload != nil || count != 0 {
+		t.Fatalf("CS2 AUTO generated %d extra packets", count)
+	}
+}
+
 func TestCS2AutoOnlyEarlyGameTimeoutArmsOneFreshLocalSocket(t *testing.T) {
 	e, k, at := cs2Fixture()
 	f := openCS2(t, e, k, at, Direct)
