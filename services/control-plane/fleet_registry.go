@@ -49,6 +49,7 @@ type FleetArtifact struct {
 }
 
 type FleetRegistryChange struct {
+	Artifact        *ArtifactChange    `json:"artifact,omitempty"`
 	Operation       string             `json:"operation_id"`
 	ExpectedVersion uint64             `json:"expected_version"`
 	Cohort          *FleetCohort       `json:"cohort,omitempty"`
@@ -56,20 +57,21 @@ type FleetRegistryChange struct {
 }
 
 type fleetRegistryMeta struct {
-	Managed         bool                    `json:"managed"`
-	RegistryVersion uint64                  `json:"registry_version,omitempty"`
-	Cohort          *FleetCohort            `json:"cohort,omitempty"`
-	Phase           security.FleetPhase     `json:"phase,omitempty"`
-	Limits          security.FleetResources `json:"limits"`
-	Load            security.FleetResources `json:"observed_load"`
-	Observed        time.Time               `json:"observed_at"`
-	Sampled         bool                    `json:"load_sample_available,omitempty"`
-	Sequence        uint64                  `json:"sequence,omitempty"`
-	AppliedVersion  uint64                  `json:"applied_version,omitempty"`
-	ProbeDevice     string                  `json:"probe_device_ref,omitempty"`
-	ProbeTarget     string                  `json:"probe_target,omitempty"`
-	CanaryDevice    string                  `json:"canary_device_ref,omitempty"`
-	DrainDevices    []string                `json:"drain_devices,omitempty"`
+	ArtifactTransition *artifactTransition     `json:"artifact_transition,omitempty"`
+	Managed            bool                    `json:"managed"`
+	RegistryVersion    uint64                  `json:"registry_version,omitempty"`
+	Cohort             *FleetCohort            `json:"cohort,omitempty"`
+	Phase              security.FleetPhase     `json:"phase,omitempty"`
+	Limits             security.FleetResources `json:"limits"`
+	Load               security.FleetResources `json:"observed_load"`
+	Observed           time.Time               `json:"observed_at"`
+	Sampled            bool                    `json:"load_sample_available,omitempty"`
+	Sequence           uint64                  `json:"sequence,omitempty"`
+	AppliedVersion     uint64                  `json:"applied_version,omitempty"`
+	ProbeDevice        string                  `json:"probe_device_ref,omitempty"`
+	ProbeTarget        string                  `json:"probe_target,omitempty"`
+	CanaryDevice       string                  `json:"canary_device_ref,omitempty"`
+	DrainDevices       []string                `json:"drain_devices,omitempty"`
 	FleetArtifact
 }
 
@@ -161,6 +163,9 @@ func (c FleetCohort) valid() bool {
 }
 
 func (m fleetRegistryMeta) admitsDevice(device string, cohort FleetCohort) bool {
+	if m.ArtifactTransition != nil {
+		return false
+	}
 	switch m.Phase {
 	case security.FleetStaged:
 		return m.ProbeDevice != "" && device == m.ProbeDevice
@@ -264,7 +269,16 @@ func (s *Store) fleetTicket(ctx context.Context, relay, device string) (allowed 
 }
 
 func (s *Store) changeFleetRegistry(ctx context.Context, req FleetRegistryChange) (uint64, error) {
-	if !security.FleetNodeID(req.Operation) || req.ExpectedVersion == 0 || (req.Cohort == nil) == (req.Node == nil) {
+	return s.changeFleetRegistryAuthorized(ctx, req, nil)
+}
+func (s *Store) changeFleetRegistryAuthorized(ctx context.Context, req FleetRegistryChange, auth *artifactAuthority) (uint64, error) {
+	count := 0
+	for _, yes := range []bool{req.Cohort != nil, req.Node != nil, req.Artifact != nil} {
+		if yes {
+			count++
+		}
+	}
+	if !security.FleetNodeID(req.Operation) || req.ExpectedVersion == 0 || count != 1 || req.Artifact != nil && auth == nil {
 		return 0, ErrFleetRegistryConflict
 	}
 	encoded, err := json.Marshal(req)
@@ -289,7 +303,14 @@ func (s *Store) changeFleetRegistry(ctx context.Context, req FleetRegistryChange
 		if len(parts) != 3 || parts[1] != fingerprint {
 			return 0, ErrFleetRegistryConflict
 		}
-		return strconv.ParseUint(parts[2], 10, 64)
+		receiptVersion, err := strconv.ParseUint(parts[2], 10, 64)
+		if req.Artifact != nil {
+			current, e := readFleetVersion(ctx, tx)
+			if e != nil || current != receiptVersion {
+				return 0, ErrFleetRegistryConflict
+			}
+		}
+		return receiptVersion, err
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return 0, err
@@ -309,7 +330,12 @@ func (s *Store) changeFleetRegistry(ctx context.Context, req FleetRegistryChange
 	if err != nil {
 		return 0, err
 	}
-	if req.Cohort != nil {
+	if req.Artifact != nil {
+		err = changeFleetArtifact(ctx, tx, req, cohort, version, auth)
+		if err != nil {
+			return 0, err
+		}
+	} else if req.Cohort != nil {
 		if err = changeFleetCohort(ctx, tx, *req.Cohort, cohort, nodes); err != nil {
 			return 0, err
 		}
@@ -439,6 +465,9 @@ func changeFleetNode(ctx context.Context, tx pgx.Tx, n FleetRegistryNode, cohort
 	missing := errors.Is(err, pgx.ErrNoRows)
 	if err != nil && !missing {
 		return err
+	}
+	if !missing && current.Fleet != nil && current.Fleet.ArtifactTransition != nil {
+		return ErrFleetRegistryConflict
 	}
 	if n.Maintenance {
 		if missing {

@@ -46,6 +46,12 @@ func readKey(path string) (crypto.Signer, error) {
 	return s, nil
 }
 func main() {
+	artifactEnabled := flag.Bool("relay-artifact-transitions", false, "enable explicit signed artifact transitions for one DRAIN/OFF node")
+	artifactNode := flag.String("relay-artifact-node", "", "single operator-pinned artifact transition node")
+	artifactPlatform := flag.String("relay-artifact-platform", "", "exact relay platform linux-amd64 or windows-amd64")
+	artifactReleaseTrust := flag.String("relay-artifact-release-trust-file", "", "trusted relay artifact release public keys JSON")
+	artifactWitnessTrust := flag.String("relay-artifact-witness-trust-file", "", "independent executable witness public keys JSON")
+
 	pilotNode := flag.String("isolated-pilot-node", "", "single operator-pinned relay audience")
 	pilotDevice := flag.String("isolated-pilot-device", "", "single authenticated device identity")
 	pilotTarget := flag.String("isolated-pilot-target", "", "single exact TCP target")
@@ -230,7 +236,29 @@ func main() {
 	if *accountOrigin != "" && (!strings.HasPrefix(*accountOrigin, "https://") || strings.Count(*accountOrigin, "/") != 2) {
 		fail(fmt.Errorf("account origin must look like https://host"))
 	}
-	api, e := controlplane.New(store, controlplane.Settings{IsolatedPilot: *pilotEnabled, PilotNode: *pilotNode, PilotDevice: *pilotDevice, PilotTarget: func() netip.AddrPort {
+	loadArtifactKeys := func(path string) map[string]ed25519.PublicKey {
+		if !*artifactEnabled {
+			return nil
+		}
+		raw, e := os.ReadFile(path)
+		if e != nil {
+			fail(fmt.Errorf("artifact trust file unavailable"))
+		}
+		var values map[string]string
+		if security.Parse(raw, &values) != nil {
+			fail(fmt.Errorf("invalid artifact trust file"))
+		}
+		keys := map[string]ed25519.PublicKey{}
+		for id, value := range values {
+			k, e := security.DecodePublicKey(value)
+			if e != nil {
+				fail(fmt.Errorf("invalid artifact trust key"))
+			}
+			keys[id] = k
+		}
+		return keys
+	}
+	api, e := controlplane.New(store, controlplane.Settings{ArtifactTransitions: *artifactEnabled, ArtifactNode: *artifactNode, ArtifactPlatform: *artifactPlatform, ArtifactReleaseKeys: loadArtifactKeys(*artifactReleaseTrust), ArtifactWitnessKeys: loadArtifactKeys(*artifactWitnessTrust), IsolatedPilot: *pilotEnabled, PilotNode: *pilotNode, PilotDevice: *pilotDevice, PilotTarget: func() netip.AddrPort {
 		if !*pilotEnabled {
 			return netip.AddrPort{}
 		}

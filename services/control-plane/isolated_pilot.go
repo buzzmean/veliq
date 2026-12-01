@@ -89,7 +89,7 @@ func (s *Store) AuthorizePilot(ctx context.Context, q PilotAuthorization, now ti
 		return security.PilotGrant{}, security.ErrPilot
 	}
 	node, e := readFleetRow(ctx, tx, q.Scope.Node, true)
-	if e != nil || node.Fleet == nil || !node.Fleet.Managed || node.Fleet.Phase != security.FleetDrain || node.Address != q.Scope.Address {
+	if e != nil || node.Fleet == nil || node.Fleet.ArtifactTransition != nil || !node.Fleet.Managed || node.Fleet.Phase != security.FleetDrain || node.Address != q.Scope.Address {
 		return security.PilotGrant{}, security.ErrPilot
 	}
 	version, e := readFleetVersion(ctx, tx)
@@ -181,7 +181,7 @@ func (s *Store) issuePilot(ctx context.Context, id string, proof security.Proof,
 		return g, security.ErrPilot
 	}
 	node, e := readFleetRow(ctx, tx, g.Scope.Node, false)
-	if e != nil || node.Fleet == nil || node.Fleet.Phase != security.FleetDrain || node.Address != g.Scope.Address {
+	if e != nil || node.Fleet == nil || node.Fleet.ArtifactTransition != nil || node.Fleet.Phase != security.FleetDrain || node.Address != g.Scope.Address {
 		return g, security.ErrPilot
 	}
 	var pk string
@@ -281,7 +281,7 @@ func (s *Store) checkPilot(ctx context.Context, g security.PilotGrant, now time.
 		return security.ErrPilot
 	}
 	node, e := readFleetRow(ctx, tx, g.Scope.Node, false)
-	if e != nil || node.Fleet == nil || node.Fleet.Phase != security.FleetDrain || node.Address != g.Scope.Address {
+	if e != nil || node.Fleet == nil || node.Fleet.ArtifactTransition != nil || node.Fleet.Phase != security.FleetDrain || node.Address != g.Scope.Address {
 		return security.ErrPilot
 	}
 	var public string

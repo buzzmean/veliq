@@ -31,6 +31,11 @@ import (
 )
 
 type Settings struct {
+	ArtifactTransitions bool
+	ArtifactNode        string
+	ArtifactPlatform    string
+	ArtifactReleaseKeys map[string]ed25519.PublicKey
+	ArtifactWitnessKeys map[string]ed25519.PublicKey
 	// IsolatedPilot is explicit opt-in; nil/false leaves all normal admission unchanged.
 	IsolatedPilot bool
 	PilotNode     string
@@ -90,6 +95,11 @@ func New(s *Store, c Settings) (*API, error) {
 			subtle.ConstantTimeCompare([]byte(token), []byte(c.AdminToken)) == 1) {
 		return nil, errors.New("invalid fleet registry credential")
 	}
+	if e := validateArtifactAuthority(c); e != nil {
+		return nil, e
+	}
+	c.ArtifactReleaseKeys = cloneArtifactKeys(c.ArtifactReleaseKeys)
+	c.ArtifactWitnessKeys = cloneArtifactKeys(c.ArtifactWitnessKeys)
 	if c.IsolatedPilot {
 		if s == nil {
 			return nil, errors.New("pilot storage required")
