@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,6 +31,12 @@ import (
 )
 
 type Settings struct {
+	// IsolatedPilot is explicit opt-in; nil/false leaves all normal admission unchanged.
+	IsolatedPilot bool
+	PilotNode     string
+	PilotDevice   string
+	PilotTarget   netip.AddrPort
+
 	RelayTrafficFile     string
 	LocalCatalogFile     string
 	LocalLearningFile    string
@@ -69,6 +76,9 @@ type API struct {
 }
 
 func New(s *Store, c Settings) (*API, error) {
+	if c.IsolatedPilot && (len(c.FleetRegistryToken) < 24 || !security.FleetNodeID(c.PilotNode) || c.PilotDevice == "" || len(c.PilotDevice) > 128 || !c.PilotTarget.IsValid() || c.PilotTarget.Port() == 0 || c.PilotTarget.Port() == 53) {
+		return nil, errors.New("isolated pilot requires one pinned node, device and target")
+	}
 	if len(c.AdminToken) < 24 || len(c.SigningKey) != ed25519.PrivateKeySize || c.KeyID == "" || c.CA == nil || c.CAKey == nil {
 		return nil, errors.New("admin token, signing key and device CA required")
 	}
@@ -79,6 +89,16 @@ func New(s *Store, c Settings) (*API, error) {
 		(len(token) < 24 || len(token) > 256 || strings.ContainsAny(token, " \r\n\t") ||
 			subtle.ConstantTimeCompare([]byte(token), []byte(c.AdminToken)) == 1) {
 		return nil, errors.New("invalid fleet registry credential")
+	}
+	if c.IsolatedPilot {
+		if s == nil {
+			return nil, errors.New("pilot storage required")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if e := s.enablePilotStorage(ctx); e != nil {
+			return nil, e
+		}
 	}
 	return &API{Store: s, Settings: c, limit: newLimiter(time.Now()), enrollIP: newEnrollmentLimiter(time.Now()), enrollCode: newEnrollmentLimiter(time.Now()), loginIP: newLoginLimiter(time.Now()), fleetTickets: newFleetTicketLimiter(time.Now()), loginDeliveries: make(chan struct{}, 2)}, nil
 }
@@ -118,6 +138,10 @@ func (a *API) fail(w http.ResponseWriter, status int, msg string) {
 }
 func (a *API) Handler() http.Handler {
 	m := http.NewServeMux()
+	m.HandleFunc("POST /api/v1/fleet/pilot/authorize", a.authorizePilot)
+	m.HandleFunc("POST /api/v1/fleet/pilot/ticket", a.pilotTicket)
+	m.HandleFunc("POST /api/v1/fleet/pilot/revoke", a.revokePilot)
+	m.HandleFunc("POST /api/v1/fleet/pilot/check", a.checkPilot)
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
 		defer cancel()

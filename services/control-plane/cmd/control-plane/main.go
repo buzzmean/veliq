@@ -17,6 +17,7 @@ import (
 	controlplane "github.com/buzzmean/veliq/services/control-plane"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -45,6 +46,10 @@ func readKey(path string) (crypto.Signer, error) {
 	return s, nil
 }
 func main() {
+	pilotNode := flag.String("isolated-pilot-node", "", "single operator-pinned relay audience")
+	pilotDevice := flag.String("isolated-pilot-device", "", "single authenticated device identity")
+	pilotTarget := flag.String("isolated-pilot-target", "", "single exact TCP target")
+	pilotEnabled := flag.Bool("isolated-pilot", false, "enable explicit short-lived operator-authorized isolated pilot API")
 	addr := flag.String("listen", "127.0.0.1:8080", "HTTP listener; use TLS ingress outside localhost")
 	sign := flag.String("signing-key", "", "Ed25519 PKCS8 PEM")
 	kid := flag.String("key-id", "dev-1", "signing key ID")
@@ -225,7 +230,16 @@ func main() {
 	if *accountOrigin != "" && (!strings.HasPrefix(*accountOrigin, "https://") || strings.Count(*accountOrigin, "/") != 2) {
 		fail(fmt.Errorf("account origin must look like https://host"))
 	}
-	api, e := controlplane.New(store, controlplane.Settings{LocalCatalogFile: *localCatalogFile, LocalLearningFile: *localLearningFile, RelayTrafficFile: *relayTrafficFile, EnrollmentProbeToken: enrollProbeToken, AdminToken: adminToken, FleetRegistryToken: fleetRegistryToken, KeyID: *kid, SigningKey: key, CA: cert, CAKey: cak, ServerCertificate: serverLeaf,
+	api, e := controlplane.New(store, controlplane.Settings{IsolatedPilot: *pilotEnabled, PilotNode: *pilotNode, PilotDevice: *pilotDevice, PilotTarget: func() netip.AddrPort {
+		if !*pilotEnabled {
+			return netip.AddrPort{}
+		}
+		target, e := netip.ParseAddrPort(*pilotTarget)
+		if e != nil {
+			fail(e)
+		}
+		return target
+	}(), LocalCatalogFile: *localCatalogFile, LocalLearningFile: *localLearningFile, RelayTrafficFile: *relayTrafficFile, EnrollmentProbeToken: enrollProbeToken, AdminToken: adminToken, FleetRegistryToken: fleetRegistryToken, KeyID: *kid, SigningKey: key, CA: cert, CAKey: cak, ServerCertificate: serverLeaf,
 		AccountOrigin: *accountOrigin, Mailer: mailer, Plans: plans, Payments: payments, EnforceSubscription: *enforce, PersonalTrials: *personalTrials, ClubVerificationToken: clubVerificationToken})
 	if e != nil {
 		fail(e)

@@ -13,6 +13,8 @@ import (
 )
 
 type Manifest struct {
+	IsolatedPilot bool `json:"isolated_pilot,omitempty"`
+
 	ClubImage               bool                        `json:"club_image,omitempty"`
 	ClubBrowserPaths        []string                    `json:"club_browser_paths,omitempty"`
 	ActivationCodeFile      string                      `json:"activation_code_file,omitempty"`

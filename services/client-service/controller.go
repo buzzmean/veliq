@@ -89,6 +89,8 @@ type Snapshot struct {
 	ActiveAppExecutables map[string]string             `json:"active_app_executables,omitempty"`
 }
 type Controller struct {
+	isolatedPilot atomic.Pointer[pilotRuntime]
+
 	flight            atomic.Pointer[flightRecorderRuntime]
 	flightIPCInFlight atomic.Uint32
 	diagnostics       atomic.Pointer[persistentDiagnostics]
@@ -807,6 +809,8 @@ func (c *Controller) handleRequest(ctx context.Context, method string, raw json.
 		return c.cs2EndpointStatus(raw)
 	case "gameudp.cs2.outcome":
 		return c.recordCS2Quality(raw)
+	case "pilot.status", "pilot.start":
+		return c.handlePilot(method, raw)
 	case "gameudp.status", "gameudp.set", "pubg.status", "pubg.set":
 		return c.handleGameUDP(ctx, method, raw)
 	case "account.status":

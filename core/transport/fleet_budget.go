@@ -32,6 +32,7 @@ const (
 type FleetBudget struct {
 	mu            sync.Mutex
 	enabled       bool
+	isolated      int
 	used          [fleetResources]int
 	echoes        [FleetEchoLimit]time.Time
 	echoIndex     int
@@ -124,7 +125,7 @@ func (b *FleetBudget) reserveOwned(resource fleetResource, owner *Pool) (func(),
 		b.priority, b.priorityPool = 0, nil
 		b.signalLocked()
 	}
-	if b.enabled {
+	if b.enabled || b.isolated > 0 {
 		if resource == fleetSession && b.priority != 0 && owner != b.priorityPool && b.used[fleetSession] >= FleetSessionLimit-1 {
 			return nil, false
 		}

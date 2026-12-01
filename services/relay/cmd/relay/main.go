@@ -41,6 +41,7 @@ func main() {
 	heartbeatFile := flag.String("heartbeat-token-file", "", "relay-specific heartbeat token")
 	allowHTTP := flag.Bool("allow-http-development", false, "allow HTTP on isolated development network")
 	cpCA := flag.String("control-plane-ca", "", "explicit private TLS CA for control plane")
+	pilotEnabled := flag.Bool("isolated-pilot", false, "allow explicit signed short-lived pilot while ordinary fleet remains DRAIN")
 	fleetMode := flag.Bool("fleet-admission", false, "require signed fleet admission before accepting new sessions or streams")
 	fleetObserve := flag.Bool("fleet-observe-only", false, "report scoped measurements without changing legacy admission")
 	version := flag.Bool("version-json", false, "print build and upgrade capabilities without opening credentials or listeners")
@@ -66,6 +67,7 @@ func main() {
 			prefixes = append(prefixes, p)
 		}
 	}
+	var pilotKeys map[string]ed25519.PublicKey
 	var verifier *security.TicketVerifier
 	var fleetGate *relay.FleetAdmission
 	var cp *controlclient.Client
@@ -87,6 +89,7 @@ func main() {
 			}
 			keys[id] = k
 		}
+		pilotKeys = keys
 		if *fleetMode {
 			fleetGate, e = relay.NewFleetAdmission(*relayID, keys)
 			if e != nil {
@@ -120,7 +123,14 @@ func main() {
 		!strings.HasPrefix(*cpURL, "https://") || len(heartbeat) != 32) {
 		fail(errors.New("fleet requires relay audience, pinned HTTPS control plane, and node-specific heartbeat credential"))
 	}
-	r, e := relay.Listen(*addr, relay.Config{TLS: t, Allow: prefixes, TicketVerifier: verifier,
+	var pilot *relay.PilotConfig
+	if *pilotEnabled {
+		if !*fleetMode || cp == nil {
+			fail(errors.New("isolated pilot requires fleet admission and pinned control plane"))
+		}
+		pilot = &relay.PilotConfig{Enabled: true, Keys: pilotKeys, CurrentCheck: cp.CheckPilot}
+	}
+	r, e := relay.Listen(*addr, relay.Config{Pilot: pilot, TLS: t, Allow: prefixes, TicketVerifier: verifier,
 		Fleet: fleetGate, FleetObserve: *fleetObserve})
 	if e != nil {
 		fail(e)
