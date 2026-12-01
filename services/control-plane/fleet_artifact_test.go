@@ -258,6 +258,14 @@ func (f *artifactLab) snapshotOthers() string {
 	var out []string
 	for _, id := range []string{"fixture-de", "fixture-nl"} {
 		m := f.read(id)
+		// The legacy GET intentionally omits limits. Compare the complete retained
+		// metadata with a read-only query as well; never infer limits from a label.
+		row, err := readFleetRow(context.Background(), f.s.DB, id, false)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		retained, _ := json.Marshal(row.Fleet)
+		m["retained_full_metadata"] = retained
 		delete(m, "registry_version")
 		b, _ := json.Marshal(m)
 		out = append(out, string(b))
@@ -399,6 +407,11 @@ func newArtifactLab(t *testing.T) *artifactLab {
 func TestFleetArtifactAPIRealRelayUpdateAndRestore(t *testing.T) {
 	f := newArtifactLab(t)
 	before := f.snapshotOthers()
+	originalNode, err := readFleetRow(context.Background(), f.s.DB, f.node.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalLimits := originalNode.Fleet.Limits
 	// An independent ordinary socket remains the same connection through every
 	// control-plane step; the operation has no routing or socket control path.
 	listener, e := net.Listen("tcp", "127.0.0.1:0")
@@ -638,6 +651,10 @@ func TestFleetArtifactAPIRealRelayUpdateAndRestore(t *testing.T) {
 		t.Fatal("rollback altered DE/NL/audience/limits")
 	}
 	checkSocket()
+	finalNode, err := readFleetRow(context.Background(), f.s.DB, f.node.ID, false)
+	if err != nil || finalNode.Fleet.Limits != originalLimits {
+		t.Fatal("FI limits changed during artifact transition")
+	}
 	rows, e := f.s.DB.Query(context.Background(), "SELECT entity_id FROM audit_log WHERE action='fleet.artifact.evidence' ORDER BY id")
 	if e != nil {
 		t.Fatal(e)
