@@ -291,6 +291,15 @@ func (f *artifactLab) snapshotOthers() string {
 func newArtifactLab(t *testing.T) *artifactLab {
 	t.Helper()
 	f := &artifactLab{t: t, s: codeStore(t), files: map[string]string{}}
+	labNode := "fixture-fi"
+	vmPayload := os.Getenv("VELIQ_SYSTEMD_VM_PAYLOAD")
+	if vmPayload != "" {
+		if !isFIReturnGuest() || vmPayload != "/run/veliq-vm" {
+			t.Fatal("systemd VM payload refused outside the isolated guest")
+		}
+		labNode = "F3-FI-01"
+	}
+
 	_, signing, _ := ed25519.GenerateKey(rand.Reader)
 	rp, rk, _ := ed25519.GenerateKey(rand.Reader)
 	wp, wk, _ := ed25519.GenerateKey(rand.Reader)
@@ -326,7 +335,7 @@ func newArtifactLab(t *testing.T) *artifactLab {
 	if runtime.GOOS == "linux" {
 		returnToken = strings.Repeat("t", 32)
 	}
-	f.api, e = New(f.s, Settings{IsolatedPilot: true, PilotNode: "fixture-fi", PilotDevice: "synthetic-probe", PilotTarget: netip.MustParseAddrPort("127.0.0.1:443"), ArtifactTransitions: true, ArtifactNode: "fixture-fi", ArtifactPlatform: runtime.GOOS + "-amd64", ArtifactReleaseKeys: f.releaseKeys, ArtifactWitnessKeys: map[string]ed25519.PublicKey{"witness": wp}, ArtifactReturnToken: returnToken, AdminToken: strings.Repeat("a", 32), FleetRegistryToken: strings.Repeat("r", 32), KeyID: "fixture", SigningKey: signing, CA: ca, CAKey: signing})
+	f.api, e = New(f.s, Settings{IsolatedPilot: true, PilotNode: labNode, PilotDevice: "synthetic-probe", PilotTarget: netip.MustParseAddrPort("127.0.0.1:443"), ArtifactTransitions: true, ArtifactNode: labNode, ArtifactPlatform: runtime.GOOS + "-amd64", ArtifactReleaseKeys: f.releaseKeys, ArtifactWitnessKeys: map[string]ed25519.PublicKey{"witness": wp}, ArtifactReturnToken: returnToken, AdminToken: strings.Repeat("a", 32), FleetRegistryToken: strings.Repeat("r", 32), KeyID: "fixture", SigningKey: signing, CA: ca, CAKey: signing})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -357,9 +366,16 @@ func newArtifactLab(t *testing.T) *artifactLab {
 	goexe := filepath.Join(runtime.GOROOT(), "bin", "go"+suffix)
 	for _, which := range []string{"old", "new"} {
 		path := filepath.Join(root, which+suffix)
-		cmd := exec.Command(goexe, "build", "-o", path, "-ldflags", "-X main.variant="+which, "../../internal/artifactfixture")
-		if b, e := cmd.CombinedOutput(); e != nil {
-			t.Fatalf("owned relay fixture build failed: %s", b)
+		if vmPayload != "" {
+			data, err := os.ReadFile(filepath.Join(vmPayload, "relay-"+which))
+			if err != nil || os.WriteFile(path, data, 0700) != nil {
+				t.Fatal("prebuilt VM relay fixture unavailable")
+			}
+		} else {
+			cmd := exec.Command(goexe, "build", "-o", path, "-ldflags", "-X main.variant="+which, "../../internal/artifactfixture")
+			if b, e := cmd.CombinedOutput(); e != nil {
+				t.Fatalf("owned relay fixture build failed: %s", b)
+			}
 		}
 		f.files[which] = path
 		b, e := os.ReadFile(path)
@@ -371,7 +387,7 @@ func newArtifactLab(t *testing.T) *artifactLab {
 		if which == "new" {
 			identity.SourceCommit = strings.Repeat("b", 40)
 		}
-		manifest := relayartifact.Manifest{Schema: 1, Node: "fixture-fi", Platform: runtime.GOOS + "-amd64", Component: "relay", Identity: relayartifact.Identity(identity)}
+		manifest := relayartifact.Manifest{Schema: 1, Node: labNode, Platform: runtime.GOOS + "-amd64", Component: "relay", Identity: relayartifact.Identity(identity)}
 		raw, e := security.Sign(relayartifact.ManifestDomain, "release", rk, manifest)
 		if e != nil {
 			t.Fatal(e)
@@ -386,7 +402,9 @@ func newArtifactLab(t *testing.T) *artifactLab {
 	}
 	if runtime.GOOS == "linux" {
 		f.proofTool = filepath.Join(root, "witness-tool")
-		if out, e := exec.Command(goexe, "build", "-o", f.proofTool, "../../tools/relay-artifact-proof").CombinedOutput(); e != nil {
+		if vmPayload != "" {
+			f.proofTool = filepath.Join(vmPayload, "witness-tool")
+		} else if out, e := exec.Command(goexe, "build", "-o", f.proofTool, "../../tools/relay-artifact-proof").CombinedOutput(); e != nil {
 			t.Fatalf("witness CLI build failed: %s", out)
 		}
 		public, _ := json.Marshal(map[string]string{"release": base64.RawURLEncoding.EncodeToString(rp)})
@@ -397,7 +415,7 @@ func newArtifactLab(t *testing.T) *artifactLab {
 	token := strings.Repeat("h", 32)
 	sum := sha256.Sum256([]byte(token))
 	limits := security.FleetResources{Sessions: 8, Flows: 128, Packets: 1000, Bits: 8000000, Opens: 128}
-	for _, id := range []string{"fixture-fi", "fixture-de", "fixture-nl"} {
+	for _, id := range []string{labNode, "fixture-de", "fixture-nl"} {
 		n := FleetRegistryNode{ID: id, Address: address, Phase: security.FleetStaged, Limits: limits, ProbeDevice: "synthetic-probe", ProbeTarget: "127.0.0.1:443", HeartbeatSHA256: hex.EncodeToString(sum[:]), FleetArtifact: f.old}
 		f.change(nil, &n)
 		n.Phase = security.FleetDrain
@@ -405,7 +423,7 @@ func newArtifactLab(t *testing.T) *artifactLab {
 		n.ProbeTarget = ""
 		n.HeartbeatSHA256 = ""
 		f.change(nil, &n)
-		if id == "fixture-fi" {
+		if id == labNode {
 			f.node = n
 		}
 	}
@@ -783,4 +801,13 @@ func TestFleetArtifactAuthorityDefaultOffAndIndependentKeys(t *testing.T) {
 			}
 		})
 	}
+}
+
+func isFIReturnGuest() bool {
+	model, err := os.ReadFile("/sys/class/dmi/id/product_name")
+	init, initErr := os.ReadFile("/proc/1/comm")
+	interfaces, iErr := net.Interfaces()
+	return runtime.GOOS == "linux" && err == nil && strings.TrimSpace(string(model)) == "VELIQ-FI-ISOLATED-VM" &&
+		initErr == nil && strings.TrimSpace(string(init)) == "systemd" && iErr == nil &&
+		len(interfaces) == 1 && interfaces[0].Flags&net.FlagLoopback != 0
 }

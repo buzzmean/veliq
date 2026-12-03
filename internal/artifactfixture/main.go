@@ -16,7 +16,9 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"os/signal"
 	"runtime"
+	"syscall"
 	"time"
 )
 
@@ -102,7 +104,14 @@ func main() {
 		}
 	}()
 	_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"ready": variant})
-	_, _ = io.Copy(io.Discard, os.Stdin)
+	if os.Getenv("VELIQ_FIXTURE_SYSTEMD") == "1" {
+		c := make(chan os.Signal, 1)
+		signal.Notify(c, syscall.SIGTERM, os.Interrupt)
+		<-c
+		signal.Stop(c)
+	} else {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+	}
 	stop()
 	<-done
 }
