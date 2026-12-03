@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -18,6 +19,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"reflect"
 	"strings"
 	"sync"
@@ -25,7 +27,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/buzzmean/veliq/core/browserproxy"
 	"github.com/buzzmean/veliq/core/controlclient"
+	"github.com/buzzmean/veliq/core/flowpolicy"
 	"github.com/buzzmean/veliq/core/protocol"
 	"github.com/buzzmean/veliq/core/security"
 	"github.com/buzzmean/veliq/core/transport"
@@ -766,5 +770,140 @@ func TestPilotCurrentCheckSingleConnection(t *testing.T) {
 	defer stop()
 	if err = (&Store{DB: pool}).checkPilot(ctx, grant, time.Now()); err != nil {
 		t.Fatalf("current admission with one connection: %v", err)
+	}
+}
+
+func TestOpenPilotTCPIndependentHTTPSCallerAndRelease(t *testing.T) {
+	f := newPilotFixture(t)
+	id := f.authorize(time.Minute)
+	budget := &transport.FleetBudget{}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	openCtx, stopOpen := context.WithTimeout(ctx, 2*time.Second)
+	defer stopOpen()
+	before := budget.Snapshot()
+	tcp, rx, tx := f.r.Metrics.TCPConnections.Load(), f.r.Metrics.RXBytes.Load(), f.r.Metrics.TXBytes.Load()
+	raw, err := f.clients[f.scope.Device].OpenPilotTCPWithLifetime(openCtx, ctx, true, id, f.scope, f.keys, f.tls[f.scope.Device], budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	stopOpen()
+	if err := raw.SetDeadline(time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if live := budget.Snapshot(); live.Enabled || live.Sessions != before.Sessions+1 || live.Probes != before.Probes+1 {
+		t.Fatal("ordinary fleet changed or isolated permit missing", live)
+	}
+	sock := tls.Client(raw, &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: f.roots, ServerName: "fixture-origin.invalid"})
+	if err := sock.HandshakeContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodGet, "https://fixture-origin.invalid/independent-path", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := req.Write(sock); err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.ReadResponse(bufio.NewReader(sock), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(res.Body)
+	res.Body.Close()
+	if err != nil || res.StatusCode != 200 || string(body) != "fixture-origin-https" || f.originHits.Load() != 1 {
+		t.Fatalf("status=%d body=%q hits=%d err=%v", res.StatusCode, body, f.originHits.Load(), err)
+	}
+	if opened, fromClient, toClient := f.r.Metrics.TCPConnections.Load()-tcp, f.r.Metrics.RXBytes.Load()-rx, f.r.Metrics.TXBytes.Load()-tx; opened != 1 || fromClient == 0 || toClient == 0 {
+		t.Fatalf("relay proof missing: opened=%d from_client=%d to_client=%d", opened, fromClient, toClient)
+	} else {
+		t.Logf("one relay flow, from_client=%d to_client=%d, HTTP 200 after cancellation of setup context", fromClient, toClient)
+	}
+	cancel()
+	stopWaiting := time.Now().Add(time.Second)
+	for budget.Snapshot() != before && time.Now().Before(stopWaiting) {
+		time.Sleep(time.Millisecond)
+	}
+	if after := budget.Snapshot(); after != before {
+		t.Fatal("connection close changed ordinary fleet or leaked permit", after)
+	}
+	if f.unchanged() != f.before {
+		t.Fatal("ordinary registry changed")
+	}
+}
+
+// This verifies actual CONNECT and HTTPS forwarding, not AUTO policy selection.
+// The planner and owner are explicitly fixture-injected; no driver is installed.
+func TestPilotHTTPSConnectTransportFixture(t *testing.T) {
+	f := newPilotFixture(t)
+	id := f.authorize(time.Minute)
+	lifetime, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	budget := &transport.FleetBudget{}
+	report := make(chan browserproxy.Record, 8)
+	s, err := browserproxy.Listen(lifetime, browserproxy.Config{
+		Authorize: func(context.Context, netip.AddrPort, netip.AddrPort) (browserproxy.Owner, error) {
+			return browserproxy.Owner{PID: 1, Profile: "fixture-connect"}, nil
+		},
+		Plan: func(_ context.Context, q browserproxy.Request) (browserproxy.Plan, error) {
+			if q.Ingress != "PAC_CONNECT" || !q.Secure || q.Host != "fixture-origin.invalid" || q.Port != 443 {
+				return browserproxy.Plan{}, errors.New("outside fixture CONNECT scope")
+			}
+			return browserproxy.Plan{Enabled: true, Destination: f.scope.Target, Probe: "ISOLATED_TRANSPORT_FIXTURE",
+				Policy: flowpolicy.Result{Action: flowpolicy.RelayRequired, RelayID: f.scope.Node, Fallback: flowpolicy.Required}}, nil
+		},
+		OpenPlan: func(openCtx context.Context, q browserproxy.Request, plan browserproxy.Plan) (net.Conn, browserproxy.Plan, error) {
+			open, stop := context.WithCancel(openCtx)
+			defer stop()
+			conn, err := f.clients[f.scope.Device].OpenPilotTCPWithLifetime(open, lifetime, true, id, f.scope, f.keys, f.tls[f.scope.Device], budget)
+			return conn, plan, err
+		},
+		OnDiagnostic: func(r browserproxy.Record) {
+			select {
+			case report <- r:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	proxyURL, err := url.Parse("http://" + s.Address())
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &http.Transport{Proxy: http.ProxyURL(proxyURL), TLSClientConfig: &tls.Config{
+		MinVersion: tls.VersionTLS13, RootCAs: f.roots,
+	}}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return errors.New("fixture no redirects")
+	}}
+	res, err := client.Get("https://fixture-origin.invalid/standard-connect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(res.Body)
+	res.Body.Close()
+	transport.CloseIdleConnections()
+	if err != nil || res.StatusCode != 200 || string(body) != "fixture-origin-https" || f.originHits.Load() != 1 {
+		t.Fatalf("status=%d body=%q hits=%d err=%v", res.StatusCode, body, f.originHits.Load(), err)
+	}
+	select {
+	case r := <-report:
+		if r.Plan.Policy.RelayID != f.scope.Node || r.Sent == 0 || r.Received == 0 {
+			t.Fatal("proxy receipt missing node or traffic", r.Result, r.Sent, r.Received)
+		}
+		t.Logf("CONNECT receipt: node=%s sent=%d received=%d", r.Plan.Policy.RelayID, r.Sent, r.Received)
+	case <-time.After(4 * time.Second):
+		t.Fatal("missing proxy receipt")
+	}
+	if f.r.Metrics.TCPConnections.Load() != 1 || f.r.Metrics.RXBytes.Load() == 0 || f.r.Metrics.TXBytes.Load() == 0 || budget.Enabled() {
+		t.Fatal("fixture relay metrics missing or fleet changed")
+	}
+	if f.unchanged() != f.before {
+		t.Fatal("ordinary registry changed")
 	}
 }

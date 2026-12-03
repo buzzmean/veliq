@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -43,39 +44,17 @@ func (c *Client) ProbePilot(ctx context.Context, enabled bool, id string, expect
 		emit("origin_tls", "trust_required")
 		return result
 	}
-	emit("issuer", "requesting")
-	raw, e := c.PilotTicket(ctx, true, id)
+	stream, e := c.openPilotTCP(ctx, ctx, enabled, id, expected, keys, relayTLS, budget, emit)
 	if e != nil {
-		emit("issuer", "denied_or_unavailable")
-		return result
-	}
-	emit("relay_tls", "connecting")
-	p, e := transport.DialPilot(ctx, true, raw, keys, expected, relayTLS, budget)
-	if e != nil {
-		if diagnostic, ok := e.(*security.PilotError); ok {
+		var diagnostic *security.PilotError
+		if errors.As(e, &diagnostic) {
 			emit(diagnostic.Stage, diagnostic.Code)
 		} else {
 			emit("authentication", "failed")
 		}
 		return result
 	}
-	defer p.Close()
-	emit("open", "requesting")
-	stream, e := p.OpenTCP(ctx, expected.Target)
-	if e != nil {
-		if diagnostic, ok := e.(*security.PilotError); ok {
-			emit(diagnostic.Stage, diagnostic.Code)
-		} else {
-			emit("open", "denied_or_unavailable")
-		}
-		return result
-	}
 	defer stream.Close()
-	deadline := time.Now().Add(time.Duration(expected.FlowMilliseconds) * time.Millisecond)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
-	}
-	stream.SetDeadline(deadline)
 	emit("origin_tls", "handshaking")
 	cfg := originTLS.Clone()
 	if cfg.MinVersion < tls.VersionTLS13 {

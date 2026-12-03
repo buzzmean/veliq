@@ -50,6 +50,16 @@ func (b *FleetBudget) reserveIsolated() (func(), bool) {
 	}, true
 }
 func DialPilot(ctx context.Context, enabled bool, raw []byte, keys map[string]ed25519.PublicKey, expected security.PilotScope, t *tls.Config, budget *FleetBudget) (*PilotClient, error) {
+	return DialPilotWithLifetime(ctx, ctx, enabled, raw, keys, expected, t, budget)
+}
+
+// DialPilotWithLifetime separates the open deadline from the tunnel lifetime.
+// Both contexts must be owned by the caller; a detached flow is not supported.
+func DialPilotWithLifetime(ctx, lifetime context.Context, enabled bool, raw []byte, keys map[string]ed25519.PublicKey, expected security.PilotScope, t *tls.Config, budget *FleetBudget) (*PilotClient, error) {
+	if err := lifetime.Err(); err != nil {
+		return nil, err
+	}
+
 	fail := func(stage, code string) (*PilotClient, error) {
 		return nil, &security.PilotError{Stage: stage, Code: code}
 	}
@@ -133,7 +143,7 @@ func DialPilot(ctx context.Context, enabled bool, raw []byte, keys map[string]ed
 	c := newClient(conn, 0)
 	go c.receive()
 	p := &PilotClient{client: c, grant: g, release: release}
-	context.AfterFunc(ctx, func() { p.Close() })
+	context.AfterFunc(lifetime, func() { p.Close() })
 	go func() { <-conn.Context().Done(); p.Close() }()
 	time.AfterFunc(time.Until(g.ExpiresAt), func() { p.Close() })
 	return p, nil
