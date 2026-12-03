@@ -20,11 +20,17 @@ p.write_text(s)
 (d/'overlay.json').write_text(json.dumps({'Replace':{str(src):str(p)}}))
 PY
 export VELIQ_RETURN_LAB_OVERLAY=1
-if [[ "${1:-}" == "--registry" ]]; then
+if [[ "${1:-}" == "--registry" || "${1:-}" == "--joined" ]]; then
   [[ "${VELIQ_TEST_DATABASE_URL:-}" == 'postgresql://veliq_lab@127.0.0.1:35437/postgres?sslmode=disable' ]]
   # The fixture builds an independent witness CLI; it needs the same
   # loopback-only build overlay when running in the restricted cloud.
-  GOFLAGS="-overlay=$d/overlay.json" go test -v -count=1 -timeout 80s ./services/control-plane -run '^TestFleetArtifactAPIRealRelayUpdateAndRestore$'
+  test_pattern='^TestFleetArtifactAPIRealRelayUpdateAndRestore$'
+  repeats=1
+  if [[ "$1" == "--joined" ]]; then
+    test_pattern='^TestFIWatchdogOwnsRegistryReturnAfterOperatorDeath$'
+    repeats=2
+  fi
+  GOFLAGS="-overlay=$d/overlay.json" go test -v -count="$repeats" -timeout 80s ./services/control-plane -run "$test_pattern"
 else
   [[ $# == 0 ]]
   go test -overlay="$d/overlay.json" -race -v -count=2 -timeout 80s ./tools/fi-return-lab -run '^TestAutonomousReturnFI$'
