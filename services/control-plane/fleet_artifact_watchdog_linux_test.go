@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
@@ -115,6 +116,7 @@ func TestRegistryWatchdogFixtureChild(t *testing.T) {
 		releaseKeys: map[string]ed25519.PublicKey{"release": pub}, witness: ed25519.NewKeyFromSeed(seed), oldManifest: job.OldManifest, newManifest: job.NewManifest,
 		files: map[string]string{"old": filepath.Join(dir, "old"), "new": filepath.Join(dir, "new")}, config: job.RelayConfig,
 		proofCLIUsed: true}
+	f.returnOnly = role == "watchdog"
 	if role == "operator" {
 		var q FleetRegistryChange
 		if wdRead(dir, "commit-request.json", &q) != nil || q.Artifact == nil || q.Artifact.Action != "commit" || q.Artifact.Node != "fixture-fi" {
@@ -148,7 +150,7 @@ func TestRegistryWatchdogFixtureChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Deadline belongs solely to this process, not to the operator or the parent.
-	timer := time.NewTimer(5 * time.Second)
+	timer := time.NewTimer(7 * time.Second)
 	<-timer.C
 	m := f.read(f.node.ID)
 	tr := f.transition()
@@ -278,6 +280,42 @@ func TestFIWatchdogOwnsRegistryReturnAfterOperatorDeath(t *testing.T) {
 		t.Fatal("fault did not occur in committed hold")
 	}
 	t.Logf("operator SIGKILL after actual HTTPS commit at epoch %d; independent watchdog still armed", committed.Version)
+	// Prove the FI credential cannot read DE or mutate ordinary registry state.
+	req, _ := http.NewRequest("GET", f.server.URL+"/api/v1/fleet/registry?node=fixture-de", nil)
+	req.Header.Set("Authorization", "Bearer "+strings.Repeat("t", 32))
+	res, e := f.http.Do(req)
+	if e != nil {
+		t.Fatal(e)
+	}
+	res.Body.Close()
+	if res.StatusCode != 403 {
+		t.Fatalf("return-only token read DE: %d", res.StatusCode)
+	}
+	f.returnOnly = true
+	outer, _ := security.NewID()
+	if code, _ := f.request(FleetRegistryChange{Operation: outer, ExpectedVersion: committed.Version, Cohort: &FleetCohort{Enabled: true}}, true); code != 403 {
+		t.Fatalf("return-only credential accepted cohort change: %d", code)
+	}
+	directFinish, _ := security.NewID()
+	c := f.transition()
+	newProof, e := relayartifact.Observe(armed.PID, f.files["new"], f.newManifest, f.releaseKeys,
+		relayartifact.Witness{Node: f.node.ID, Address: f.node.Address, Step: "finish", Challenge: c.Challenge, RegistryVersion: committed.Version}, "linux-amd64")
+	if e != nil {
+		t.Fatal(e)
+	}
+	f.version = committed.Version
+	f.ackAfter(newProof.ObservedAt)
+	endSig, e := security.Sign(relayartifact.WitnessDomain, "witness", f.witness, newProof)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if code, _ := f.request(FleetRegistryChange{Operation: directFinish, ExpectedVersion: committed.Version, Artifact: &ArtifactChange{
+		Action: "finish", Node: f.node.ID, Expected: f.new, Evidence: endSig}}, true); code != 409 {
+		t.Fatalf("return-only token finished new artifact: %d", code)
+	}
+	f.returnOnly = false
+	t.Log("rollback-only credential cannot read DE, change cohort, or finish a committed new image")
+
 	receipt := await("watchdog-receipt.json", "returned", 15*time.Second)
 	m := f.read(f.node.ID)
 	var version uint64

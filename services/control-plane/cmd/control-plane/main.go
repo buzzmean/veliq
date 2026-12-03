@@ -46,6 +46,7 @@ func readKey(path string) (crypto.Signer, error) {
 	return s, nil
 }
 func main() {
+	artifactReturnTokenFile := flag.String("relay-artifact-return-token-file", "", "protected FI rollback-only credential file")
 	artifactEnabled := flag.Bool("relay-artifact-transitions", false, "enable explicit signed artifact transitions for one DRAIN/OFF node")
 	artifactNode := flag.String("relay-artifact-node", "", "single operator-pinned artifact transition node")
 	artifactPlatform := flag.String("relay-artifact-platform", "", "exact relay platform linux-amd64 or windows-amd64")
@@ -130,6 +131,14 @@ func main() {
 		if fleetRegistryToken == "" {
 			fail(fmt.Errorf("fleet registry credential empty"))
 		}
+	}
+	var artifactReturnToken string
+	if *artifactReturnTokenFile != "" {
+		raw, err := os.ReadFile(*artifactReturnTokenFile)
+		if err != nil || len(raw) > 257 || strings.TrimSpace(string(raw)) == "" {
+			fail(fmt.Errorf("artifact return credential unavailable"))
+		}
+		artifactReturnToken = strings.TrimSpace(string(raw))
 	}
 	var clubVerificationToken string
 	if *clubVerificationTokenFile != "" {
@@ -258,7 +267,7 @@ func main() {
 		}
 		return keys
 	}
-	api, e := controlplane.New(store, controlplane.Settings{ArtifactTransitions: *artifactEnabled, ArtifactNode: *artifactNode, ArtifactPlatform: *artifactPlatform, ArtifactReleaseKeys: loadArtifactKeys(*artifactReleaseTrust), ArtifactWitnessKeys: loadArtifactKeys(*artifactWitnessTrust), IsolatedPilot: *pilotEnabled, PilotNode: *pilotNode, PilotDevice: *pilotDevice, PilotTarget: func() netip.AddrPort {
+	api, e := controlplane.New(store, controlplane.Settings{ArtifactTransitions: *artifactEnabled, ArtifactReturnToken: artifactReturnToken, ArtifactNode: *artifactNode, ArtifactPlatform: *artifactPlatform, ArtifactReleaseKeys: loadArtifactKeys(*artifactReleaseTrust), ArtifactWitnessKeys: loadArtifactKeys(*artifactWitnessTrust), IsolatedPilot: *pilotEnabled, PilotNode: *pilotNode, PilotDevice: *pilotDevice, PilotTarget: func() netip.AddrPort {
 		if !*pilotEnabled {
 			return netip.AddrPort{}
 		}

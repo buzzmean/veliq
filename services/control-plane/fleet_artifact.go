@@ -37,6 +37,7 @@ type artifactTransition struct {
 type artifactAuthority struct {
 	node, platform   string
 	release, witness map[string]ed25519.PublicKey
+	returnOnly       bool
 }
 
 func cloneArtifactKeys(keys map[string]ed25519.PublicKey) map[string]ed25519.PublicKey {
@@ -68,7 +69,7 @@ func (a *API) artifactAuthority() *artifactAuthority {
 	if !a.Settings.ArtifactTransitions {
 		return nil
 	}
-	return &artifactAuthority{a.Settings.ArtifactNode, a.Settings.ArtifactPlatform, a.Settings.ArtifactReleaseKeys, a.Settings.ArtifactWitnessKeys}
+	return &artifactAuthority{node: a.Settings.ArtifactNode, platform: a.Settings.ArtifactPlatform, release: a.Settings.ArtifactReleaseKeys, witness: a.Settings.ArtifactWitnessKeys}
 }
 func changeFleetArtifact(ctx context.Context, tx pgx.Tx, req FleetRegistryChange, cohort FleetCohort, version uint64, auth *artifactAuthority) error {
 	stage := "SCOPE"
@@ -82,6 +83,10 @@ func changeFleetArtifact(ctx context.Context, tx pgx.Tx, req FleetRegistryChange
 		return &artifactConflict{stage}
 	}
 	m := row.Fleet
+	if auth.returnOnly && (m.ArtifactTransition == nil ||
+		(q.Action != "restore" && (q.Action != "finish" || m.ArtifactTransition.State != "restored"))) {
+		return &artifactConflict{"RETURN_SCOPE"}
+	}
 	stage = "IDLE_ACK"
 	if m.FleetArtifact != q.Expected || !artifactNodeIdle(m, cohort, version, now) {
 		return &artifactConflict{stage}

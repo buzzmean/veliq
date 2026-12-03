@@ -36,6 +36,7 @@ type Settings struct {
 	ArtifactPlatform    string
 	ArtifactReleaseKeys map[string]ed25519.PublicKey
 	ArtifactWitnessKeys map[string]ed25519.PublicKey
+	ArtifactReturnToken string
 	// IsolatedPilot is explicit opt-in; nil/false leaves all normal admission unchanged.
 	IsolatedPilot bool
 	PilotNode     string
@@ -94,6 +95,11 @@ func New(s *Store, c Settings) (*API, error) {
 		(len(token) < 24 || len(token) > 256 || strings.ContainsAny(token, " \r\n\t") ||
 			subtle.ConstantTimeCompare([]byte(token), []byte(c.AdminToken)) == 1) {
 		return nil, errors.New("invalid fleet registry credential")
+	}
+	if token := c.ArtifactReturnToken; token != "" && (!c.ArtifactTransitions || c.ArtifactPlatform != "linux-amd64" ||
+		len(token) < 32 || len(token) > 256 || strings.ContainsAny(token, " \r\n\t\x00") ||
+		token == c.FleetRegistryToken || token == c.AdminToken || token == c.EnrollmentProbeToken || token == c.ClubVerificationToken) {
+		return nil, errors.New("invalid or reused artifact return credential")
 	}
 	if e := validateArtifactAuthority(c); e != nil {
 		return nil, e

@@ -1,0 +1,12 @@
+[Unit]
+Description=Retry pending VELIQ FI return independently of the operator
+
+[Timer]
+OnBootSec=10s
+OnCalendar=*-*-* *:*:00/15
+Persistent=true
+AccuracySec=1s
+Unit=veliq-fi-return.service
+
+[Install]
+WantedBy=timers.target

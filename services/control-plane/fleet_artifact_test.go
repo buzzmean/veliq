@@ -36,6 +36,7 @@ import (
 )
 
 type artifactLab struct {
+	returnOnly                                bool
 	current                                   atomic.Pointer[API]
 	t                                         *testing.T
 	s                                         *Store
@@ -61,7 +62,11 @@ func (f *artifactLab) request(q FleetRegistryChange, auth bool) (int, uint64) {
 	raw, _ := json.Marshal(q)
 	req, _ := http.NewRequest("POST", f.server.URL+"/api/v1/fleet/registry", bytes.NewReader(raw))
 	if auth {
-		req.Header.Set("Authorization", "Bearer "+strings.Repeat("r", 32))
+		keyByte := "r"
+		if f.returnOnly {
+			keyByte = "t"
+		}
+		req.Header.Set("Authorization", "Bearer "+strings.Repeat(keyByte, 32))
 	}
 	res, e := f.http.Do(req)
 	if e != nil {
@@ -90,7 +95,11 @@ func (f *artifactLab) change(cohort *FleetCohort, node *FleetRegistryNode) {
 func (f *artifactLab) read(node string) map[string]json.RawMessage {
 	f.t.Helper()
 	req, _ := http.NewRequest("GET", f.server.URL+"/api/v1/fleet/registry?node="+node, nil)
-	req.Header.Set("Authorization", "Bearer "+strings.Repeat("r", 32))
+	keyByte := "r"
+	if f.returnOnly {
+		keyByte = "t"
+	}
+	req.Header.Set("Authorization", "Bearer "+strings.Repeat(keyByte, 32))
 	res, e := f.http.Do(req)
 	if e != nil {
 		f.t.Fatal("registry read failed")
@@ -313,7 +322,11 @@ func newArtifactLab(t *testing.T) *artifactLab {
 	caFile := put("ca.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certBytes}))
 	serverFile := put("server.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafBytes}))
 	keyFile := put("server.key", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyBytes}))
-	f.api, e = New(f.s, Settings{IsolatedPilot: true, PilotNode: "fixture-fi", PilotDevice: "synthetic-probe", PilotTarget: netip.MustParseAddrPort("127.0.0.1:443"), ArtifactTransitions: true, ArtifactNode: "fixture-fi", ArtifactPlatform: runtime.GOOS + "-amd64", ArtifactReleaseKeys: f.releaseKeys, ArtifactWitnessKeys: map[string]ed25519.PublicKey{"witness": wp}, AdminToken: strings.Repeat("a", 32), FleetRegistryToken: strings.Repeat("r", 32), KeyID: "fixture", SigningKey: signing, CA: ca, CAKey: signing})
+	returnToken := ""
+	if runtime.GOOS == "linux" {
+		returnToken = strings.Repeat("t", 32)
+	}
+	f.api, e = New(f.s, Settings{IsolatedPilot: true, PilotNode: "fixture-fi", PilotDevice: "synthetic-probe", PilotTarget: netip.MustParseAddrPort("127.0.0.1:443"), ArtifactTransitions: true, ArtifactNode: "fixture-fi", ArtifactPlatform: runtime.GOOS + "-amd64", ArtifactReleaseKeys: f.releaseKeys, ArtifactWitnessKeys: map[string]ed25519.PublicKey{"witness": wp}, ArtifactReturnToken: returnToken, AdminToken: strings.Repeat("a", 32), FleetRegistryToken: strings.Repeat("r", 32), KeyID: "fixture", SigningKey: signing, CA: ca, CAKey: signing})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -461,7 +474,11 @@ func TestFleetArtifactAPIRealRelayUpdateAndRestore(t *testing.T) {
 		q := PilotAuthorization{Operation: operation, Scope: security.PilotScope{Device: "synthetic-probe", DeviceKey: security.Fingerprint(devicePub), Node: f.node.ID, Address: f.node.Address, RelayKey: security.Fingerprint(devicePub), ServerName: "fixture-fi.invalid", Target: netip.MustParseAddrPort("127.0.0.1:443"), Boot: strings.Repeat("c", 32), MaxBytes: 1024, BitsPerSecond: 8000, FlowMilliseconds: 1000}, ExpiresAt: time.Now().UTC().Add(ttl)}
 		raw, _ := json.Marshal(q)
 		req, _ := http.NewRequest("POST", f.server.URL+"/api/v1/fleet/pilot/authorize", bytes.NewReader(raw))
-		req.Header.Set("Authorization", "Bearer "+strings.Repeat("r", 32))
+		keyByte := "r"
+		if f.returnOnly {
+			keyByte = "t"
+		}
+		req.Header.Set("Authorization", "Bearer "+strings.Repeat(keyByte, 32))
 		res, err := f.http.Do(req)
 		if err != nil {
 			t.Fatal("pilot authorization request failed")
@@ -528,6 +545,7 @@ func TestFleetArtifactAPIRealRelayUpdateAndRestore(t *testing.T) {
 	// Default-disabled authority does not gain access merely from a valid token.
 	disabledSettings := f.api.Settings
 	disabledSettings.ArtifactTransitions = false
+	disabledSettings.ArtifactReturnToken = ""
 	disabled, e := New(f.s, disabledSettings)
 	if e != nil {
 		t.Fatal(e)
