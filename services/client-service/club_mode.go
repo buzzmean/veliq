@@ -109,7 +109,7 @@ func clubReadMethod(method string) bool {
 	}
 }
 func (c *Controller) HandleOwnerIPC(ctx context.Context, method string, raw json.RawMessage) (any, error) {
-	if c.clubMode.Load() && !clubReadMethod(method) && !emergencyMethod(method) && !(method == "pilot.start" && c.isolatedPilot.Load() != nil) {
+	if c.clubMode.Load() && !clubReadMethod(method) && !emergencyMethod(method) && !((method == "pilot.start" || method == "pilot.arm_auto" || method == "pilot.disarm_auto") && c.isolatedPilot.Load() != nil) {
 		return nil, errors.New("CLUB_ADMIN_MANAGED")
 	}
 	return c.Handle(ctx, method, raw)

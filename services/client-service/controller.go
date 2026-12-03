@@ -809,7 +809,7 @@ func (c *Controller) handleRequest(ctx context.Context, method string, raw json.
 		return c.cs2EndpointStatus(raw)
 	case "gameudp.cs2.outcome":
 		return c.recordCS2Quality(raw)
-	case "pilot.status", "pilot.start":
+	case "pilot.status", "pilot.start", "pilot.arm_auto", "pilot.disarm_auto":
 		return c.handlePilot(method, raw)
 	case "gameudp.status", "gameudp.set", "pubg.status", "pubg.set":
 		return c.handleGameUDP(ctx, method, raw)

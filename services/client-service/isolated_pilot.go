@@ -22,6 +22,7 @@ type pilotRuntime struct {
 	tls     *tls.Config
 	running bool
 	status  controlclient.PilotReport
+	auto    *pilotAutoArm
 }
 
 func (c *Controller) handlePilot(method string, raw json.RawMessage) (any, error) {
@@ -37,6 +38,9 @@ func (c *Controller) handlePilot(method string, raw json.RawMessage) (any, error
 	if method == "pilot.status" {
 		return p.status, nil
 	}
+	if method == "pilot.arm_auto" || method == "pilot.disarm_auto" {
+		return p.handlePilotAutoLocked(method, raw)
+	}
 	var q struct {
 		GrantID    string              `json:"grant_id"`
 		Scope      security.PilotScope `json:"scope"`
@@ -45,7 +49,7 @@ func (c *Controller) handlePilot(method string, raw json.RawMessage) (any, error
 	if security.Parse(raw, &q) != nil || len(q.GrantID) != 32 || !q.Scope.Valid() || q.Scope.Device != p.cp.DeviceID || len(q.OriginName) == 0 || len(q.OriginName) > 253 || strings.ContainsAny(q.OriginName, "/\\:@ \t\r\n") {
 		return nil, errors.New("ISOLATED_PILOT_INVALID_SCOPE")
 	}
-	if p.running {
+	if p.running || p.auto != nil && time.Now().Before(p.auto.expires) {
 		return nil, errors.New("ISOLATED_PILOT_BUSY")
 	}
 	p.running = true

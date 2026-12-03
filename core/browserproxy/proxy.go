@@ -392,6 +392,16 @@ func (s *Server) reject(reason string) {
 	s.failures[reason]++
 	s.mu.Unlock()
 }
+
+type connectLifetimeKey struct{}
+
+// ConnectLifetime returns the lifetime of the authenticated proxy tunnel.
+// The OPEN context itself is separately bounded and must not own that tunnel.
+func ConnectLifetime(ctx context.Context) (context.Context, bool) {
+	lifetime, ok := ctx.Value(connectLifetimeKey{}).(context.Context)
+	return lifetime, ok
+}
+
 func (s *Server) handle(c net.Conn, acceptedAt time.Time) {
 	lifetime, stopLifetime := context.WithCancel(s.ctx)
 	defer stopLifetime()
@@ -608,7 +618,7 @@ func (s *Server) handle(c net.Conn, acceptedAt time.Time) {
 	openStarted := time.Now()
 	var upstream net.Conn
 	if s.cfg.OpenPlan != nil {
-		upstream, plan, e = s.cfg.OpenPlan(openCtx, q, plan)
+		upstream, plan, e = s.cfg.OpenPlan(context.WithValue(openCtx, connectLifetimeKey{}, lifetime), q, plan)
 		s.mu.Lock()
 		r := s.records[id]
 		r.Plan = plan

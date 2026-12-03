@@ -74,6 +74,12 @@ func (c *Controller) browserOpenPlan(ctx context.Context, q browserproxy.Request
 	if err != nil {
 		return nil, p, err
 	}
+	ctx = context.WithValue(ctx, pilotAutoRecheckKey{}, func() bool {
+		fresh, err := c.browserProfile(q.Owner)
+		return err == nil && fresh.enabled && !fresh.routingDisabled && fresh.network == cur.network &&
+			fresh.profile.ID == cur.profile.ID && c.policyRevision(fresh.profile) == c.policyRevision(cur.profile) &&
+			c.browserOriginPolicy(q.Host).Kind == ""
+	})
 	return c.openBrowserPlan(ctx, cur, q, p, c.browserOpen)
 }
 func (c *Controller) openBrowserPlan(ctx context.Context, current profilesResult, q browserproxy.Request, p browserproxy.Plan, open func(context.Context, browserproxy.Request, browserproxy.Plan) (net.Conn, error)) (net.Conn, browserproxy.Plan, error) {
@@ -82,6 +88,9 @@ func (c *Controller) openBrowserPlan(ctx context.Context, current profilesResult
 	}
 	if p.YouTubeLocalGeneration != 0 {
 		return c.openYouTubeLocalBeta(ctx, current, q, p, open)
+	}
+	if conn, actual, handled, err := c.openIsolatedPilotAuto(ctx, current, q, p, open); handled {
+		return conn, actual, err
 	}
 	if current.enabled && riotAuto(current.profile) && riotHost(q.Host) && p.Policy.Source == "riot_direct_first" {
 		return c.openRiotPlan(ctx, current, q, p, open)
