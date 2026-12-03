@@ -3,6 +3,11 @@
 package main
 
 import (
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -77,5 +82,61 @@ func TestOnlyPositivelyStoppedUnitBypassesLocalIdleWitness(t *testing.T) {
 		if got := knownStopped(state); got != want {
 			t.Errorf("%q: got %v want %v", state, got, want)
 		}
+	}
+}
+
+func TestRestartRechecksSignedOldBytesAfterEarlierMatch(t *testing.T) {
+	oldBytes := []byte("signed-old")
+	newBytes := []byte("signed-new")
+	m := func(b []byte) relayartifact.Manifest {
+		return relayartifact.Manifest{Identity: relayartifact.Identity{
+			Bytes: uint64(len(b)), SHA256: fmt.Sprintf("%x", sha256.Sum256(b)),
+		}}
+	}
+	old, new := m(oldBytes), m(newBytes)
+	for _, tc := range []struct {
+		name       string
+		drift      []byte
+		symlink    bool
+		restartErr error
+		wantCall   bool
+		wantErr    string
+	}{
+		{name: "already-restored", wantCall: true},
+		{name: "restart-failed", restartErr: errors.New("fixture failure"), wantCall: true, wantErr: "hold retained"},
+		{name: "approved-new-reappeared", drift: newBytes, wantErr: "BINARY_DRIFT_BEFORE_RESTART"},
+		{name: "unknown-same-size-binary", drift: []byte("signed-bad"), wantErr: "BINARY_DRIFT_BEFORE_RESTART"},
+		{name: "old-bytes-behind-symlink", symlink: true, wantErr: "BINARY_DRIFT_BEFORE_RESTART"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "relay")
+			if err := os.WriteFile(p, oldBytes, 0755); err != nil {
+				t.Fatal(err)
+			}
+			if shaIdentity(p, old, new) != "old" {
+				t.Fatal("precheck old identity not accepted")
+			}
+			if tc.drift != nil {
+				if err := os.WriteFile(p, tc.drift, 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.symlink {
+				if err := os.Rename(p, p+".old"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(p+".old", p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			called := false
+			err := restartVerifiedOld(p, old, func() error { called = true; return tc.restartErr })
+			if called != tc.wantCall {
+				t.Errorf("restart called=%v, want %v", called, tc.wantCall)
+			}
+			if (tc.wantErr == "" && err != nil) || (tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr))) {
+				t.Errorf("error=%v, want %q", err, tc.wantErr)
+			}
+		})
 	}
 }

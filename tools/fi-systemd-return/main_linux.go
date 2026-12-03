@@ -199,6 +199,20 @@ func shaIdentity(path string, old, new relayartifact.Manifest) string {
 	}
 	return ""
 }
+
+// restartVerifiedOld is the final local guard, after checking the registry again.
+// An earlier old/new match does not authorize restarting bytes that changed
+// during the install/observation gap.
+func restartVerifiedOld(path string, old relayartifact.Manifest, restart func() error) error {
+	if relayartifact.VerifyFile(path, old) != nil {
+		return errors.New("BINARY_DRIFT_BEFORE_RESTART; FI hold retained")
+	}
+	if err := restart(); err != nil {
+		return errors.New("relay restart failed; hold retained")
+	}
+	return nil
+}
+
 func pid(ctx context.Context) (uint32, error) {
 	b, e := exec.CommandContext(ctx, "/usr/bin/systemctl", "show", "--property=MainPID", "--value", unit).Output()
 	p, parse := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 32)
@@ -400,15 +414,18 @@ func run(ctx context.Context) error {
 		}
 	case "old":
 	default:
-		return errors.New("unrecognized installed artifact; return held")
+		return errors.New("BINARY_DRIFT_UNRECOGNIZED_INSTALLED; FI hold retained")
 	}
 	if _, e = observe(ctx, signedOld, keys, j, s, "restore"); e != nil {
 		confirmed, e := a.get(ctx)
-		if e != nil || confirmed.Version != s.Version || !confirmed.scoped(j, old.Identity, newer.Identity) {
-			return errors.New("hold changed before relay restart")
+		if e != nil || confirmed.Version != s.Version || !confirmed.scoped(j, old.Identity, newer.Identity) ||
+			!mayRestoreLocal(ctx, confirmed) || !a.cohortOff(ctx, confirmed.Version) {
+			return errors.New("matching DRAIN/OFF hold and idle ACK or positively stopped service required before relay restart")
 		}
-		if e = exec.CommandContext(ctx, "/usr/bin/systemctl", "restart", unit).Run(); e != nil {
-			return errors.New("relay restart failed; hold retained")
+		if e = restartVerifiedOld(live, old, func() error {
+			return exec.CommandContext(ctx, "/usr/bin/systemctl", "restart", unit).Run()
+		}); e != nil {
+			return e
 		}
 	}
 	for _, step := range []string{"restore", "finish"} {
