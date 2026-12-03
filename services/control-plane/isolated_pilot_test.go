@@ -61,6 +61,11 @@ type pilotFixture struct {
 
 func newPilotFixture(t *testing.T) *pilotFixture {
 	t.Helper()
+	return newPilotFixtureWithOrigin(t, "fixture-origin.invalid", "")
+}
+
+func newPilotFixtureWithOrigin(t *testing.T, originName, syntheticTarget string) *pilotFixture {
+	t.Helper()
 	f := &pilotFixture{t: t, s: codeStore(t), clients: map[string]*controlclient.Client{}, tls: map[string]*tls.Config{}}
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -90,7 +95,7 @@ func newPilotFixture(t *testing.T) *pilotFixture {
 		return tls.Certificate{Certificate: [][]byte{b}, PrivateKey: k}
 	}
 	relayCert := issue("fixture-fi.invalid", x509.ExtKeyUsageServerAuth)
-	originCert := issue("fixture-origin.invalid", x509.ExtKeyUsageServerAuth)
+	originCert := issue(originName, x509.ExtKeyUsageServerAuth)
 	cpCert := issue("fixture-cp.invalid", x509.ExtKeyUsageServerAuth)
 	f.origin = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.originHits.Add(1)
@@ -99,8 +104,14 @@ func newPilotFixture(t *testing.T) *pilotFixture {
 	f.origin.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{originCert}}
 	f.origin.Config.ErrorLog = log.New(io.Discard, "", 0)
 	f.origin.StartTLS()
+	target := netip.MustParseAddrPort(f.origin.Listener.Addr().String())
+	if syntheticTarget != "" {
+		// The separate test overlay maps this exact destination to the TLS fixture.
+		target = netip.MustParseAddrPort(syntheticTarget)
+		t.Setenv("VELIQ_LAB_ORIGIN", f.origin.Listener.Addr().String())
+	}
 	t.Cleanup(f.origin.Close)
-	f.api, e = New(f.s, Settings{IsolatedPilot: true, PilotNode: "fixture-fi", PilotDevice: "synthetic-pc7", PilotTarget: netip.MustParseAddrPort(f.origin.Listener.Addr().String()), AdminToken: strings.Repeat("a", 32), FleetRegistryToken: strings.Repeat("r", 32), KeyID: "fixture", SigningKey: key, CA: root, CAKey: key})
+	f.api, e = New(f.s, Settings{IsolatedPilot: true, PilotNode: "fixture-fi", PilotDevice: "synthetic-pc7", PilotTarget: target, AdminToken: strings.Repeat("a", 32), FleetRegistryToken: strings.Repeat("r", 32), KeyID: "fixture", SigningKey: key, CA: root, CAKey: key})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -127,7 +138,7 @@ func newPilotFixture(t *testing.T) *pilotFixture {
 	if e != nil {
 		t.Fatal(e)
 	}
-	f.relayConfig = relay.Config{TLS: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{relayCert}, ClientCAs: f.roots, ClientAuth: tls.RequireAndVerifyClientCert}, TicketVerifier: security.NewTicketVerifier(f.keys, "fixture-fi"), Fleet: f.gate, Pilot: &relay.PilotConfig{Enabled: true, Keys: f.keys, CurrentCheck: cp.CheckPilot}, MaxSessions: 4, MaxFlows: 8, Allow: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}}
+	f.relayConfig = relay.Config{TLS: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{relayCert}, ClientCAs: f.roots, ClientAuth: tls.RequireAndVerifyClientCert}, TicketVerifier: security.NewTicketVerifier(f.keys, "fixture-fi"), Fleet: f.gate, Pilot: &relay.PilotConfig{Enabled: true, Keys: f.keys, CurrentCheck: cp.CheckPilot}, MaxSessions: 4, MaxFlows: 8, Allow: []netip.Prefix{netip.PrefixFrom(target.Addr(), 32)}}
 	f.r, e = relay.Listen("127.0.0.1:0", f.relayConfig)
 	if e != nil {
 		t.Fatal(e)
@@ -143,7 +154,7 @@ func newPilotFixture(t *testing.T) *pilotFixture {
 	if !enabled {
 		t.Fatal("pilot disabled")
 	}
-	f.scope = security.PilotScope{Device: "synthetic-pc7", DeviceKey: security.Fingerprint(f.clients["synthetic-pc7"].DeviceKey.Public().(ed25519.PublicKey)), Node: node, Address: f.r.Addr().String(), RelayKey: relayKey, ServerName: "fixture-fi.invalid", Target: netip.MustParseAddrPort(f.origin.Listener.Addr().String()), Boot: boot, MaxBytes: 64 * 1024, BitsPerSecond: 1000000, FlowMilliseconds: 3000}
+	f.scope = security.PilotScope{Device: "synthetic-pc7", DeviceKey: security.Fingerprint(f.clients["synthetic-pc7"].DeviceKey.Public().(ed25519.PublicKey)), Node: node, Address: f.r.Addr().String(), RelayKey: relayKey, ServerName: "fixture-fi.invalid", Target: target, Boot: boot, MaxBytes: 64 * 1024, BitsPerSecond: 1000000, FlowMilliseconds: 3000}
 	limits := security.FleetResources{Sessions: 4, Flows: 8, Packets: 1024, Bits: 8000000, Opens: 128}
 	cohort := FleetCohort{Enabled: false, Devices: []string{"synthetic-pc7", "synthetic-pc14", "synthetic-pc13"}}
 	row := fleetRegistryRow{ID: security.FleetProofAudience, Fleet: &fleetRegistryMeta{Managed: true, RegistryVersion: 2, Cohort: &cohort}}

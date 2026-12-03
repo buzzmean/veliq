@@ -352,6 +352,12 @@ func (c *Controller) browserPlan(ctx context.Context, q browserproxy.Request) (b
 	if err != nil {
 		return browserproxy.Plan{}, err
 	}
+	return c.browserPlanForProfile(ctx, q, current)
+}
+
+// The owner has already been resolved. Keep all ordinary planning in this
+// path so isolated fixtures can validate the actual plan without WinDivert.
+func (c *Controller) browserPlanForProfile(ctx context.Context, q browserproxy.Request, current profilesResult) (browserproxy.Plan, error) {
 	if generation := c.youtubeLocalBetaOriginScope(q); generation != 0 {
 		return c.planYouTubeLocalBeta(ctx, current, q, generation)
 	}
