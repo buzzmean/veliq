@@ -294,7 +294,7 @@ func newArtifactLab(t *testing.T) *artifactLab {
 	labNode := "fixture-fi"
 	vmPayload := os.Getenv("VELIQ_SYSTEMD_VM_PAYLOAD")
 	if vmPayload != "" {
-		if !isFIReturnGuest() || vmPayload != "/run/veliq-vm" {
+		if !isFIReturnGuest() || vmPayload != "/opt/veliq-vm" {
 			t.Fatal("systemd VM payload refused outside the isolated guest")
 		}
 		labNode = "F3-FI-01"

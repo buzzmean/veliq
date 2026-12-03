@@ -23,7 +23,7 @@ func TestRealSystemdFIReturnVM(t *testing.T) {
 	if dir == "" {
 		t.Skip("requires isolated systemd VM")
 	}
-	if dir != "/run/veliq-vm" || !isFIReturnGuest() || os.Geteuid() != 0 {
+	if dir != "/opt/veliq-vm" || !isFIReturnGuest() || os.Geteuid() != 0 {
 		t.Fatal("refusing to alter nonfixture filesystem")
 	}
 	const work = "/var/lib/veliq-fi-return"

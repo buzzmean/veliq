@@ -5,4 +5,4 @@ ssh_pwauth: false
 disable_root: true
 ssh_genkeytypes: []
 runcmd:
-  - [ bash, -c, 'mkdir -p /run/veliq-seed /run/veliq-vm && mount -o ro -L cidata /run/veliq-seed && cp -a /run/veliq-seed/payload/. /run/veliq-vm/ && bash /run/veliq-vm/guest.sh' ]
+  - [ bash, -c, 'mkdir -p /run/veliq-seed /opt/veliq-vm && mount -o ro -L cidata /run/veliq-seed && cp -a /run/veliq-seed/payload/. /opt/veliq-vm/ && bash /opt/veliq-vm/guest.sh' ]
