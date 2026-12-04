@@ -23,7 +23,8 @@ type Open struct {
 	Destination netip.AddrPort
 }
 
-func (o Open) Write(w io.Writer) error {
+func (o Open) Write(w io.Writer) error { return o.WriteOptions(w, false) }
+func (o Open) WriteOptions(w io.Writer, burst bool) error {
 	if (o.Kind != UDP && o.Kind != TCP) || o.ID == 0 || !o.Destination.IsValid() || o.Destination.Port() == 0 || o.Destination.Addr().Zone() != "" {
 		return ErrFrame
 	}
@@ -34,16 +35,26 @@ func (o Open) Write(w io.Writer) error {
 	a := o.Destination.Addr().As16()
 	copy(b[6:22], a[:])
 	binary.BigEndian.PutUint16(b[22:], o.Destination.Port())
+	if burst && o.Kind == UDP {
+		b[1] = UDP | 0x80
+	}
 	n, e := w.Write(b[:])
 	if e == nil && n != len(b) {
 		return io.ErrShortWrite
 	}
 	return e
 }
-func ReadOpen(r io.Reader) (Open, error) {
+func ReadOpen(r io.Reader) (Open, error) { return ReadOpenOptions(r, nil) }
+func ReadOpenOptions(r io.Reader, burst *bool) (Open, error) {
 	var b [OpenSize]byte
 	if _, e := io.ReadFull(r, b[:]); e != nil {
 		return Open{}, e
+	}
+	if burst != nil {
+		*burst = b[1] == UDP|0x80
+		if *burst {
+			b[1] = UDP
+		}
 	}
 	if b[0] != Version || (b[1] != UDP && b[1] != TCP) {
 		return Open{}, ErrFrame
@@ -54,6 +65,7 @@ func ReadOpen(r io.Reader) (Open, error) {
 	if o.ID == 0 || o.Destination.Port() == 0 {
 		return Open{}, ErrFrame
 	}
+
 	return o, nil
 }
 func Encode(id uint32, p []byte) ([]byte, error) {

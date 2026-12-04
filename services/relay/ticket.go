@@ -17,7 +17,7 @@ func (x *session) authenticate() error {
 	if e != nil {
 		return e
 	}
-	legacy := x.conn.ConnectionState().TLS.NegotiatedProtocol != protocol.LeaseALPN
+	legacy := protocol.BaseALPN(x.conn.ConnectionState().TLS.NegotiatedProtocol) != protocol.LeaseALPN
 	defer s.Close()
 	defer s.CancelRead(0)
 

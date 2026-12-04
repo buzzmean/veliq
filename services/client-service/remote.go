@@ -13,6 +13,7 @@ import (
 	"github.com/buzzmean/veliq/core/controlclient"
 	"github.com/buzzmean/veliq/core/measurement"
 	"github.com/buzzmean/veliq/core/optimizer"
+	"github.com/buzzmean/veliq/core/protocol"
 	"github.com/buzzmean/veliq/core/security"
 	"github.com/buzzmean/veliq/core/transport"
 	"github.com/buzzmean/veliq/internal/clientconfig"
@@ -348,6 +349,9 @@ func (s *remoteState) apply(ctx context.Context, cfg security.Config) error {
 		node := node
 		factory := s.relayFactory(node.ID, node.Address)
 		if pool := s.clients[node.ID]; pool != nil {
+			if c.gameAntiLoss {
+				pool.SetGameRelayLoad(node.Load)
+			}
 			changed := s.addresses[node.ID] != node.Address
 			if changed {
 				c.fleet.denyPoolAdmission(pool)
@@ -392,6 +396,9 @@ func (s *remoteState) apply(ctx context.Context, cfg security.Config) error {
 		s.addresses[node.ID] = node.Address
 		c.Engine.SetRelay(node.ID, pool)
 		c.Engine.SetExactRelay(node.ID, node.Address, pool)
+		if c.gameAntiLoss {
+			pool.SetGameRelayLoad(node.Load)
+		}
 		generation := c.Selector.RegisterTransport(node.ID)
 		var gameGeneration uint64
 		if c.gameSelector != nil {
@@ -473,6 +480,9 @@ func (s *remoteState) relayFactory(id, address string) transport.SessionFactory 
 				s.controller.subscriptionRecheck()
 			}
 			return nil, &transport.OpenError{Reason: "ticket_request_failed", Cause: err}
+		}
+		if s.controller.gameAntiLoss {
+			ctx = protocol.WithGameDatagram(ctx)
 		}
 		client, err := transport.DialWithTicket(ctx, address, s.tls, ticket)
 		if err != nil {

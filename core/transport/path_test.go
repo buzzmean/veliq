@@ -24,14 +24,17 @@ import (
 // the first path alive during validation and silently blackhole it afterwards.
 // The existing authenticated relay still opens and owns both origin sockets.
 type pathBridge struct {
-	gate       *net.UDPConn
-	first      atomic.Uint32
-	blocked    atomic.Uint32
-	blackhole  atomic.Bool
-	last       atomic.Uint32
-	replyPath  atomic.Uint32
-	firstDelay atomic.Int64
-	stop       chan struct{}
+	dropReplyEvery, replyCount atomic.Uint32
+	dropEvery                  atomic.Uint32
+	sent                       atomic.Uint32
+	gate                       *net.UDPConn
+	first                      atomic.Uint32
+	blocked                    atomic.Uint32
+	blackhole                  atomic.Bool
+	last                       atomic.Uint32
+	replyPath                  atomic.Uint32
+	firstDelay                 atomic.Int64
+	stop                       chan struct{}
 }
 
 func newPathBridge(t *testing.T, dst *net.UDPAddr) *pathBridge {
@@ -63,6 +66,9 @@ func newPathBridge(t *testing.T, dst *net.UDPAddr) *pathBridge {
 			}
 			b.first.CompareAndSwap(0, uint32(src.Port()))
 			if uint32(src.Port()) == b.blocked.Load() || b.blackhole.Load() && uint32(src.Port()) == b.first.Load() {
+				continue
+			}
+			if every := b.dropEvery.Load(); every > 0 && dropInBlock(b.sent.Add(1)-1, every, 11) {
 				continue
 			}
 			upstream := upstreams[src.Port()]
@@ -98,6 +104,9 @@ func (b *pathBridge) reply(upstream *net.UDPConn, src netip.AddrPort) {
 		if !b.blackhole.Load() || uint32(src.Port()) != b.first.Load() {
 			if uint32(src.Port()) == b.first.Load() {
 				time.Sleep(time.Duration(b.firstDelay.Load()))
+			}
+			if every := b.dropReplyEvery.Load(); every > 0 && dropInBlock(b.replyCount.Add(1)-1, every, 71) {
+				continue
 			}
 			b.replyPath.Store(uint32(src.Port()))
 			_, _ = b.gate.WriteToUDPAddrPort(packet[:n], src)
@@ -316,4 +325,13 @@ func TestSameRelayPathKeepsAuthenticatedTCPAndUDP(t *testing.T) {
 	t.Logf("same authenticated QUIC session, ingress UDP ports %d -> %d, unchanged TCP origin peer %s and UDP origin peer %s, validation %s, first TCP echo %s from start of validation, UDP sequence 0–7 echoed once",
 		incumbent, change.Local.Port(), tcpPeer, udpPeer, change.ValidationTime.Round(time.Microsecond), firstAfterSwitch.Round(time.Microsecond))
 	t.Logf("same TCP stream, three controlled echo round trips per path, %s artificial incumbent delay: mean before %s, after %s", injectedDelay, before.Round(time.Microsecond), after.Round(time.Microsecond))
+}
+
+// В каждом блоке теряется ровно одна зашифрованная дейтаграмма. Позиция
+// меняется между блоками, чтобы период теста не совпал с периодом QUIC ACK.
+func dropInBlock(n, size, seed uint32) bool {
+	h := n/size + seed
+	h = (h ^ (h >> 16)) * 0x85ebca6b
+	h = (h ^ (h >> 13)) * 0xc2b2ae35
+	return n%size == (h^(h>>16))%size
 }

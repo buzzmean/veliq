@@ -89,6 +89,7 @@ type Snapshot struct {
 	ActiveAppExecutables map[string]string             `json:"active_app_executables,omitempty"`
 }
 type Controller struct {
+	gameAntiLoss      bool
 	gameSelector      *optimizer.RouteSelector
 	flight            atomic.Pointer[flightRecorderRuntime]
 	flightIPCInFlight atomic.Uint32
@@ -190,6 +191,7 @@ func NewForManifest(ctx context.Context, manifest Manifest) *Controller {
 		k, err := c.localKey(m.Application, m.Destination.String(), m.Protocol)
 		return err != nil || !c.Learned.Quarantined(k, m.StrategyID, time.Now())
 	}
+	c.gameAntiLoss = manifest.AdaptiveAntiPacketLossV1
 	c.Selector.SetFlapGuard(optimizer.DefaultFlapGuard())
 	if manifest.RelayQualityScoringV1 {
 		c.Selector.Passive = new(optimizer.RelayQuality)

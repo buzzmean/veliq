@@ -63,6 +63,9 @@ func TicketNetworkFailure(err error) bool {
 func dialWithTicket(ctx context.Context, addr string, t *tls.Config, ticket []byte, pathDial func(context.Context, *tls.Config) (*quic.Conn, error)) (*Client, error) {
 	cfg := t.Clone()
 	cfg.NextProtos = []string{protocol.LeaseALPN, protocol.TicketALPN}
+	if protocol.GameDatagram(ctx) {
+		cfg.NextProtos = protocol.BurstALPNs(cfg.NextProtos)
+	}
 	start := time.Now()
 	var conn *quic.Conn
 	var e error
@@ -102,7 +105,7 @@ func dialWithTicket(ctx context.Context, addr string, t *tls.Config, ticket []by
 		return fail(e)
 	}
 	c := newClient(conn, handshakeMS)
-	if conn.ConnectionState().TLS.NegotiatedProtocol == protocol.LeaseALPN {
+	if protocol.BaseALPN(conn.ConnectionState().TLS.NegotiatedProtocol) == protocol.LeaseALPN {
 		ack, err := protocol.ReadLeaseAck(s)
 		if err != nil {
 			return fail(err)

@@ -23,36 +23,40 @@ var ErrRelayRejected = errors.New("relay rejected flow")
 type sessionEnd struct{ reason string }
 
 type Client struct {
-	handshakeMS    float64
-	endReason      atomic.Pointer[sessionEnd]
-	controlReplies chan []byte
-	controlSend    chan struct{}
-	leaseChanged   chan struct{}
-	conn           *quic.Conn
-	localAddr      net.Addr
-	relayAddr      net.Addr
-	pathMu         sync.Mutex
-	pathTransports []*quic.Transport // Non-nil only for a migration-capable session.
-	leaseMu        sync.Mutex
-	renewalOnce    sync.Once
-	lease          LeaseSnapshot
-	next           atomic.Uint32
-	packetSequence atomic.Uint32
-	reassembly     protocol.Reassembly
-	mu             sync.Mutex
-	flows          map[uint32]*UDPFlow
-	done           chan struct{}
-	drops          atomic.Uint64
-	LocalDrops     telemetry.Counters
-	onFailure      func(string)
+	handshakeMS      float64
+	endReason        atomic.Pointer[sessionEnd]
+	controlReplies   chan []byte
+	controlSend      chan struct{}
+	leaseChanged     chan struct{}
+	conn             *quic.Conn
+	localAddr        net.Addr
+	relayAddr        net.Addr
+	pathMu           sync.Mutex
+	pathTransports   []*quic.Transport // Non-nil only for a migration-capable session.
+	leaseMu          sync.Mutex
+	renewalOnce      sync.Once
+	lease            LeaseSnapshot
+	next             atomic.Uint32
+	packetSequence   atomic.Uint32
+	reassembly       protocol.Reassembly
+	mu               sync.Mutex
+	RecoveredPackets atomic.Uint64
+	flows            map[uint32]*UDPFlow
+	done             chan struct{}
+	drops            atomic.Uint64
+	LocalDrops       telemetry.Counters
+	onFailure        func(string)
 }
 type UDPFlow struct {
-	client *Client
-	id     uint32
-	stream *quic.Stream
-	queue  chan []byte
-	done   chan struct{}
-	once   sync.Once
+	control  chan struct{}
+	burst    *protocol.BurstSender
+	receiver protocol.FlowDelivery
+	client   *Client
+	id       uint32
+	stream   *quic.Stream
+	queue    chan []byte
+	done     chan struct{}
+	once     sync.Once
 }
 
 func Dial(ctx context.Context, addr string, t *tls.Config) (*Client, error) {
@@ -96,6 +100,9 @@ func (c *Client) reportFailure(reason string) {
 	}
 }
 func (c *Client) open(ctx context.Context, kind byte, dst netip.AddrPort) (*quic.Stream, uint32, error) {
+	return c.openOptions(ctx, kind, dst, nil)
+}
+func (c *Client) openOptions(ctx context.Context, kind byte, dst netip.AddrPort, burst *bool) (*quic.Stream, uint32, error) {
 	id := c.next.Add(1)
 	if id == 0 {
 		c.Close()
@@ -114,10 +121,14 @@ func (c *Client) open(ctx context.Context, kind byte, dst netip.AddrPort) (*quic
 	stop := context.AfterFunc(ctx, func() { s.CancelRead(1); s.CancelWrite(1) })
 	defer stop()
 	phase := "request_write"
-	if e = (protocol.Open{Kind: kind, ID: id, Destination: dst}).Write(s); e == nil {
+	if e = (protocol.Open{Kind: kind, ID: id, Destination: dst}).WriteOptions(s, burst != nil); e == nil {
 		phase = "ack_read"
 		var ack [1]byte
 		_, e = io.ReadFull(s, ack[:])
+		if e == nil && burst != nil && ack[0] == protocol.ProtectedAck {
+			*burst = true
+			ack[0] = 0
+		}
 		if e == nil && ack[0] != 0 {
 			cause := error(ErrRelayRejected)
 			if ack[0] == 3 {
@@ -144,7 +155,15 @@ func (c *Client) open(ctx context.Context, kind byte, dst netip.AddrPort) (*quic
 	return s, id, nil
 }
 func (c *Client) OpenUDP(ctx context.Context, dst netip.AddrPort) (*UDPFlow, error) {
-	s, id, e := c.open(ctx, protocol.UDP, dst)
+	return c.openUDP(ctx, dst, nil)
+}
+func (c *Client) openUDP(ctx context.Context, dst netip.AddrPort, allowed func() bool) (*UDPFlow, error) {
+	var negotiated bool
+	var option *bool
+	if allowed != nil && allowed() && protocol.BurstNegotiated(c.conn.ConnectionState().TLS.NegotiatedProtocol) {
+		option = &negotiated
+	}
+	s, id, e := c.openOptions(ctx, protocol.UDP, dst, option)
 	if e != nil {
 		if c.conn.Context().Err() != nil && !errors.Is(ctx.Err(), context.Canceled) && !telemetry.IsLocal(e) {
 			if reason := c.SessionEndReason(); reason != "authorization_lease_expired" && reason != "device_revoked" {
@@ -154,6 +173,11 @@ func (c *Client) OpenUDP(ctx context.Context, dst netip.AddrPort) (*UDPFlow, err
 		return nil, e
 	}
 	f := &UDPFlow{client: c, id: id, stream: s, queue: make(chan []byte, 32), done: make(chan struct{})}
+	if negotiated {
+		f.receiver.Recovered = &c.RecoveredPackets
+		f.control = make(chan struct{}, 1)
+		f.burst = protocol.NewBurstSender(func() (uint64, uint64) { s := c.conn.ConnectionStats(); return s.PacketsLost, s.PacketsSent }, allowed, c.conn.SendDatagram)
+	}
 	c.mu.Lock()
 	select {
 	case <-c.done:
@@ -165,6 +189,30 @@ func (c *Client) OpenUDP(ctx context.Context, dst netip.AddrPort) (*UDPFlow, err
 	}
 	c.flows[id] = f
 	c.mu.Unlock()
+	if negotiated {
+		go func() {
+			last := true
+			for {
+				next := allowed()
+				if next != last {
+					v := byte(0)
+					if next {
+						v = 1
+					}
+					_, err := s.Write([]byte{v})
+					if err != nil {
+						return
+					}
+					last = next
+				}
+				select {
+				case <-f.done:
+					return
+				case <-f.control:
+				}
+			}
+		}()
+	}
 	go func() { var b [1]byte; _, _ = s.Read(b[:]); f.Close() }()
 	return f, nil
 }
@@ -215,7 +263,13 @@ func (c *Client) receive() {
 		}
 		c.LocalDrops.Attempt(telemetry.Decode)
 		c.LocalDrops.Attempt(telemetry.UnknownFlow)
-		id, p, e := c.reassembly.Decode(b, time.Now())
+		id, seq, dup, protected := protocol.ProtectedFrame(b)
+		var p []byte
+		if protected {
+			p = b[protocol.BurstHeader:]
+		} else {
+			id, p, e = c.reassembly.Decode(b, time.Now())
+		}
 		if e != nil {
 			c.drops.Add(1)
 			c.LocalDrops.Drop(telemetry.Decode)
@@ -232,8 +286,19 @@ func (c *Client) receive() {
 			c.LocalDrops.Drop(telemetry.UnknownFlow)
 			continue
 		}
-		if !c.LocalDrops.TryEnqueue(f.queue, p, telemetry.TransportQueue) {
-			c.drops.Add(1)
+		deliver := func() bool {
+			if !c.LocalDrops.TryEnqueue(f.queue, p, telemetry.TransportQueue) {
+				c.drops.Add(1)
+				return false
+			}
+			return true
+		}
+		if protected {
+			if f.burst != nil {
+				f.receiver.Deliver(seq, dup, deliver)
+			}
+		} else {
+			deliver()
 		}
 	}
 }
@@ -244,6 +309,11 @@ func (f *UDPFlow) Send(p []byte) error {
 	case <-f.client.done:
 		return ErrClosed
 	default:
+	}
+	if f.burst != nil {
+		if handled, err := f.burst.Try(f.id, p); handled {
+			return err
+		}
 	}
 	parts, e := protocol.EncodeDatagrams(f.id, f.client.packetSequence.Add(1), p)
 	if e != nil {
@@ -287,6 +357,10 @@ func (f *UDPFlow) Receive(ctx context.Context) ([]byte, error) {
 }
 func (f *UDPFlow) Close() error {
 	f.once.Do(func() {
+		if f.burst != nil {
+			f.burst.Close()
+			f.receiver.Close()
+		}
 		close(f.done)
 		f.client.mu.Lock()
 		delete(f.client.flows, f.id)

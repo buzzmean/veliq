@@ -190,6 +190,9 @@ func (s *remoteState) applyFleetPolicy(policy security.FleetPolicy, now time.Tim
 			created = append(created, pool)
 			entry = remoteFleetPool{address: node.address, pool: pool, owned: true}
 		}
+		if s.controller.gameAntiLoss {
+			entry.pool.SetGameRelayLoad(1 - node.weight)
+		}
 		node.pool = entry.pool
 		chosen[node.id] = entry
 		id, address := node.id, node.address

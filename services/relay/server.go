@@ -24,9 +24,10 @@ import (
 )
 
 type Config struct {
-	TLS                   *tls.Config
-	MaxSessions, MaxFlows int
-	IdleTimeout           time.Duration
+	AdaptiveAntiPacketLossV1 bool
+	TLS                      *tls.Config
+	MaxSessions, MaxFlows    int
+	IdleTimeout              time.Duration
 	// TCPIdleTimeout applies to relayed TCP flows (ssh, websockets, game lobbies sit
 	// idle far longer than UDP mappings). Defaults to 10 minutes. A flow holds one of
 	// MaxFlows slots, so this stays bounded.
@@ -57,6 +58,7 @@ type UpstreamDialFailure struct {
 }
 
 type Metrics struct {
+	RecoveredPackets                                                                 atomic.Uint64
 	LastUpstreamDialFailure                                                          atomic.Pointer[UpstreamDialFailure]
 	OpenRejected                                                                     [8]atomic.Uint64
 	Renewals, RenewalRejected, LeaseExpiries, Revocations                            atomic.Uint64
@@ -135,6 +137,10 @@ func Listen(addr string, c Config) (*Server, error) {
 			}
 			return &transportConfig, nil
 		}
+	}
+	if c.AdaptiveAntiPacketLossV1 {
+		c.TLS = c.TLS.Clone()
+		c.TLS.NextProtos = protocol.BurstALPNs(c.TLS.NextProtos)
 	}
 	l, e := quic.ListenAddr(addr, c.TLS, q)
 	if e != nil {
@@ -230,15 +236,22 @@ func (s *Server) allowed(a netip.Addr) bool {
 var reserved = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2001::/23"), netip.MustParsePrefix("3fff::/20"), netip.MustParsePrefix("192.88.99.0/24"), netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("2002::/16")}
 
 type flow struct {
-	udp    *net.UDPConn
-	tcp    net.Conn
-	stream *quic.Stream
-	last   atomic.Int64
-	once   sync.Once
+	burst       *protocol.BurstSender
+	receiver    protocol.FlowDelivery
+	peerAllowed atomic.Bool
+	udp         *net.UDPConn
+	tcp         net.Conn
+	stream      *quic.Stream
+	last        atomic.Int64
+	once        sync.Once
 }
 
 func (f *flow) close() {
 	f.once.Do(func() {
+		if f.burst != nil {
+			f.burst.Close()
+			f.receiver.Close()
+		}
 		if f.udp != nil {
 			f.udp.Close()
 		}
@@ -313,7 +326,12 @@ func (x *session) remove(id uint32, f *flow) {
 }
 func (x *session) open(s *quic.Stream) {
 	s.SetDeadline(time.Now().Add(5 * time.Second))
-	o, e := protocol.ReadOpen(s)
+	var wantsBurst bool
+	var option *bool
+	if x.server.config.AdaptiveAntiPacketLossV1 && protocol.BurstNegotiated(x.conn.ConnectionState().TLS.NegotiatedProtocol) {
+		option = &wantsBurst
+	}
+	o, e := protocol.ReadOpenOptions(s, option)
 	if e != nil {
 		s.CancelRead(1)
 		s.CancelWrite(1)
@@ -404,11 +422,33 @@ func (x *session) open(s *quic.Stream) {
 	}
 	if o.Kind == protocol.UDP {
 		f.udp = c.(*net.UDPConn)
+		if wantsBurst && x.server.config.AdaptiveAntiPacketLossV1 {
+			f.receiver.Recovered = &x.server.Metrics.RecoveredPackets
+			f.peerAllowed.Store(true)
+			f.burst = protocol.NewBurstSender(func() (uint64, uint64) {
+				stats := x.conn.ConnectionStats()
+				return stats.PacketsLost, stats.PacketsSent
+			}, func() bool {
+				return f.peerAllowed.Load() && x.server.Metrics.Sessions.Load()*5 <= int64(x.server.config.MaxSessions)*4 && x.server.Metrics.Flows.Load()*5 <= int64(x.server.config.MaxFlows)*int64(x.server.config.MaxSessions)*4
+			}, func(b []byte) error {
+				if gate := x.server.config.Fleet; gate != nil && !gate.permitPacket(time.Now()) {
+					return errFleetAdmission
+				}
+				if x.server.config.Fleet != nil || x.server.config.FleetObserve {
+					x.server.Metrics.FleetPackets.Add(1)
+				}
+				return x.conn.SendDatagram(b)
+			})
+		}
 	} else {
 		f.tcp = c
 	}
 	x.mu.Unlock()
-	if _, e = s.Write([]byte{0}); e != nil {
+	ack := byte(0)
+	if f.burst != nil {
+		ack = protocol.ProtectedAck
+	}
+	if _, e = s.Write([]byte{ack}); e != nil {
 		return
 	}
 	s.SetDeadline(time.Time{})
@@ -416,7 +456,13 @@ func (x *session) open(s *quic.Stream) {
 		done := make(chan struct{})
 		go func() { defer close(done); x.readUDP(o.ID, f) }()
 		var b [1]byte
-		_, _ = s.Read(b[:])
+		for {
+			n, err := s.Read(b[:])
+			if f.burst == nil || err != nil || n != 1 || b[0] > 1 {
+				break
+			}
+			f.peerAllowed.Store(b[0] == 1)
+		}
 		f.close()
 		<-done
 	} else {
@@ -466,6 +512,16 @@ func (x *session) readUDP(id uint32, f *flow) {
 			continue
 		}
 		f.last.Store(time.Now().UnixNano())
+		if f.burst != nil {
+			if sent, err := f.burst.Try(id, b[:n]); sent {
+				if err != nil {
+					x.server.Metrics.Drops.Add(1)
+				} else {
+					x.server.Metrics.TXBytes.Add(uint64(n))
+				}
+				continue
+			}
+		}
 		parts, _ := protocol.EncodeDatagrams(id, x.packetSequence.Add(1), b[:n])
 		x.server.Metrics.LocalDrops.Attempt(telemetry.SocketSend)
 		for _, p := range parts {
@@ -514,7 +570,13 @@ func (x *session) datagrams() {
 		}
 		x.server.Metrics.LocalDrops.Attempt(telemetry.Decode)
 		x.server.Metrics.LocalDrops.Attempt(telemetry.UnknownFlow)
-		id, p, e := x.reassembly.Decode(b, time.Now())
+		id, seq, dup, protected := protocol.ProtectedFrame(b)
+		var p []byte
+		if protected {
+			p = b[protocol.BurstHeader:]
+		} else {
+			id, p, e = x.reassembly.Decode(b, time.Now())
+		}
 		if e != nil {
 			x.server.Metrics.Drops.Add(1)
 			x.server.Metrics.LocalDrops.Drop(telemetry.Decode)
@@ -549,16 +611,26 @@ func (x *session) datagrams() {
 			x.server.Metrics.LocalDrops.Drop(telemetry.UnknownFlow)
 			continue
 		}
-		c.SetWriteDeadline(time.Now().Add(20 * time.Millisecond))
-		x.server.Metrics.LocalDrops.Attempt(telemetry.SocketSend)
-		if _, e = c.Write(p); e != nil {
-			x.server.Metrics.Drops.Add(1)
-			x.server.Metrics.LocalDrops.Drop(telemetry.SocketSend)
-			continue
+		deliver := func() bool {
+			c.SetWriteDeadline(time.Now().Add(20 * time.Millisecond))
+			x.server.Metrics.LocalDrops.Attempt(telemetry.SocketSend)
+			if _, err := c.Write(p); err != nil {
+				x.server.Metrics.Drops.Add(1)
+				x.server.Metrics.LocalDrops.Drop(telemetry.SocketSend)
+				return false
+			}
+			f.last.Store(now.UnixNano())
+			x.server.Metrics.UDPPackets.Add(1)
+			x.server.Metrics.RXBytes.Add(uint64(len(p)))
+			return true
 		}
-		f.last.Store(now.UnixNano())
-		x.server.Metrics.UDPPackets.Add(1)
-		x.server.Metrics.RXBytes.Add(uint64(len(p)))
+		if protected {
+			if f.burst != nil {
+				f.receiver.Deliver(seq, dup, deliver)
+			}
+		} else {
+			deliver()
+		}
 	}
 }
 func (x *session) expire() {
@@ -631,6 +703,7 @@ func (s *Server) Handler() http.Handler {
 			fmt.Fprintf(w, "neexitlag_open_rejected_total{reason=%q} %d\n", protocol.OpenRejection(code), s.Metrics.OpenRejected[code].Load())
 		}
 		fmt.Fprintf(w, "neexitlag_lease_renewals_total %d\nneexitlag_lease_renewal_rejected_total %d\nneexitlag_lease_expiries_total %d\nneexitlag_revocations_total %d\n", s.Metrics.Renewals.Load(), s.Metrics.RenewalRejected.Load(), s.Metrics.LeaseExpiries.Load(), s.Metrics.Revocations.Load())
+		fmt.Fprintf(w, "veliq_recovered_packets_total %d\n", s.Metrics.RecoveredPackets.Load())
 		fmt.Fprintf(w, "neexitlag_relay_health 1\nneexitlag_active_sessions %d\nneexitlag_active_flows %d\nneexitlag_udp_packets_total %d\nneexitlag_tcp_connections_total %d\nneexitlag_rx_bytes_total %d\nneexitlag_tx_bytes_total %d\nneexitlag_packet_drops_total %d\nneexitlag_rejected_flows_total %d\nneexitlag_auth_failures_total %d\n", s.Metrics.Sessions.Load(), s.Metrics.Flows.Load(), s.Metrics.UDPPackets.Load(), s.Metrics.TCPConnections.Load(), s.Metrics.RXBytes.Load(), s.Metrics.TXBytes.Load(), s.Metrics.Drops.Load(), s.Metrics.RejectedFlows.Load(), s.Metrics.AuthFailures.Load())
 		if gate := s.config.Fleet; gate != nil || s.config.FleetObserve {
 			rejected := s.Metrics.FleetHandshakeRejected.Load()

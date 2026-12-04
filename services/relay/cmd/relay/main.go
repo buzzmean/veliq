@@ -39,6 +39,7 @@ func main() {
 	trafficState := flag.String("traffic-state-file", "", "optional persistent NIC monthly accounting; disabled when empty")
 	trafficInterface := flag.String("traffic-interface", "", "optional Linux egress NIC (default IPv4 route when empty)")
 	heartbeatFile := flag.String("heartbeat-token-file", "", "relay-specific heartbeat token")
+	antiLoss := flag.Bool("enable-adaptive-anti-packet-loss-v1", false, "разрешить согласование защиты игрового UDP")
 	allowHTTP := flag.Bool("allow-http-development", false, "allow HTTP on isolated development network")
 	cpCA := flag.String("control-plane-ca", "", "explicit private TLS CA for control plane")
 	fleetMode := flag.Bool("fleet-admission", false, "require signed fleet admission before accepting new sessions or streams")
@@ -120,7 +121,7 @@ func main() {
 		!strings.HasPrefix(*cpURL, "https://") || len(heartbeat) != 32) {
 		fail(errors.New("fleet requires relay audience, pinned HTTPS control plane, and node-specific heartbeat credential"))
 	}
-	r, e := relay.Listen(*addr, relay.Config{TLS: t, Allow: prefixes, TicketVerifier: verifier,
+	r, e := relay.Listen(*addr, relay.Config{AdaptiveAntiPacketLossV1: *antiLoss, TLS: t, Allow: prefixes, TicketVerifier: verifier,
 		Fleet: fleetGate, FleetObserve: *fleetObserve})
 	if e != nil {
 		fail(e)

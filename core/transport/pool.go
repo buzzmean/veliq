@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/buzzmean/veliq/core/protocol"
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/buzzmean/veliq/core/routing"
@@ -98,6 +100,7 @@ type PoolSessionEnd struct {
 	Lease  LeaseSnapshot `json:"lease"`
 }
 type PoolSnapshot struct {
+	RecoveredPackets           uint64            `json:"recovered_packets,omitempty"`
 	SessionCreationMetrics     CreationMetrics   `json:"session_creation"`
 	RecentSessionEnds          []PoolSessionEnd  `json:"recent_session_ends"`
 	ApplicationMaximumCapacity int               `json:"application_maximum_capacity"`
@@ -141,6 +144,7 @@ type poolSession struct {
 // or setup on a dead session can retry before returning an application handle;
 // established stream contents and sent application datagrams are never replayed.
 type Pool struct {
+	burstAllowed     atomic.Bool
 	mu               sync.Mutex
 	ctx              context.Context
 	cancel           context.CancelFunc
@@ -180,9 +184,29 @@ func NewPool(ctx context.Context, cfg PoolConfig, factory SessionFactory) (*Pool
 	go p.maintain()
 	return p, nil
 }
-func (p *Pool) signalLocked()                     { close(p.changed); p.changed = make(chan struct{}) }
-func (p *Pool) Done() <-chan struct{}             { return p.done }
-func (p *Pool) Healthy() bool                     { return p.Snapshot().HealthySessions > 0 }
+func (p *Pool) signalLocked()         { close(p.changed); p.changed = make(chan struct{}) }
+func (p *Pool) Done() <-chan struct{} { return p.done }
+func (p *Pool) Healthy() bool         { return p.Snapshot().HealthySessions > 0 }
+func (p *Pool) SetGameRelayLoad(load float64) {
+	allowed := load >= 0 && load <= .80
+	if p.burstAllowed.Swap(allowed) == allowed {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, s := range p.sessions {
+		s.client.mu.Lock()
+		for _, f := range s.client.flows {
+			if f.control != nil {
+				select {
+				case f.control <- struct{}{}:
+				default:
+				}
+			}
+		}
+		s.client.mu.Unlock()
+	}
+}
 func (p *Pool) SetFailureHandler(fn func(string)) { p.mu.Lock(); p.onFailure = fn; p.mu.Unlock() }
 func alive(c *Client) bool {
 	select {
@@ -595,7 +619,11 @@ func (p *Pool) open(ctx context.Context, dst netip.AddrPort, tcp, probe, singleA
 		if tcp {
 			conn, err = s.client.OpenTCP(ctx, dst)
 		} else {
-			dg, err = s.client.OpenUDP(ctx, dst)
+			if !probe && protocol.GameDatagram(ctx) {
+				dg, err = s.client.openUDP(ctx, dst, p.burstAllowed.Load)
+			} else {
+				dg, err = s.client.OpenUDP(ctx, dst)
+			}
 		}
 		streamTime += time.Since(streamStart)
 		if err == nil {
@@ -708,6 +736,7 @@ func (p *Pool) Snapshot() PoolSnapshot {
 		out.CreatingSessions = 1
 	}
 	for _, s := range p.sessions {
+		out.RecoveredPackets += s.client.RecoveredPackets.Load()
 		healthy := !p.closed && s.client.conn.Context().Err() == nil && alive(s.client)
 		out.ActiveSessions++
 		if healthy {
@@ -860,4 +889,9 @@ func (p *Pool) OpenFleetProbeDatagram(ctx context.Context, dst netip.AddrPort) (
 		return nil, err
 	}
 	return &poolProbe{Datagram: d, pool: p, session: d.(*pooledDatagram).session}, nil
+}
+
+func (d *pooledDatagram) AntiLossNegotiated() bool {
+	f, ok := d.Datagram.(*UDPFlow)
+	return ok && f.burst != nil
 }
