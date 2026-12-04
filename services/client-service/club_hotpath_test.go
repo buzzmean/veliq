@@ -40,7 +40,7 @@ func TestClubBypassAndOffIPC(t *testing.T) {
 	if !b.ready || c.Classify(id, tuple).Route.RelayID != "VPS-01" {
 		t.Fatal("не активирован контрольный маршрут")
 	}
-	for _, peer := range []string{"10.1.2.3:443", "172.16.0.1:443", "192.168.10.1:443", "169.254.1.2:443", "127.0.0.1:80", "224.1.2.3:443", "255.255.255.255:443", "[ff02::1]:443", "[fe80::1]:443"} {
+	for _, peer := range []string{"10.1.2.3:443", "172.16.0.1:443", "192.168.10.1:443", "169.254.1.2:443", "127.0.0.1:53", "127.0.0.1:80", "224.1.2.3:443", "255.255.255.255:443", "[ff02::1]:443", "[fe80::1]:443"} {
 		x := tuple
 		x.Destination = netip.MustParseAddrPort(peer)
 		d := c.Classify(id, x)

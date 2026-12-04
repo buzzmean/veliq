@@ -78,7 +78,9 @@ func Generate(v Variant, random io.Reader) ([]byte, error) {
 }
 func Canonical(p string) string { return strings.ToLower(strings.ReplaceAll(p, `\`, "/")) }
 func Eligible(application, selected, protocol string, dst netip.AddrPort) bool {
-	return selected != "" && Canonical(application) == Canonical(selected) && protocol == "udp" && dst.IsValid() && dst.Addr().Is4() && dst.Port() >= 1024 && !routing.LocalDestination(dst.Addr())
+	return protocol == "udp" && dst.IsValid() && dst.Addr().Is4() && dst.Port() >= 1024 &&
+		!routing.LocalDestination(dst.Addr()) && selected != "" &&
+		(application == selected || Canonical(application) == Canonical(selected))
 }
 
 type Key struct {
