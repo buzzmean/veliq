@@ -15,9 +15,7 @@ jobs:
         run: |
           git worktree add --detach "$RUNNER_TEMP/club-base" abadbf5ab90166911047b6601a27a7b00179b632
           cd "$RUNNER_TEMP/club-base"
-          go test -run '^
-        run: go test -run '^$' -bench '^BenchmarkClubEstablished' -benchmem -count=5 ./core/gameudp ./core/localstrategy
- -bench '^BenchmarkClubEstablished' -benchmem -count=5 ./core/gameudp ./core/localstrategy
+          go test -run '^$' -bench '^BenchmarkClubEstablished' -benchmem -count=5 ./core/gameudp ./core/localstrategy
       - name: Микробенчмарки
         run: go test -run '^$' -bench '^BenchmarkClubEstablished' -benchmem -count=5 ./core/gameudp ./core/localstrategy
       - name: Детектор гонок
