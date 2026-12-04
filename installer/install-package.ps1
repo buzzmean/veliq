@@ -152,7 +152,7 @@ try{
  # Preserve safe constant error codes only; never print arbitrary exception text.
  $safe='INSTALL_STEP_FAILED';if($_.Exception.Message -cmatch '^([A-Z][A-Z0-9_]{3,80})(;|$)'){$safe=$Matches[1]}
  Remove-Item -LiteralPath $success -Force -ErrorAction SilentlyContinue
- Write-VeliqInstallDiagnostic 'PACKAGE_FAILED' @{step=$step;code=$safe}
+ Write-VeliqInstallDiagnostic 'PACKAGE_FAILED' @{step=$step;code=$safe;exception_type=$_.Exception.GetType().Name;line=$_.InvocationInfo.ScriptLineNumber;script_leaf=[IO.Path]::GetFileName([string]$_.InvocationInfo.ScriptName);hresult=if([string]$_.FullyQualifiedErrorId -match '0x[0-9A-Fa-f]{8}'){$Matches[0]}else{'unavailable'}}
  New-VeliqInstallResult 'FAIL' $step (Get-VeliqInstallRebootState $root) -Code $safe|ConvertTo-Json -Depth 4|Set-Content -LiteralPath $result -Encoding UTF8
  throw ('VELIQ_SETUP_FAILED stage='+$step+' code='+$safe+'; installation incomplete; inspect transaction diagnostics')
 }finally{

@@ -446,7 +446,7 @@ func main(){
  foreach($diagnostic in @(Get-ChildItem -LiteralPath (Join-Path $env:ProgramData 'VELIQ-Setup/Logs') -Filter '*.jsonl' -File -ErrorAction SilentlyContinue|Sort-Object LastWriteTime|Select-Object -Last 5)){
   foreach($line in @(Get-Content -LiteralPath $diagnostic.FullName|Select-Object -Last 12)){
    try{$item=$line|ConvertFrom-Json;$fields=[ordered]@{stage=$item.stage}
-    foreach($key in @('code','action','pid','exception_type','line')){if($item.evidence.PSObject.Properties[$key]){$fields[$key]=$item.evidence.PSObject.Properties[$key].Value}}
+    foreach($key in @('code','action','pid','exception_type','line','script_leaf','hresult')){if($item.evidence.PSObject.Properties[$key]){$fields[$key]=$item.evidence.PSObject.Properties[$key].Value}}
     Write-Output ('BETA_TRANSACTION_TRACE '+($fields|ConvertTo-Json -Compress))
    }catch{}
   }

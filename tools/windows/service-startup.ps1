@@ -1,8 +1,8 @@
 # Product installation/update restores boot start; rollback preserves old mode.
 function Set-VeliqServiceAutomatic {
  Set-Service -Name VELIQ -StartupType Automatic
- $state=Get-CimInstance -ClassName Win32_Service -Filter "Name='VELIQ'" -OperationTimeoutSec 5
- if($null -eq $state -or [string]$state.StartMode -ne 'Auto'){throw 'SERVICE_AUTOSTART_NOT_CONFIRMED'}
+ $state=Get-Service -Name VELIQ
+ if($null -eq $state -or [string]$state.StartType -ne 'Automatic'){throw 'SERVICE_AUTOSTART_NOT_CONFIRMED'}
 }
 function Set-VeliqServiceRecovery {
  & sc.exe failure VELIQ reset= 86400 actions= restart/5000/restart/5000/restart/5000 | Out-Null

@@ -1,7 +1,7 @@
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 $script:startup='Manual';$script:fail=$false
 function Set-Service {param($Name,$StartupType)if($Name -ne 'VELIQ'){throw 'wrong SCM name'};$script:startup=[string]$StartupType}
-function Get-CimInstance {param($ClassName,$Filter,$OperationTimeoutSec)if($script:fail){return $null};return [pscustomobject]@{StartMode=$(if($script:startup -eq 'Automatic'){'Auto'}else{$script:startup})}}
+function Get-Service {param($Name)if($Name -ne 'VELIQ'){throw 'wrong SCM name'};if($script:fail){return $null};return [pscustomobject]@{StartType=$script:startup}}
 . (Join-Path $PSScriptRoot '../../tools/windows/service-startup.ps1')
 Set-VeliqServiceAutomatic
 if($script:startup -ne 'Automatic'){throw 'Manual update did not restore Automatic'}
