@@ -101,7 +101,9 @@ func (c *Controller) authorityStatus() browserAuthorityView {
 	}
 	if time.Since(s.verifiedAt) > 15*time.Second {
 		v.Applied = false
-		v.Reason = "OWNER_PROXY_VERIFICATION_EXPIRED"
+		if v.Reason == "" {
+			v.Reason = "OWNER_PROXY_VERIFICATION_EXPIRED"
+		}
 		return v
 	}
 	if s.server == nil {

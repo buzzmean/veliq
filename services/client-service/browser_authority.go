@@ -376,6 +376,15 @@ func (c *Controller) retryBrowserAuthority(force bool) {
 		return
 	}
 	desired := authorityFixedState(a.server.Address())
+	if pending, err := maintainInactiveOwnerCleanup(ctx, filepath.Dir(c.customPath), c.BrowserOwnerSID, exchange); pending {
+		a.applied = false
+		if err != nil {
+			a.lastError = err.Error()
+		} else {
+			a.lastError = "OWNER_PROXY_PREVIOUS_CLEANUP_RETURNED"
+		}
+		return
+	}
 	if err := acquireOwnerProxyState(ctx, c.authorityLeasePath(), c.BrowserOwnerSID, desired, exchange); err != nil {
 		a.lastError = err.Error()
 		a.applied = false

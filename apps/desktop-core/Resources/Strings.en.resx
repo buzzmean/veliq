@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <data name="ChromeRoutingRecover" xml:space="preserve"><value>Restore Chrome routing</value></data>
+  <data name="ChromeRoutingRecoverConfirm" xml:space="preserve"><value>Remove the old disabled VELIQ proxy entry from Windows system settings? Chrome stays open. Routing is verified separately on a fresh browser request.</value></data>
+  <data name="ChromeRoutingRecoverApprove" xml:space="preserve"><value>Restore</value></data>
+  <data name="ChromeRoutingRecoveredPending" xml:space="preserve"><value>The old VELIQ setting was cleared. Waiting for a fresh Chrome request to verify routing.</value></data>
+</root>

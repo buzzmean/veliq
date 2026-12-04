@@ -4,7 +4,7 @@ using System.Windows.Media;
 namespace Veliq.Desktop;
 public sealed class PromptWindow : Window
 {
-    internal PromptWindow(Window owner, string key, bool confirm)
+    internal PromptWindow(Window owner, string key, bool confirm, string confirmKey = "Remove")
     {
         Owner = owner;
         Title = "VELIQ";
@@ -27,11 +27,11 @@ public sealed class PromptWindow : Window
             cancel.Click += (_, _) => DialogResult = false;
             buttons.Children.Add(cancel);
         }
-        var ok = new Button { Content = Text.Get(confirm ? "Remove" : "Ok"), IsDefault = true, Style = (Style)FindResource("Primary"), Margin = new Thickness(0) };
+        var ok = new Button { Content = Text.Get(confirm ? confirmKey : "Ok"), IsDefault = true, Style = (Style)FindResource("Primary"), Margin = new Thickness(0) };
         ok.Click += (_, _) => DialogResult = true;
         buttons.Children.Add(ok);
         panel.Children.Add(buttons);
         Content = panel;
     }
-    public static bool Show(Window owner, string key, bool confirm) => new PromptWindow(owner, key, confirm).ShowDialog() == true;
+    public static bool Show(Window owner, string key, bool confirm, string confirmKey = "Remove") => new PromptWindow(owner, key, confirm, confirmKey).ShowDialog() == true;
 }

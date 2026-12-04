@@ -578,6 +578,10 @@
   <data name="HotAttachReconnecting" xml:space="preserve"><value>Переподключаем выбранные приложения…</value></data>
   <data name="HotAttachIncomplete" xml:space="preserve"><value>Не все соединения обновлены — откройте диагностику</value></data>
   <data name="HotAttachNetworkHint" xml:space="preserve"><value>Обновлены TCP / ожидают обновления. Восстановление приложения проверяется его реальным трафиком.</value></data>
+  <data name="ChromeRoutingRecover" xml:space="preserve"><value>Восстановить маршрутизацию Chrome</value></data>
+  <data name="ChromeRoutingRecoverConfirm" xml:space="preserve"><value>Удалить старую отключённую запись о прокси VELIQ в системных настройках Windows? Chrome останется открытым. Маршрутизация проверяется отдельно, на новом запросе.</value></data>
+  <data name="ChromeRoutingRecoverApprove" xml:space="preserve"><value>Восстановить</value></data>
+  <data name="ChromeRoutingRecoveredPending" xml:space="preserve"><value>Старая настройка VELIQ удалена. Ожидается новый запрос Chrome для проверки маршрутизации.</value></data>
   <data name="ChromeSites" xml:space="preserve"><value>Chrome: AUTO по сайтам</value></data>
   <data name="ChromeSitesHint" xml:space="preserve"><value>Chrome с локальным PAC: маршрут закреплён за доменом. Origin-probe не подтверждает загрузку авторизованной страницы.</value></data>
   <data name="BrowsersNotCovered" xml:space="preserve"><value>Автоматически маршрутизируется только Chrome. Эти установленные браузеры не охвачены и работают напрямую:</value></data>

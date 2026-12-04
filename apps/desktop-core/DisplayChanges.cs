@@ -10,10 +10,11 @@ public sealed partial class DesktopViewModel {
  void NotifyHomeChanges(Dictionary<string,object?> old){foreach(var pair in HomeValues())if(!Equals(old[pair.Key],pair.Value))Changed(pair.Key);}
 }
 public sealed partial class ApplicationRow {
+ public bool IsNativeChromeAuto => DesktopViewModel.NativeChromeAuto(Profile);
  Dictionary<string,object?> DisplayValues()=>new(){[nameof(Name)]=Name,[nameof(Path)]=Path,[nameof(Mode)]=Mode,
  [nameof(ProcessStatus)]=ProcessStatus,[nameof(Route)]=Route,[nameof(UserStatus)]=UserStatus,[nameof(LocalDetails)]=LocalDetails,
  [nameof(HasAppliedStrategy)]=HasAppliedStrategy,[nameof(AppliedStrategyStatus)]=AppliedStrategyStatus,
- [nameof(ServiceStatus)]=ServiceStatus,
+ [nameof(ServiceStatus)]=ServiceStatus,[nameof(IsNativeChromeAuto)]=IsNativeChromeAuto,
  [nameof(Udp)]=Udp,[nameof(Tcp)]=Tcp,[nameof(Ipv4)]=Ipv4,[nameof(Ipv6)]=Ipv6};
  void NotifyDisplayChanges(Dictionary<string,object?> old){foreach(var pair in DisplayValues())if(!Equals(old[pair.Key],pair.Value))Changed(pair.Key);}
 }

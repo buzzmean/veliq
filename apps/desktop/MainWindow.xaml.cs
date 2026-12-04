@@ -319,6 +319,23 @@ public partial class MainWindow : Window
         while((n=await reader.ReadAsync(buffer.AsMemory(),ct))>0){int keep=Math.Min(n,1024*1024-saved.Length);if(keep>0)saved.Append(buffer,0,keep);if(keep<n)truncated=true;}
         if(truncated)saved.Append("\n[diagnostic output truncated at 1 MiB]\n");return saved.ToString();
     }
+    async void RecoverChromeRouting(object sender, RoutedEventArgs e)
+    {
+        if (AppGrid.SelectedItem is not ApplicationRow row || !row.IsNativeChromeAuto ||
+            !model.CanRecoverChromeRouting(row.Profile.Id)) return;
+        var profileId = row.Profile.Id;
+        if (!PromptWindow.Show(this, "ChromeRoutingRecoverConfirm", true, "ChromeRoutingRecoverApprove")) return;
+        // A modal WPF dispatcher still processes status refreshes and selection
+        // changes; a stale selection must never authorize cleanup.
+        if (AppGrid.SelectedItem is not ApplicationRow current || !current.IsNativeChromeAuto ||
+            !string.Equals(current.Profile.Id, profileId, StringComparison.Ordinal) ||
+            !model.CanRecoverChromeRouting(profileId)) return;
+        await Execute(async () =>
+        {
+            if (await model.RecoverChromeRoutingAsync(profileId, lifetime.Token))
+                model.SetNotice(Text.Get("ChromeRoutingRecoveredPending"));
+        });
+    }
     async void ApplyMode(object sender, RoutedEventArgs e)
     {
         if (AppGrid.SelectedItem is not ApplicationRow row)

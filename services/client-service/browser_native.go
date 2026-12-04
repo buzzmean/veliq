@@ -259,8 +259,9 @@ func (c *Controller) handleNativeBrowser(ctx context.Context, method string, raw
 	}
 	activationStarted := time.Now()
 	var q struct {
-		Profile       string `json:"profile_id"`
-		Compatibility bool   `json:"compatibility"`
+		Profile                   string `json:"profile_id"`
+		Compatibility             bool   `json:"compatibility"`
+		RecoverInactiveOwnerProxy bool   `json:"recover_inactive_owner_proxy"`
 	}
 	if err := security.Parse(raw, &q); err != nil {
 		return nil, err
@@ -304,6 +305,12 @@ func (c *Controller) handleNativeBrowser(ctx context.Context, method string, raw
 	}()
 	if !c.activationNetworkAllowed() {
 		return nil, errors.New("ACTIVATION_REQUIRED")
+	}
+	if q.RecoverInactiveOwnerProxy {
+		if q.Compatibility || !inactiveOwnerRecoveryChromeProfile(p) || !c.nativeBackendReady() {
+			return nil, errors.New("OWNER_PROXY_EXISTING_NATIVE_PROFILE_REQUIRED")
+		}
+		return c.recoverInactiveNativeOwnerProxy(ctx)
 	}
 	if err := c.nativeGuardReady(p); err != nil {
 		return nil, err

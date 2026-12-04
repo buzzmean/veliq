@@ -86,6 +86,42 @@ public sealed partial class DesktopViewModel
         startupChromeProfiles.Remove(p.Id);
         await RefreshAsync(ct);
     }
+    public static bool NativeChromeAuto(Profile p) =>
+        !string.IsNullOrWhiteSpace(p.Id) && p.Mode == "AUTO" && NativeBrowser(p) &&
+        p.Executables.Length > 0 && p.Executables.All(exe => string.Equals(
+            exe.Replace('\\', '/').TrimEnd('/').Split('/').Last(), "chrome.exe", StringComparison.OrdinalIgnoreCase)) &&
+        !(p.PolicyData is { } data && data.TryGetValue("trial", out var trial) && trial.ValueKind != JsonValueKind.Null);
+
+    public bool CanRecoverChromeRouting(string profileId) => CanControl && CurrentNativeChromeAuto(profileId);
+
+    bool CurrentNativeChromeAuto(string profileId) =>
+        Snapshot?.Profiles.Any(p => string.Equals(p.Id, profileId, StringComparison.Ordinal) && NativeChromeAuto(p)) == true;
+
+    // Called only after confirming the dedicated Chrome recovery action. Normal
+    // enables deliberately keep their original payload and never request cleanup.
+    public async Task<bool> RecoverChromeRoutingAsync(string profileId, CancellationToken ct = default)
+    {
+        if (!CanRecoverChromeRouting(profileId)) return false;
+        bool cleaned = false;
+        if (!await Act(async () =>
+        {
+            // Validate again after entering the action gate: a status refresh
+            // could have completed while the confirmation or gate was pending.
+            if (!Available || !CurrentNativeChromeAuto(profileId)) return;
+            var result = await client.Call<JsonElement>("browser.native.enable", new {
+                profile_id = profileId,
+                compatibility = false,
+                recover_inactive_owner_proxy = true
+            }, ct);
+            if (result.ValueKind != JsonValueKind.Object ||
+                !result.TryGetProperty("inactive_proxy_cleaned", out var receipt) || receipt.ValueKind != JsonValueKind.True)
+                throw new ServiceException(ServiceFailure.Rejected);
+            cleaned = true;
+        }, ct) || !cleaned) return false;
+        await RefreshAsync(ct);
+        return true;
+    }
+
     // Explicit user's Disable PAC action, unlike automatic failure rollback.
     // Caller keeps the owned guard; there is never an unguarded interval.
     public async Task<JsonElement> DisableNativeBrowserAsync(Profile original, CancellationToken ct = default)
