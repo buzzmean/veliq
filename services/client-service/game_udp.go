@@ -1,9 +1,12 @@
 package clientservice
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -21,6 +24,7 @@ import (
 )
 
 const maxGameProfiles = 8
+const maxGameDiskBytes = 256 * 1024
 
 // Each selected exact executable has an independent ladder. The byte/packet
 // budget is shared across the PC. No baseline optimizer policy is changed.
@@ -79,12 +83,20 @@ type GameProfileStatus struct {
 }
 
 func (c *Controller) loadGames() {
-	raw, err := os.ReadFile(filepath.Join(filepath.Dir(c.customPath), "game-udp.json"))
+	file, err := os.Open(filepath.Join(filepath.Dir(c.customPath), "game-udp.json"))
 	if os.IsNotExist(err) {
 		return
 	}
+	if err != nil {
+		c.games.error = "GAME_UDP_CONFIG_INVALID"
+		return
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, maxGameDiskBytes+1))
 	var v gameDisk
-	if err != nil || len(raw) > 256*1024 || security.Parse(raw, &v) != nil || v.Version != 2 || len(v.Games) > maxGameProfiles {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err != nil || len(raw) > maxGameDiskBytes || decoder.Decode(&v) != nil || decoder.Decode(new(any)) != io.EOF || v.Version != 2 || len(v.Games) > maxGameProfiles {
 		c.games.error = "GAME_UDP_CONFIG_INVALID"
 		return
 	}
@@ -99,8 +111,21 @@ func (c *Controller) loadGames() {
 		// Keep the explicit route restriction even when cached evidence is
 		// rejected. Rediscovery must not replace it with the legacy relay ladder.
 		c.games.items[d.ProfileID] = &gameEntry{ProfileID: d.ProfileID, Path: d.Path, Enabled: d.Enabled, LocalOnly: d.LocalOnly, Engine: e}
-		if err := e.Restore(d.Learning, time.Now()); err != nil {
+		now := time.Now()
+		before := len(d.Learning)
+		if !c.clubDampingV1 && before > gameudp.MaxNetworks {
+			// Сначала проверяем весь снимок по правилам формата, включая хвост.
+			if err := gameudp.NewLadderWithExpandedLearning(nil).Restore(d.Learning, now); err != nil {
+				c.games.error = "GAME_UDP_CONFIG_INVALID"
+				continue
+			}
+			newestLearningFirst(d.Learning)
+			d.Learning = d.Learning[:gameudp.MaxNetworks]
+		}
+		if err := e.Restore(d.Learning, now); err != nil {
 			c.games.error = "GAME_UDP_CONFIG_INVALID"
+		} else if before != len(d.Learning) {
+			slog.Info("Восстановлен игровой кэш с прежним лимитом", "event", "GAME_UDP_LEARNING_TRIMMED", "before", before, "kept", len(d.Learning))
 		}
 	}
 }
@@ -122,10 +147,44 @@ func (c *Controller) saveGamesLocked() error {
 		v.Games = append(v.Games, gameDiskEntry{ProfileID: g.ProfileID, Path: g.Path, Enabled: g.Enabled, LocalOnly: g.LocalOnly, Learning: learning})
 	}
 	raw, err := json.Marshal(v)
-	if err != nil || len(raw) > 256*1024 {
+	if err == nil && len(raw) > maxGameDiskBytes && c.clubDampingV1 {
+		// Восемь полных профилей могут превысить бюджет общего файла.
+		// Сокращаем только дисковую копию, начиная с ближайшего истечения.
+		for i := range v.Games {
+			newestLearningFirst(v.Games[i].Learning)
+		}
+		size := len(raw)
+		for size > maxGameDiskBytes {
+			victim := -1
+			var oldest time.Time
+			for i, game := range v.Games {
+				rows := game.Learning
+				if n := len(rows); n > 0 && (victim < 0 || rows[n-1].Expires.Before(oldest)) {
+					victim, oldest = i, rows[n-1].Expires
+				}
+			}
+			if victim < 0 {
+				break
+			}
+			rows := v.Games[victim].Learning
+			last := len(rows) - 1
+			encoded, _ := json.Marshal(rows[last])
+			size -= len(encoded)
+			if last > 0 {
+				size-- // запятая между соседними объектами
+			}
+			v.Games[victim].Learning = rows[:last]
+		}
+		raw, err = json.Marshal(v)
+	}
+	if err != nil || len(raw) > maxGameDiskBytes {
 		return errors.New("GAME_UDP_CONFIG_LIMIT")
 	}
 	return writeGameStateFile(filepath.Join(filepath.Dir(c.customPath), "game-udp.json"), raw)
+}
+
+func newestLearningFirst(rows []gameudp.Learning) {
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Expires.After(rows[j].Expires) })
 }
 
 func writeGameStateFile(path string, raw []byte) error {

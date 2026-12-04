@@ -102,6 +102,9 @@ type Controller struct {
 	catalog           *clientCatalog
 	clubConfig        atomic.Pointer[clubConfiguration]
 	clubProbe         atomic.Pointer[ClubRelayCheck]
+	clubDampingV1     bool
+	refreshNetworkMu  sync.Mutex
+	confirmedNetwork  string // защищено refreshNetworkMu
 	clubMode          atomic.Bool
 	games             gameRuntime
 	activation        activationRuntime
@@ -166,8 +169,12 @@ type Controller struct {
 }
 
 func New(ctx context.Context) *Controller {
+	return NewForManifest(ctx, Manifest{})
+}
+
+func NewForManifest(ctx context.Context, manifest Manifest) *Controller {
 	ctx, cancel := context.WithCancel(ctx)
-	c := &Controller{traffic: traffic.NewClient(), catalog: newClientCatalog(), relayPrimary: newRelayPrimary(), browser: newBrowserRuntime(), relayPools: map[string]*transport.Pool{}, AutoLearned: flowpolicy.NewLearning(), groupBindings: map[uint32]groupBinding{}, autoJobs: map[string]autoLease{}, discovery: windowsplatform.NewDiscovery(), Local: localstrategy.New(), Learned: localstrategy.NewCache(1024), Engine: routing.New(4096), Selector: optimizer.New(optimizer.DefaultParameters()), Measurements: measurement.New(measurement.Defaults()), Profiles: profiles.New(profiles.Defaults()), recentApps: make(map[string]time.Time), localProfiles: make(map[string]profiles.Profile), acceptanceRelays: make(map[string]acceptanceRelaySource), transportDrops: make(map[string]func() map[string]telemetry.Metric), settings: Settings{Automatic: true, Failover: "DIRECT", UpdateChannel: "stable"}, ctx: ctx, cancel: cancel}
+	c := &Controller{clubDampingV1: manifest.ClubDampingV1, traffic: traffic.NewClient(), catalog: newClientCatalog(), relayPrimary: newRelayPrimary(), browser: newBrowserRuntime(manifest.ClubDampingV1), relayPools: map[string]*transport.Pool{}, AutoLearned: flowpolicy.NewLearning(), groupBindings: map[uint32]groupBinding{}, autoJobs: map[string]autoLease{}, discovery: windowsplatform.NewDiscovery(), Local: localstrategy.New(), Learned: localstrategy.NewCache(1024), Engine: routing.New(4096), Selector: optimizer.New(optimizer.DefaultParameters()), Measurements: measurement.New(measurement.Defaults()), Profiles: profiles.New(profiles.Defaults()), recentApps: make(map[string]time.Time), localProfiles: make(map[string]profiles.Profile), acceptanceRelays: make(map[string]acceptanceRelaySource), transportDrops: make(map[string]func() map[string]telemetry.Metric), settings: Settings{Automatic: true, Failover: "DIRECT", UpdateChannel: "stable"}, ctx: ctx, cancel: cancel}
 	c.games.items = map[string]*gameEntry{}
 	c.games.budget = &gameudp.Budget{}
 	c.selfExecutable, _ = os.Executable()
@@ -181,6 +188,11 @@ func New(ctx context.Context) *Controller {
 		return err != nil || !c.Learned.Quarantined(k, m.StrategyID, time.Now())
 	}
 	c.Selector.SetFlapGuard(optimizer.DefaultFlapGuard())
+	if c.clubDampingV1 {
+		if seed, ok := installedSpreadSeed(manifest.DeviceIdentityFile); ok {
+			c.Selector.SetSpreadConfig(optimizer.SpreadConfig{Enabled: true, DeviceSeed: seed, ScoreBandMS: 12})
+		}
+	}
 	c.Measurements.OnFailure = c.Selector.ReportProbeFailure
 	c.Measurements.Network = c.gameMeasurementNetwork
 	c.fleet = newRelayFleet(c.gameMeasurementNetwork)

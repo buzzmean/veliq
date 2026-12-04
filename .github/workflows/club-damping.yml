@@ -16,8 +16,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Тесты ядра с детектором гонок
-        run: go test -race ./core/optimizer ./core/flowpolicy ./core/gameudp
+      - name: Тесты службы и ядра с детектором гонок
+        run: go test -race -timeout 120s ./services/client-service ./core/optimizer ./core/flowpolicy ./core/gameudp
+      - name: Проверка привязки и отката службы
+        run: go test -race -run '^TestClubDamping' -v -count=1 ./services/client-service
       - name: Распределение 36 ПК
         run: go test -run '^TestClubSpread36$' -v -count=1 ./core/optimizer
       - name: Статическая проверка

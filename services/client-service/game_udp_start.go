@@ -5,7 +5,11 @@ import (
 )
 
 func (c *Controller) newGameLadder(_ string) *gameudp.Engine {
-	e := gameudp.NewLadder(c.games.budget)
+	newLadder := gameudp.NewLadder
+	if c.clubDampingV1 {
+		newLadder = gameudp.NewLadderWithExpandedLearning
+	}
+	e := newLadder(c.games.budget)
 	e.SetEndpointScoped()
 	return e
 }
