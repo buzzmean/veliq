@@ -1,6 +1,7 @@
 package flowpolicy
 
 import (
+	"math/rand/v2"
 	"sort"
 	"sync"
 	"time"
@@ -17,8 +18,10 @@ import (
 // address retain their two-event contract. Cancellation/HTTP errors do not create
 // verdicts. Only verified end-to-end success clears them.
 type DirectTimeoutCache struct {
-	mu      sync.Mutex
-	entries map[DirectTimeoutKey]*directTimeoutEntry
+	mu          sync.Mutex
+	jitter      JitterFunc
+	offlineHold bool
+	entries     map[DirectTimeoutKey]*directTimeoutEntry
 	// Cumulative counters, visible in diagnostics to judge the load on the relay.
 	hits, created, revalidations, recovered  uint64
 	stalls, stallRetries, stallRetryFailures uint64
@@ -53,8 +56,45 @@ type directTimeoutEntry struct {
 	lastHit      time.Time
 }
 
+// JitterFunc возвращает сдвиг относительно базового интервала.
+type JitterFunc func(time.Duration) time.Duration
+
 func NewDirectTimeoutCache() *DirectTimeoutCache {
-	return &DirectTimeoutCache{entries: make(map[DirectTimeoutKey]*directTimeoutEntry)}
+	return NewDirectTimeoutCacheWithJitter(nil)
+}
+
+func NewDirectTimeoutCacheWithJitter(jitter JitterFunc) *DirectTimeoutCache {
+	return &DirectTimeoutCache{entries: make(map[DirectTimeoutKey]*directTimeoutEntry), jitter: jitter}
+}
+
+func NewProductionDirectTimeoutCache() *DirectTimeoutCache {
+	return NewDirectTimeoutCacheWithJitter(func(base time.Duration) time.Duration {
+		band := base / 5
+		return time.Duration(rand.Int64N(int64(2*band)+1)) - band
+	})
+}
+
+func (c *DirectTimeoutCache) interval(base time.Duration) time.Duration {
+	if c.jitter == nil {
+		return base
+	}
+	return base + max(-base/5, min(base/5, c.jitter(base)))
+}
+
+func (c *DirectTimeoutCache) InvalidateNetwork(network string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k := range c.entries {
+		if k.Network == network {
+			delete(c.entries, k)
+		}
+	}
+}
+
+func (c *DirectTimeoutCache) SetOfflineHold(active bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.offlineHold = active
 }
 
 // RecordTimeout notes one DIRECT connect timeout. It returns true when this call
@@ -62,6 +102,13 @@ func NewDirectTimeoutCache() *DirectTimeoutCache {
 func (c *DirectTimeoutCache) RecordTimeout(k DirectTimeoutKey, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.recordTimeoutLocked(k, now)
+}
+
+func (c *DirectTimeoutCache) recordTimeoutLocked(k DirectTimeoutKey, now time.Time) bool {
+	if c.offlineHold {
+		return false
+	}
 	if k.Address != "" {
 		// Keep an address verdict immediately, but a whole-domain verdict needs two
 		// DIFFERENT failed IPs. Repeating a timeout on one server never poisons its peers.
@@ -87,7 +134,7 @@ func (c *DirectTimeoutCache) RecordTimeout(k DirectTimeoutKey, now time.Time) bo
 				e.since = now
 			}
 			e.active = true
-			e.nextProbe = now.Add(DirectTimeoutTTL)
+			e.nextProbe = now.Add(c.interval(DirectTimeoutTTL))
 			e.reason = "TWO_DISTINCT_DIRECT_ADDRESSES_FAILED"
 		}
 		addr := c.entries[k]
@@ -97,7 +144,7 @@ func (c *DirectTimeoutCache) RecordTimeout(k DirectTimeoutKey, now time.Time) bo
 			c.entries[k] = addr
 		}
 		addr.active = true
-		addr.nextProbe = now.Add(DirectTimeoutTTL)
+		addr.nextProbe = now.Add(c.interval(DirectTimeoutTTL))
 		addr.reason = "DIRECT_ADDRESS_FAILED"
 		return e.active
 	}
@@ -109,7 +156,7 @@ func (c *DirectTimeoutCache) RecordTimeout(k DirectTimeoutKey, now time.Time) bo
 	}
 	if e.active {
 		// A fresh timeout while cached confirms the path is still dead: renew.
-		e.nextProbe = now.Add(DirectTimeoutTTL)
+		e.nextProbe = now.Add(c.interval(DirectTimeoutTTL))
 		return true
 	}
 	if e.failures == 0 || now.Sub(e.firstFailure) > TimeoutWindow {
@@ -117,7 +164,7 @@ func (c *DirectTimeoutCache) RecordTimeout(k DirectTimeoutKey, now time.Time) bo
 		return false
 	}
 	e.failures++
-	e.active, e.since, e.nextProbe = true, now, now.Add(DirectTimeoutTTL)
+	e.active, e.since, e.nextProbe = true, now, now.Add(c.interval(DirectTimeoutTTL))
 	c.created++
 	return true
 }
@@ -126,19 +173,23 @@ func (c *DirectTimeoutCache) RecordTimeout(k DirectTimeoutKey, now time.Time) bo
 // same class of failure as a connect timeout and follows the same rules.
 func (c *DirectTimeoutCache) RecordStall(k DirectTimeoutKey, now time.Time) bool {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.stalls++
-	c.mu.Unlock()
-	return c.RecordTimeout(k, now)
+	return c.recordTimeoutLocked(k, now)
 }
 
 // RecordOriginStall promotes a domain after an actual silent ClientHello, when
 // the caller has evidence that address rotation cannot bypass that domain's SNI
 // filtering. It never authorizes DIRECT and retains the normal TTL/recheck.
 func (c *DirectTimeoutCache) RecordOriginStall(k DirectTimeoutKey, now time.Time) {
-	c.RecordStall(k, now)
-	k.Address = ""
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.stalls++
+	if c.offlineHold {
+		return
+	}
+	c.recordTimeoutLocked(k, now)
+	k.Address = ""
 	e := c.entries[k]
 	if e == nil {
 		c.makeRoom(now)
@@ -150,7 +201,7 @@ func (c *DirectTimeoutCache) RecordOriginStall(k DirectTimeoutKey, now time.Time
 		e.since = now
 	}
 	e.active = true
-	e.nextProbe = now.Add(DirectTimeoutTTL)
+	e.nextProbe = now.Add(c.interval(DirectTimeoutTTL))
 	e.reason = "DIRECT_ORIGIN_CLIENTHELLO_STALL"
 }
 
@@ -200,7 +251,7 @@ func (c *DirectTimeoutCache) Lookup(k DirectTimeoutKey, now time.Time) (active, 
 	e.hits++
 	e.lastHit = now
 	c.hits++
-	if !e.probing && !now.Before(e.nextProbe) {
+	if !c.offlineHold && !e.probing && !now.Before(e.nextProbe) {
 		e.probing = true
 		c.revalidations++
 		return true, true
@@ -219,8 +270,8 @@ func (c *DirectTimeoutCache) ProbeDone(k DirectTimeoutKey, now time.Time, conclu
 		return
 	}
 	e.probing = false
-	if !conclusive {
-		e.nextProbe = now.Add(probeRetryOnError)
+	if !conclusive && !c.offlineHold {
+		e.nextProbe = now.Add(c.interval(probeRetryOnError))
 	}
 }
 

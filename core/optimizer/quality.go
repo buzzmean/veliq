@@ -251,12 +251,21 @@ func aggregate(rounds []RouteMeasurement, now time.Time) Quality {
 // of unanswered probes costs 40ms; every extra packet in a burst costs 25ms.
 // Median guards one RTT outlier; p95 exposes persistent tails. No RTT is fabricated.
 func QualityScore(q Quality, load float64) float64 {
+	return qualityScore(q, load, false)
+}
+
+func qualityScore(q Quality, load float64, spread bool) float64 {
 	if q.Health != "healthy" || q.NetworkSamples < MinimumQualitySamples || !validFraction(q.Loss) || !validFraction(q.FailureRate) || !validFraction(load) {
 		return math.Inf(1)
 	}
 	latency := .9*float64(q.MedianRTT) + .1*float64(q.EWMARTT)
 	tail := math.Max(0, float64(q.P95RTT-q.MedianRTT))
-	return latency/float64(time.Millisecond) + .5*tail/float64(time.Millisecond) + 2*float64(q.Jitter)/float64(time.Millisecond) + 4000*q.Loss + 2000*q.FailureRate + 25*float64(max(0, q.MaxLossBurst-1)) + 15*load + 20*(1-q.Stability)
+	loadPenalty := 15 * load
+	if spread && load > .70 {
+		excess := load - .70
+		loadPenalty += 500 * excess * excess
+	}
+	return latency/float64(time.Millisecond) + .5*tail/float64(time.Millisecond) + 2*float64(q.Jitter)/float64(time.Millisecond) + 4000*q.Loss + 2000*q.FailureRate + 25*float64(max(0, q.MaxLossBurst-1)) + loadPenalty + 20*(1-q.Stability)
 }
 func (s *RouteSelector) qualityLocked(id string, now time.Time) Quality {
 	state := s.quality[id]
