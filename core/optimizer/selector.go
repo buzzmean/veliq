@@ -2,6 +2,8 @@
 package optimizer
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"math"
 	"net/netip"
@@ -93,7 +95,62 @@ type RouteSelector struct {
 	history                              RouteHistory
 	current, pending                     string
 	since, pendingSince                  time.Time
+	spread                               SpreadConfig
 	guard                                FlapGuard
+}
+
+// SpreadConfig действует на выбор маршрута новых потоков.
+type SpreadConfig struct {
+	Enabled     bool
+	DeviceSeed  uint64
+	ScoreBandMS float64
+}
+
+func (s *RouteSelector) SetSpreadConfig(cfg SpreadConfig) {
+	if cfg.ScoreBandMS <= 0 || math.IsNaN(cfg.ScoreBandMS) || math.IsInf(cfg.ScoreBandMS, 0) {
+		cfg.ScoreBandMS = 12
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cfg != s.spread {
+		s.spread = cfg
+		s.pending = ""
+	}
+}
+
+// Для каждого устройства и узла строится стабильная экспоненциальная
+// величина с весом 1/(0.1+load). Минимальная величина выигрывает.
+func (cfg SpreadConfig) preferred(ranked []RouteScore) string {
+	if len(ranked) == 0 {
+		return Direct
+	}
+	best := ranked[0]
+	if !cfg.Enabled || best.ID == Direct {
+		return best.ID
+	}
+	var seed [8]byte
+	binary.BigEndian.PutUint64(seed[:], cfg.DeviceSeed)
+	minCost := math.Inf(1)
+	winner := best.ID
+	for _, r := range ranked {
+		if r.Score-best.Score > cfg.ScoreBandMS {
+			break
+		}
+		if r.ID == Direct {
+			if r.Score == best.Score {
+				return Direct
+			}
+			continue
+		}
+		digest := sha256.Sum256(append(seed[:], r.ID...))
+		// 52 бита позволяют представить середину каждого интервала без 0 и 1.
+		u := (float64(binary.BigEndian.Uint64(digest[:8])>>12) + .5) / (1 << 52)
+		cost := -math.Log(u) * (.1 + r.Measurement.Load)
+		if cost < minCost {
+			winner, minCost = r.ID, cost
+		}
+	}
+	return winner
 }
 
 // FlapGuard is client-side switching damping. It is deliberately not part of the
@@ -250,7 +307,7 @@ func (s *RouteSelector) Select(now time.Time) Selection {
 			continue
 		}
 		q := s.qualityLocked(id, now)
-		v := QualityScore(q, m.Load)
+		v := qualityScore(q, m.Load, s.spread.Enabled && id != Direct)
 		if !math.IsInf(v, 1) {
 			ranked = append(ranked, RouteScore{id, v, m})
 		}
@@ -268,10 +325,7 @@ func (s *RouteSelector) Select(now time.Time) Selection {
 			currentScore = r.Score
 		}
 	}
-	best := Direct
-	if len(ranked) > 0 {
-		best = ranked[0].ID
-	}
+	best := s.spread.preferred(ranked)
 	// Unknown DIRECT observations do not establish a relay improvement.
 	directMeasurement, known := s.measurements[Direct]
 	directFresh := known && !directMeasurement.ObservedAt.After(now) && now.Sub(directMeasurement.ObservedAt) <= s.p.MaxAge

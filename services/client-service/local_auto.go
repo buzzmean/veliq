@@ -16,6 +16,10 @@ import (
 )
 
 func (c *Controller) refreshNetworkContext(ctx context.Context) {
+	if c.clubDampingV1 {
+		c.refreshNetworkMu.Lock()
+		defer c.refreshNetworkMu.Unlock()
+	}
 	c.mu.Lock()
 	routes := append([]netip.Addr{}, c.NetworkHostRoutes...)
 	c.mu.Unlock()
@@ -29,6 +33,12 @@ func (c *Controller) refreshNetworkContext(ctx context.Context) {
 	}
 	c.mergeConflicts(&n)
 	c.network.Store(&n)
+	if c.clubDampingV1 && n.Error == "" && n.Fingerprint != "" {
+		if old := c.confirmedNetwork; old != "" && old != n.Fingerprint {
+			c.browser.directTimeouts.InvalidateNetwork(old)
+		}
+		c.confirmedNetwork = n.Fingerprint
+	}
 	c.Local.Suspend(len(n.Conflicts) > 0)
 	c.Learned.Cleanup(time.Now())
 	c.fleet.networkChanged()
@@ -67,7 +77,7 @@ func (c *Controller) watchConflicts() {
 			if n := c.network.Load(); n != nil {
 				merged := *n
 				c.mergeConflicts(&merged)
-				c.network.Store(&merged)
+				c.network.CompareAndSwap(n, &merged) // параллельная инспекция могла уже сменить сеть
 				c.fleet.networkChanged()
 			}
 			c.Local.Suspend(len(scan.Conflicts) > 0)

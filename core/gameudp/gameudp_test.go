@@ -3,6 +3,7 @@ package gameudp
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net/netip"
 	"strings"
@@ -253,5 +254,62 @@ func TestIncompletePrimingWithoutSendErrorDoesNotTeachFailure(t *testing.T) {
 	e.Tick(at.Add(7 * time.Second))
 	if len(e.Snapshot().Learning) != 0 {
 		t.Fatal("incomplete first flight taught a failure")
+	}
+}
+
+func TestClubEndpointLearningLimitsAndRestore(t *testing.T) {
+	now := time.Unix(5000, 0)
+	e := NewLadderWithExpandedLearning(nil)
+	e.SetEndpointScoped()
+	network := func(i int) Learning {
+		return Learning{Application: app, Network: fmt.Sprintf("%064x", i), Stage: Direct, Expires: now.Add(time.Hour)}
+	}
+	endpoint := func(i int) Learning {
+		l := network(0)
+		l.Endpoint = fmt.Sprintf("18.157.46.1:%d", 7000+i)
+		l.Confirmed = true
+		l.Expires = l.Expires.Add(time.Duration(i) * time.Second)
+		return l
+	}
+	put := func(row Learning) {
+		key := learnKey(row.Network, row.Application)
+		if row.Endpoint != "" {
+			key = endpointKey(row.Network, row.Application, row.Endpoint)
+		}
+		e.putLearning(key, row, now)
+	}
+	for i := 0; i < MaxNetworks; i++ {
+		put(network(i))
+	}
+	for i := 0; i < MaxEndpointLearning; i++ {
+		put(endpoint(i))
+	}
+	if len(e.learning) != MaxNetworks+MaxEndpointLearning {
+		t.Fatal("преждевременное вытеснение", len(e.learning))
+	}
+	put(endpoint(MaxEndpointLearning))
+	first := endpoint(0)
+	if _, ok := e.learning[endpointKey(first.Network, app, first.Endpoint)]; ok {
+		t.Fatal("самый старый адрес остался")
+	}
+	for i := 0; i < MaxNetworks; i++ {
+		if _, ok := e.learning[learnKey(network(i).Network, app)]; !ok {
+			t.Fatal("адрес вытеснил сеть", i)
+		}
+	}
+	put(network(MaxNetworks))
+	rows := e.Snapshot().Learning
+	if len(rows) != MaxEndpointLearning+MaxNetworks {
+		t.Fatal("неверный размер после вытеснения", len(rows))
+	}
+	restore := NewLadderWithExpandedLearning(nil)
+	if err := restore.Restore(rows, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := restore.Restore([]Learning{endpoint(500)}, now); err == nil || len(restore.learning) != len(rows) {
+		t.Fatal("принято переполнение при объединении")
+	}
+	if err := NewLadder(nil).Restore(rows, now); err == nil {
+		t.Fatal("прежний конструктор потерял ограничение")
 	}
 }

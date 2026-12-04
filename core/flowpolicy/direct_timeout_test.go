@@ -179,3 +179,72 @@ func TestAddressVerdictRequiresDistinctIPsForDomainAndKeepsNetworkProfileIsolati
 		t.Fatal("recovery of peer erased failed IP")
 	}
 }
+
+func TestClubJitterOfflineAndInvalidation(t *testing.T) {
+	now := time.Unix(1000, 0)
+	c := NewDirectTimeoutCacheWithJitter(func(base time.Duration) time.Duration { return -base / 5 })
+	a := dtKey
+	a.Address = "192.0.2.1"
+	b := a
+	b.Address = "192.0.2.2"
+	other := a
+	other.Network = "other"
+	c.RecordTimeout(a, now)
+	c.RecordStall(b, now)
+	c.RecordOriginStall(other, now)
+	due := now.Add(DirectTimeoutTTL * 4 / 5)
+	if _, claim := c.Lookup(dtKey, due.Add(-1)); claim {
+		t.Fatal("ранняя проба")
+	}
+	c.SetOfflineHold(true)
+	later := now.Add(2 * time.Minute)
+	if c.RecordTimeout(a, later) || c.RecordStall(b, later) {
+		t.Fatal("продление при обрыве WAN")
+	}
+	unseen := DirectTimeoutKey{Network: "new", Host: "new.example"}
+	c.RecordOriginStall(unseen, later)
+	c.RecordStall(unseen, later)
+	c.RecordTimeout(unseen, later)
+	if _, exists := c.entries[unseen]; exists || !c.entries[a].nextProbe.Equal(due) || !c.entries[b].nextProbe.Equal(due) {
+		t.Fatal("изменились записи при общем обрыве")
+	}
+	if active, claim := c.Lookup(dtKey, due); !active || claim {
+		t.Fatal("состояние пробы при OfflineHold")
+	}
+	c.SetOfflineHold(false)
+	if _, claim := c.Lookup(dtKey, due); !claim {
+		t.Fatal("проба после восстановления WAN")
+	}
+	c.ProbeDone(dtKey, due, false)
+	retry := due.Add(probeRetryOnError * 4 / 5)
+	if _, early := c.Lookup(dtKey, retry.Add(-1)); early {
+		t.Fatal("ранняя повторная проба")
+	}
+	if _, claim := c.Lookup(dtKey, retry); !claim {
+		t.Fatal("пропущен повтор с джиттером")
+	}
+	c.InvalidateNetwork(dtKey.Network)
+	c.ProbeDone(dtKey, retry, false)
+	for key := range c.entries {
+		if key.Network == dtKey.Network {
+			t.Fatal("осталась запись предыдущей сети", key)
+		}
+	}
+	if !c.AddressFailed(other, now) {
+		t.Fatal("очищена другая сеть")
+	}
+}
+
+func TestClubProductionJitterBounds(t *testing.T) {
+	c := NewProductionDirectTimeoutCache()
+	for _, base := range []time.Duration{DirectTimeoutTTL, probeRetryOnError} {
+		for i := 0; i < 128; i++ {
+			if d := c.interval(base); d < base-base/5 || d > base+base/5 {
+				t.Fatal(d)
+			}
+		}
+		if NewDirectTimeoutCache().interval(base) != base {
+			t.Fatal("базовый интервал изменился")
+		}
+	}
+}

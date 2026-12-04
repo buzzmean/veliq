@@ -2,7 +2,6 @@ package clientservice
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -137,18 +136,9 @@ func (c *Controller) ConfigurePersistentDiagnostics(m Manifest) {
 	if !c.diagnostics.CompareAndSwap(nil, d) {
 		return
 	}
-	var identity struct {
-		ID string `json:"id"`
-	}
-	if f, err := os.Open(m.DeviceIdentityFile); err == nil {
-		info, err := f.Stat()
-		if err == nil && info.Size() < 64*1024 {
-			_ = json.NewDecoder(f).Decode(&identity)
-		}
-		f.Close()
-	}
+	deviceID := installedDeviceID(m.DeviceIdentityFile)
 	c.ConfigureFlightRecorder(m)
-	go d.run(c.ctx, filepath.Join(m.StateDirectory, "club-health-journal.json"), identity.ID)
+	go d.run(c.ctx, filepath.Join(m.StateDirectory, "club-health-journal.json"), deviceID)
 	go d.upload(c.ctx)
 	go c.observeDiagnosticLocal(c.ctx, d)
 	go c.observeDiagnosticWindows(c.ctx, d)

@@ -22,6 +22,7 @@ const (
 	MaxPerFlow            = MaxRepeats * MaxCutoff
 	MaxFlows              = 128
 	MaxNetworks           = 16
+	MaxEndpointLearning   = 128
 	MaxFakePerSecond      = 256
 	MaxFakeBytesPerSecond = MaxFakePerSecond * MaxPayload
 	Probation             = 6 * time.Second
@@ -186,6 +187,7 @@ type Engine struct {
 	localOnly                  bool
 	startLocal                 bool
 	endpointScoped             bool
+	expandedLearning           bool
 	shared                     *Budget
 	application                string
 	network                    string
@@ -206,6 +208,14 @@ func New() *Engine {
 // NewLadder starts every unmeasured network/game DIRECT. Route/variant changes
 // apply to NEXT flows only; the caller owns authenticated relay transport.
 func NewLadder(b *Budget) *Engine { e := New(); e.ladder = true; e.shared = b; return e }
+
+// NewLadderWithExpandedLearning резервирует независимые лимиты для сети
+// и игровых адресов. Обычный NewLadder сохраняет прежний общий лимит.
+func NewLadderWithExpandedLearning(b *Budget) *Engine {
+	e := NewLadder(b)
+	e.expandedLearning = true
+	return e
+}
 
 // Scope newly learned failures and successes to a single endpoint. Historical
 // application-wide results remain readable by older builds but do not select a
@@ -658,11 +668,20 @@ func (e *Engine) health(f *Flow, now time.Time) {
 }
 func (e *Engine) putLearning(key string, v Learning, now time.Time) {
 	v.LocalOnly = e.localOnly
-	if _, ok := e.learning[key]; !ok && len(e.learning) >= MaxNetworks {
+	limit := MaxNetworks
+	if e.expandedLearning && v.Endpoint != "" {
+		limit = MaxEndpointLearning
+	}
+	if _, ok := e.learning[key]; !ok && len(e.learning) >= limit {
 		oldest := ""
 		var at time.Time
 		endpointVictim := false
+		count := 0
 		for k, entry := range e.learning {
+			if e.expandedLearning && (entry.Endpoint == "") != (v.Endpoint == "") {
+				continue
+			}
+			count++
 			endpoint := entry.Endpoint != "" && entry.Stage == Direct && entry.Confirmed
 			if oldest == "" || (endpoint && !endpointVictim) || (endpoint == endpointVictim && entry.Expires.Before(at)) {
 				oldest, at, endpointVictim = k, entry.Expires, endpoint
@@ -670,10 +689,12 @@ func (e *Engine) putLearning(key string, v Learning, now time.Time) {
 		}
 		// Healthy QoS endpoints must not evict the bounded per-network failure
 		// ladder. Evict a healthy endpoint first; no unbounded cache growth.
-		if v.Endpoint != "" && v.Stage == Direct && v.Confirmed && !endpointVictim {
-			return
+		if count >= limit {
+			if v.Endpoint != "" && v.Stage == Direct && v.Confirmed && !endpointVictim {
+				return
+			}
+			delete(e.learning, oldest)
 		}
-		delete(e.learning, oldest)
 	}
 	e.learning[key] = v
 	e.revision++
@@ -733,10 +754,19 @@ func (e *Engine) Revision() uint64 { e.mu.Lock(); defer e.mu.Unlock(); return e.
 func (e *Engine) Restore(all []Learning, now time.Time) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if len(all) > MaxNetworks {
+	if len(all) > MaxNetworks+MaxEndpointLearning || !e.expandedLearning && len(all) > MaxNetworks {
 		return errors.New("GAME_UDP_LEARNING_CAPACITY")
 	}
+	networks, endpoints := 0, 0
 	for _, l := range all {
+		if l.Endpoint == "" {
+			networks++
+		} else {
+			endpoints++
+		}
+		if networks > MaxNetworks || endpoints > MaxEndpointLearning {
+			return errors.New("GAME_UDP_LEARNING_CAPACITY")
+		}
 		if l.LocalOnly && l.Stage == Relay {
 			return errors.New("GAME_UDP_LEARNING_INVALID")
 		}
@@ -750,15 +780,33 @@ func (e *Engine) Restore(all []Learning, now time.Time) error {
 			return errors.New("GAME_UDP_LEARNING_INVALID")
 		}
 	}
+	// Restore также может объединять данные с уже работающим движком.
+	// Проверяем итоговые размеры до публикации первой восстановленной записи.
+	merged := make(map[string]Learning, len(e.learning))
+	for key, row := range e.learning {
+		if now.Before(row.Expires) {
+			merged[key] = row
+		}
+	}
 	for _, l := range all {
 		if now.Before(l.Expires) {
 			key := learnKey(l.Network, l.Application)
 			if l.Endpoint != "" {
 				key = endpointKey(l.Network, l.Application, l.Endpoint)
 			}
-			e.learning[key] = l
+			merged[key] = l
 		}
 	}
+	networks = 0
+	for _, row := range merged {
+		if row.Endpoint == "" {
+			networks++
+		}
+	}
+	if networks > MaxNetworks || len(merged)-networks > MaxEndpointLearning || !e.expandedLearning && len(merged) > MaxNetworks {
+		return errors.New("GAME_UDP_LEARNING_CAPACITY")
+	}
+	e.learning = merged
 	return nil
 }
 

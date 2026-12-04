@@ -59,12 +59,16 @@ type browserRuntime struct {
 	directTimeouts  *flowpolicy.DirectTimeoutCache
 }
 
-func newBrowserRuntime() *browserRuntime {
+func newBrowserRuntime(clubDamping bool) *browserRuntime {
+	newCache := flowpolicy.NewDirectTimeoutCache
+	if clubDamping {
+		newCache = flowpolicy.NewProductionDirectTimeoutCache
+	}
 	return &browserRuntime{
 		youtube: newYoutubeRuntime(), dnsWire: newBrowserDNSRuntime(), origins: browserproxy.NewOriginHealth(), dns: browserproxy.NewDNSRecovery(),
 		learned: flowpolicy.NewBrowserLearning(), probes: make(chan struct{}, 4), youtubeLocalBetaProbes: make(chan struct{}, 4),
 		automaticTLSLocal: localstrategy.NewCache(256), automaticTLSLocalProbes: make(chan struct{}, 4),
-		local: map[string]*localstrategy.LocalStrategyEngine{}, plans: map[flowpolicy.LearnKey]chan struct{}{}, directTimeouts: flowpolicy.NewDirectTimeoutCache(),
+		local: map[string]*localstrategy.LocalStrategyEngine{}, plans: map[flowpolicy.LearnKey]chan struct{}{}, directTimeouts: newCache(),
 	}
 }
 func (c *Controller) browserOwner(ctx context.Context, source, local netip.AddrPort) (browserproxy.Owner, error) {

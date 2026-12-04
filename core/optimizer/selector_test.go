@@ -81,3 +81,79 @@ func TestPollingCannotReplaceConfirmationEvidence(t *testing.T) {
 		t.Fatal("switched without new observations")
 	}
 }
+
+func TestClubSpread36(t *testing.T) {
+	run := func(seed uint64, spread bool, directRTT float64) string {
+		s := New(DefaultParameters())
+		s.SetFlapGuard(DefaultFlapGuard())
+		s.SetSpreadConfig(SpreadConfig{Enabled: spread, DeviceSeed: seed})
+		start := time.Unix(1000, 0)
+		var primary string
+		for i := 0; i < 9; i++ {
+			at := start.Add(time.Duration(i) * 5 * time.Second)
+			s.Observe(sample(Direct, directRTT, 0, at))
+			for _, r := range []struct {
+				id        string
+				rtt, load float64
+			}{{"busy", 20, .9}, {"free-A", 35, .1}, {"free-B", 36, .1}} {
+				m := sample(r.id, r.rtt, 0, at)
+				m.Load = r.load
+				s.Observe(m)
+			}
+			primary = s.Select(at).Primary
+			if i < 6 && primary != Direct {
+				t.Fatal("нарушена минимальная длительность маршрута", primary)
+			}
+		}
+		return primary
+	}
+	counts := make(map[string]int)
+	for seed := uint64(0); seed < 36; seed++ {
+		if got := run(seed, false, 95); got != "busy" {
+			t.Fatalf("выключенная опция изменила базу: %s", got)
+		}
+		id := run(seed, true, 95)
+		if run(seed, true, 95) != id || run(seed, true, 15) != Direct {
+			t.Fatalf("нестабильный выбор или смена лучшего DIRECT: %d", seed)
+		}
+		counts[id]++
+	}
+	t.Logf("36 ПК: база busy=36; Spread: busy=%d, free-A=%d, free-B=%d", counts["busy"], counts["free-A"], counts["free-B"])
+	if len(counts) != 2 || counts["free-A"] < 10 || counts["free-B"] < 10 {
+		t.Fatal(counts)
+	}
+}
+
+func TestClubLoadPenalty(t *testing.T) {
+	q := qualityFor(packets("relay", time.Unix(500, 0), 30*time.Millisecond, nil, nil))
+	prev := qualityScore(q, 0, true)
+	for i := 1; i <= 100; i++ {
+		load := float64(i) / 100
+		score := qualityScore(q, load, true)
+		if math.IsNaN(score) || math.IsInf(score, 0) || score <= prev ||
+			(load <= .70 && score != QualityScore(q, load)) ||
+			(load > .70 && score <= QualityScore(q, load)) {
+			t.Fatalf("нагрузка %v, оценка %v", load, score)
+		}
+		prev = score
+	}
+}
+
+func TestClubSpreadWeightsAndDirectTie(t *testing.T) {
+	a := RouteScore{ID: "A", Score: 30, Measurement: RouteMeasurement{Load: .1}}
+	b := RouteScore{ID: "B", Score: 30, Measurement: RouteMeasurement{Load: .9}}
+	cheap := 0
+	for seed := uint64(0); seed < 512; seed++ {
+		cfg := SpreadConfig{Enabled: true, DeviceSeed: seed, ScoreBandMS: 12}
+		id := cfg.preferred([]RouteScore{a, b})
+		if id != cfg.preferred([]RouteScore{b, a}) || cfg.preferred([]RouteScore{a, {ID: Direct, Score: 30}}) != Direct {
+			t.Fatal("порядок кандидатов или равенство с DIRECT", seed)
+		}
+		if id == a.ID {
+			cheap++
+		}
+	}
+	if cheap < 370 || cheap > 475 {
+		t.Fatal("ожидалось преимущество малой нагрузки с весами 5:1", cheap)
+	}
+}
