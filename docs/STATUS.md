@@ -46,3 +46,9 @@
 восстановление независимого доступа и обновление установленной версии
 проверяются отдельно. Самокат, Ozon, ChatGPT и Rockstar/Social Club этим
 тестом не проверены.
+
+## Unified Windows release candidate, 2026-12-04
+
+Retains the exact 0.3.833 client series (FI/NL/DE labels, browser AUTO balancing, tray and uninstall lifecycle, owned Chrome proxy recovery), plus signed, explicitly gated isolated FI transport and rollback source from 0.3.848. No control-plane migration or relay service rollout is part of this package.
+
+Release gate: Windows installer CI, then the CS2 main-menu network connection on PC04 with VELIQ active. No game-server join is required for that gate. Do not mark the CS2 symptom fixed until reproduced and retested. Keep public downloads and the auto-update channel unchanged during this evaluation.
