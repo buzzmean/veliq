@@ -86,6 +86,9 @@ func runNativeBrowserHotAttachFixture(t *testing.T, driver bool) {
 				t.Fatal(e)
 			}
 			target := origin.Addr().(*net.TCPAddr).AddrPort()
+			// Контроллер видит тот же внешний тестовый адрес, что и при WinDivert.
+			// HTTP-источник и дальнейшая проверка сетевого адреса релея остаются на loopback.
+			wireTarget := netip.AddrPortFrom(netip.MustParseAddr("192.0.2.254"), target.Port())
 			web := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				host, _, _ := net.SplitHostPort(r.RemoteAddr)
 				w.Header().Set("Connection", "close")
@@ -110,7 +113,7 @@ func runNativeBrowserHotAttachFixture(t *testing.T, driver bool) {
 							if err != nil {
 								return
 							}
-							tuple := wp.Tuple{Protocol: "tcp", Source: conn.RemoteAddr().(*net.TCPAddr).AddrPort(), Destination: target}
+							tuple := wp.Tuple{Protocol: "tcp", Source: conn.RemoteAddr().(*net.TCPAddr).AddrPort(), Destination: wireTarget}
 							decision := c.Classify(id, tuple)
 							if decision.Block {
 								return

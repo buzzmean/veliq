@@ -316,6 +316,17 @@ func (e *LocalStrategyEngine) Match(m Metadata) bool {
 // a temporary logical ClientHello; it is never emitted as a TCP packet.
 // State belongs to an existing bounded capture flow, so no extra connection table.
 func (e *LocalStrategyEngine) Process(p []byte, st *State, m Metadata) (r Result) {
+	// Повторный SYN, смена поколения и Suspend проходят обычную проверку.
+	if st != nil && st.done && m.Protocol == "tcp" && len(p) >= 40 && p[33]&2 == 0 {
+		s := e.current.Load()
+		if s != nil && st.generation == s.generation && st.applicationRevision != "" && s.config.Enabled && !e.suspended.Load() {
+			if st.applied {
+				return Result{Strategy: st.selectedID, Domain: st.domain, Active: true}
+			}
+			return Result{}
+		}
+	}
+
 	defer func() {
 		if recover() != nil {
 			st.Disable()

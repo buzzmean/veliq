@@ -444,14 +444,18 @@ func (c *Controller) Classify(identity windowsplatform.ProcessIdentity, t window
 	if !enabled || c.selfExecutable != "" && strings.EqualFold(identity.Path, c.selfExecutable) {
 		return decision
 	}
-	if d, ok := c.classifySTUNGameAuto(identity, t); ok {
-		return d
-	}
+	clubPeer := t.Destination.IsValid() && (routing.LocalDestination(t.Destination.Addr()) ||
+		(t.Protocol == "tcp" && t.Destination.Port() == 3260))
 	if d, ok := c.classifyCS2Auto(identity, t); ok {
 		return d
 	}
-	if d, ok := c.classifyGameUDP(identity, t); ok {
+	if d, ok := c.classifySTUNGameAuto(identity, t); ok {
 		return d
+	}
+	if !clubPeer {
+		if d, ok := c.classifyGameUDP(identity, t); ok {
+			return d
+		}
 	}
 	profile, ok := c.automaticProfile(identity)
 	if !ok {
@@ -473,6 +477,23 @@ func (c *Controller) Classify(identity windowsplatform.ProcessIdentity, t window
 			decision.Policy = flowpolicy.Result{Action: flowpolicy.Direct, Source: "browser_policy_suspended", Reason: "owner-authorized DIRECT while browser infrastructure is not ready"}
 			return decision
 		}
+	}
+	if clubPeer && !(t.Destination.Port() == 53 && browserAuto(profile)) {
+		decision.Flow = routing.Flow{PID: identity.PID, ProcessPath: identity.Path, Protocol: t.Protocol, Source: t.Source, Destination: t.Destination, ApplicationID: profile.ID, PinnedPolicy: &routing.Policy{}}
+		publicStorage := !routing.LocalDestination(t.Destination.Addr())
+		// Браузерный TCP требует определения origin, а native QUIC/443 закрыт политикой.
+		browserNeedsOrigin := browserAuto(profile) && (t.Protocol == "tcp" || !nativeBrowserProfile(profile) || t.Destination.Port() == 443)
+		decision.Block = profile.Mode == profiles.Block || browserNeedsOrigin || c.cs2RouteBlocked(profile, t, "") ||
+			publicStorage && (profile.Mode == profiles.Manual || profile.Fallback == flowpolicy.Required ||
+				profile.Fallback == flowpolicy.FailBlock || c.directProxyRestrictedAddress(profile, t))
+		decision.BlockOnFailure = decision.Block
+		decision.Flow.PinnedPolicy.Block = decision.Block
+		decision.Flow.PinnedPolicy.BlockOnFailure = decision.Block
+		decision.Policy = flowpolicy.Result{Action: flowpolicy.Direct, Source: "club_bypass", Reason: "local or storage destination"}
+		if decision.Block {
+			decision.Policy.Action, decision.Policy.Fallback = flowpolicy.Block, flowpolicy.FailBlock
+		}
+		return decision
 	}
 	f := routing.Flow{Protocol: t.Protocol, Source: t.Source, Destination: t.Destination, PID: identity.PID, ProcessPath: identity.Path, ApplicationID: profile.ID}
 	decision.Flow = f

@@ -303,11 +303,14 @@ func (b *WinDivertBackend) hotAttachWorker() {
 				if b.hot.snapshot().Epoch != epoch {
 					break
 				}
-				rows, err := queryOwnedTCP()
+				var rows []ownedTCPRow
+				var err error
 				lastErr = ""
 				pending, scanned := 0, 0
 				if targetError != "" {
 					err = errors.New(targetError)
+				} else if len(targets) > 0 {
+					rows, err = queryOwnedTCP()
 				}
 				if err == nil {
 					currentRows := map[Tuple]ownedTCPRow{}
