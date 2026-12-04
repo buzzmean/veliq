@@ -432,17 +432,32 @@ func (c *Controller) Classify(identity windowsplatform.ProcessIdentity, t window
 	if !enabled || c.selfExecutable != "" && strings.EqualFold(identity.Path, c.selfExecutable) {
 		return decision
 	}
-	if d, ok := c.classifySTUNGameAuto(identity, t); ok {
-		return d
-	}
-	if d, ok := c.classifyCS2Auto(identity, t); ok {
-		return d
-	}
-	if d, ok := c.classifyGameUDP(identity, t); ok {
-		return d
+	clubPeer := t.Destination.IsValid() && ((t.Destination.Port() != 53 && routing.LocalDestination(t.Destination.Addr())) ||
+		(t.Protocol == "tcp" && t.Destination.Port() == 3260))
+	if !clubPeer {
+		if d, ok := c.classifySTUNGameAuto(identity, t); ok {
+			return d
+		}
+		if d, ok := c.classifyCS2Auto(identity, t); ok {
+			return d
+		}
+		if d, ok := c.classifyGameUDP(identity, t); ok {
+			return d
+		}
 	}
 	profile, ok := c.automaticProfile(identity)
 	if !ok {
+		return decision
+	}
+	if clubPeer {
+		decision.Flow = routing.Flow{PID: identity.PID, ProcessPath: identity.Path, Protocol: t.Protocol, Source: t.Source, Destination: t.Destination, ApplicationID: profile.ID, PinnedPolicy: &routing.Policy{}}
+		network := ""
+		if n := c.network.Load(); n != nil {
+			network = n.Fingerprint
+		}
+		rule, matched := flowpolicy.Evaluate(profile.Rules, flowpolicy.Input{Protocol: t.Protocol, Destination: t.Destination, Network: network})
+		decision.Block = profile.Mode == profiles.Block || matched && rule.Action == flowpolicy.Block
+		decision.Flow.PinnedPolicy.Block = decision.Block
 		return decision
 	}
 	// Owner-authorized availability contract: no opaque native browser capture

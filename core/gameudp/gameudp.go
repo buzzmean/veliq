@@ -144,9 +144,6 @@ type Flow struct {
 	payload     []byte
 	ordinal     int
 	generation  uint64
-	bucketFirst int64
-	bucketLast  int64
-	buckets     int
 	learned     bool
 	failed      bool
 	last        time.Time
@@ -392,11 +389,11 @@ func (e *Engine) PlanDatagram(f *Flow, payload []byte, now time.Time) ([]byte, i
 	return e.plan(f, now, data)
 }
 func (e *Engine) plan(f *Flow, now time.Time, data bool) ([]byte, int) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	if f == nil || f.engine != e {
 		return nil, 0
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	f.last = now
 	f.e.Sequence++
 	f.ordinal++
@@ -444,18 +441,19 @@ func (e *Engine) FakeSent(f *Flow, n int, err error) {
 	f.e.FakeBytes += uint64(n)
 }
 func (e *Engine) Outgoing(f *Flow, n int, now time.Time) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	if f == nil || f.engine != e {
 		return
 	}
+	second := now.Unix()
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	f.e.Sequence++
 	if !f.e.LastOutgoing.IsZero() && now.Sub(f.e.LastOutgoing) > 2*time.Second {
 		f.degradedAt = now
 	}
-	b := &f.cadence[uint64(now.Unix())%8]
-	if b.second != now.Unix() {
-		*b = cadenceBucket{second: now.Unix()}
+	b := &f.cadence[uint64(second)%8]
+	if b.second != second {
+		*b = cadenceBucket{second: second}
 	}
 	b.outgoing++
 	f.e.Outgoing++
@@ -464,15 +462,16 @@ func (e *Engine) Outgoing(f *Flow, n int, now time.Time) {
 	f.last = now
 }
 func (e *Engine) Reply(f *Flow, n int, now time.Time) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	if f == nil || f.engine != e {
 		return
 	}
+	second := now.Unix()
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	f.e.Sequence++
-	b := &f.cadence[uint64(now.Unix())%8]
-	if b.second != now.Unix() {
-		*b = cadenceBucket{second: now.Unix()}
+	b := &f.cadence[uint64(second)%8]
+	if b.second != second {
+		*b = cadenceBucket{second: second}
 	}
 	b.replies++
 	f.e.Replies++
@@ -488,12 +487,6 @@ func (e *Engine) Reply(f *Flow, n int, now time.Time) {
 	f.last = now
 	if f.e.FirstReply.IsZero() {
 		f.e.FirstReply = now
-		f.bucketFirst = now.Unix()
-		f.bucketLast = now.Unix()
-		f.buckets = 1
-	} else if now.Unix() > f.bucketLast {
-		f.bucketLast = now.Unix()
-		f.buckets++
 	}
 }
 func (e *Engine) Tick(now time.Time) {

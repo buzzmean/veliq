@@ -268,7 +268,7 @@ func (c *Controller) updateGamesGate() {
 	enabled, automatic := c.enabled, c.settings.Automatic
 	c.mu.Unlock()
 	n := c.network.Load()
-	guard := c.gameGuard()
+	var guard wp.GameUDPGuardStatus
 	reason := ""
 	switch {
 	case !c.activationNetworkAllowed():
@@ -281,12 +281,16 @@ func (c *Controller) updateGamesGate() {
 		reason = "NETWORK_FINGERPRINT_PENDING"
 	case len(n.VPN) > 0:
 		reason = "EXTERNAL_VPN_ACTIVE"
-	case guard.Error != "":
-		reason = guard.Error
-	case !guard.Ready:
-		reason = "UDP_CONFLICT_CHECK_PENDING"
-	case guard.Conflict:
-		reason = "FOREIGN_UDP_INTERCEPTOR"
+	default:
+		guard = c.gameGuard()
+		switch {
+		case guard.Error != "":
+			reason = guard.Error
+		case !guard.Ready:
+			reason = "UDP_CONFLICT_CHECK_PENDING"
+		case guard.Conflict:
+			reason = "FOREIGN_UDP_INTERCEPTOR"
+		}
 	}
 	c.games.mu.Lock()
 	defer c.games.mu.Unlock()
