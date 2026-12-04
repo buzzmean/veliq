@@ -41,8 +41,22 @@ function Protect-TransactionDirectory([string]$Path) {
  Set-Acl -LiteralPath $Path -AclObject $acl
 }
 function Get-OwnedService {
- $scm=Get-CimInstance Win32_Service -Filter "Name='VELIQ'" -OperationTimeoutSec 5
- if(!$scm){return $null}
+ # Ask the Windows Service Control Manager first. Only its explicit
+ # ERROR_SERVICE_DOES_NOT_EXIST means a fresh installation.
+ $scExe=Join-Path ([Environment]::SystemDirectory) 'sc.exe'
+ $null=& $scExe query VELIQ
+ $scResult=$LASTEXITCODE
+ if($scResult -eq 1060){$global:LASTEXITCODE=0;return $null}
+ if($scResult -ne 0){throw "INSTALL_SERVICE_QUERY_FAILED_$scResult"}
+ try{
+  $scm=Get-CimInstance Win32_Service -Filter "Name='VELIQ'" -OperationTimeoutSec 5
+ }catch{
+  $errorId=[string]$_.FullyQualifiedErrorId
+  $code=if($errorId -match '0x[0-9A-Fa-f]{8}'){$Matches[0]}else{'unknown'}
+  Write-VeliqInstallDiagnostic 'SERVICE_CIM_QUERY_FAILED' @{hresult=$code}
+  throw
+ }
+ if(!$scm){throw 'INSTALL_SERVICE_STATE_UNRESOLVED'}
  $target=Join-Path $serviceRoot 'veliq-service.exe'
  if([string]$scm.PathName -notmatch '^"([^"]+)"' -or $Matches[1] -ine $target){throw 'INSTALL_FOREIGN_SERVICE_REFUSED'}
  return $scm
