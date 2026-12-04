@@ -43,16 +43,18 @@ func Defaults() Settings {
 }
 
 type Engine struct {
-	Settings   Settings
-	Active     atomic.Bool
-	mu         sync.Mutex
-	candidates []Candidate
-	wg         sync.WaitGroup
-	slots      chan struct{}
-	OnFailure  func(string, string, time.Time)
-	Network    func() string
-	accountMu  sync.Mutex
-	accounts   map[string]*routeAccount
+	SuppressRounds func() bool
+	roundActive    atomic.Bool
+	Settings       Settings
+	Active         atomic.Bool
+	mu             sync.Mutex
+	candidates     []Candidate
+	wg             sync.WaitGroup
+	slots          chan struct{}
+	OnFailure      func(string, string, time.Time)
+	Network        func() string
+	accountMu      sync.Mutex
+	accounts       map[string]*routeAccount
 }
 
 func New(s Settings) *Engine {
@@ -95,6 +97,12 @@ func (e *Engine) SetCandidates(c []Candidate) {
 }
 func (e *Engine) Round(ctx context.Context) []optimizer.RouteMeasurement { return e.round(ctx, nil) }
 func (e *Engine) round(ctx context.Context, observe func(optimizer.RouteMeasurement)) []optimizer.RouteMeasurement {
+	if e.SuppressRounds != nil {
+		if e.SuppressRounds() || !e.roundActive.CompareAndSwap(false, true) {
+			return nil
+		}
+		defer e.roundActive.Store(false)
+	}
 	e.mu.Lock()
 	all := append([]Candidate(nil), e.candidates...)
 	e.mu.Unlock()
@@ -163,6 +171,9 @@ func (e *Engine) Run(ctx context.Context, observe func(optimizer.RouteMeasuremen
 	}
 }
 func (e *Engine) Probe(ctx context.Context, c Candidate) optimizer.RouteMeasurement {
+	if e.SuppressRounds != nil && e.SuppressRounds() {
+		return optimizer.RouteMeasurement{}
+	}
 	select {
 	case e.slots <- struct{}{}:
 		defer func() { <-e.slots }()
@@ -213,6 +224,9 @@ func (e *Engine) Probe(ctx context.Context, c Candidate) optimizer.RouteMeasurem
 	received, failed := 0, 0
 	var total, jitter, previous time.Duration
 	for i := 0; i < e.Settings.Samples; i++ {
+		if e.SuppressRounds != nil && e.SuppressRounds() {
+			return optimizer.RouteMeasurement{}
+		}
 		if ctx.Err() != nil {
 			break
 		}

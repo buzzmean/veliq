@@ -48,6 +48,7 @@ type gameRuntime struct {
 	items         map[string]*gameEntry
 	budget        *gameudp.Budget
 	error         string
+	ping          *gameudp.PingOptimizer
 	quality       gameudp.TargetQuality
 	consoleStatus string
 }
@@ -467,9 +468,16 @@ func (c *Controller) classifyGameUDP(id wp.ProcessIdentity, t wp.Tuple) (wp.Deci
 	// Exact target evidence is never substituted by the global VPS score. A
 	// user-pinned relay and LOCAL-only settings also stay in their own policy.
 	if p.RelayID == "" && !g.LocalOnly && n.Fingerprint == c.gameMeasurementNetwork() &&
-		c.games.quality.HasTarget(n.Fingerprint, t.Destination) {
+		(c.games.ping != nil || c.games.quality.HasTarget(n.Fingerprint, t.Destination)) {
 		relays := c.gameRelayAddresses()
-		d.GameQualityRelayID = c.games.quality.Compare(n.Fingerprint, t.Destination, relays, time.Now()).Relay
+		if c.games.ping != nil {
+			if c.fleet.Enabled() && c.fleet.ManagesFlow(d.Flow) {
+				return d, true
+			}
+			d.GameQualityRelayID = c.games.ping.Choose(n.Fingerprint, t.Destination, relays, time.Now())
+		} else {
+			d.GameQualityRelayID = c.games.quality.Compare(n.Fingerprint, t.Destination, relays, time.Now()).Relay
+		}
 		d.GameQualityRelayAddress = relays[d.GameQualityRelayID]
 	}
 	return d, true
@@ -561,6 +569,13 @@ func (c *Controller) gameStatus() GameUDPStatus {
 		if !g.CS2Auto && len(s.Flows) != 0 {
 			if endpoint, err := netip.ParseAddrPort(s.Flows[0].Destination); err == nil {
 				target := c.games.quality.Compare(network, endpoint, relays, now)
+				if c.games.ping != nil {
+					target.Relay = c.games.ping.Choose(network, endpoint, relays, now)
+					target.State = "PING_NO_PROVEN_IMPROVEMENT"
+					if target.Relay != "" {
+						target.State = "PING_MEASURED_ADVANTAGE"
+					}
+				}
 				row.TargetQuality = &target
 			}
 		}

@@ -190,6 +190,12 @@ func NewForManifest(ctx context.Context, manifest Manifest) *Controller {
 		return err != nil || !c.Learned.Quarantined(k, m.StrategyID, time.Now())
 	}
 	c.Selector.SetFlapGuard(optimizer.DefaultFlapGuard())
+	if manifest.GamePingOptimizerV1 {
+		seed, _ := installedSpreadSeed(manifest.DeviceIdentityFile)
+		c.games.ping = gameudp.NewPingOptimizer(seed)
+		c.games.ping.SetRegions(manifest.GamePingRegions)
+		c.Measurements.SuppressRounds = c.games.ping.Offline
+	}
 	if manifest.BrowserAutopilotV1 {
 		c.autopilot = newDomainRoutes()
 	}
@@ -301,6 +307,9 @@ func (c *Controller) Start() {
 			}
 			c.Selector.Observe(m)
 			c.games.quality.Observe(m)
+			if c.games.ping != nil {
+				c.games.ping.Observe(m)
+			}
 		})
 	}()
 }
