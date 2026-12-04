@@ -89,6 +89,7 @@ type Snapshot struct {
 	ActiveAppExecutables map[string]string             `json:"active_app_executables,omitempty"`
 }
 type Controller struct {
+	gameSelector      *optimizer.RouteSelector
 	flight            atomic.Pointer[flightRecorderRuntime]
 	flightIPCInFlight atomic.Uint32
 	diagnostics       atomic.Pointer[persistentDiagnostics]
@@ -190,29 +191,49 @@ func NewForManifest(ctx context.Context, manifest Manifest) *Controller {
 		return err != nil || !c.Learned.Quarantined(k, m.StrategyID, time.Now())
 	}
 	c.Selector.SetFlapGuard(optimizer.DefaultFlapGuard())
+	if manifest.RelayQualityScoringV1 {
+		c.Selector.Passive = new(optimizer.RelayQuality)
+		c.gameSelector = optimizer.New(optimizer.DefaultParameters())
+		c.gameSelector.TrafficProfile = optimizer.Game
+		c.gameSelector.Passive = c.Selector.Passive
+		c.gameSelector.SetFlapGuard(optimizer.DefaultFlapGuard())
+	}
+	var spread optimizer.SpreadConfig
+	if manifest.GamePingOptimizerV1 || manifest.BrowserAutopilotV1 || c.clubDampingV1 || manifest.RelayQualityScoringV1 {
+		seed, ok := installedSpreadSeed(manifest.DeviceIdentityFile)
+		spread = optimizer.SpreadConfig{Enabled: ok, DeviceSeed: seed, ScoreBandMS: 12}
+	}
 	if manifest.GamePingOptimizerV1 {
-		seed, _ := installedSpreadSeed(manifest.DeviceIdentityFile)
-		c.games.ping = gameudp.NewPingOptimizer(seed)
+		c.games.ping = gameudp.NewPingOptimizer(spread.DeviceSeed)
+		c.games.ping.Passive = c.Selector.Passive
 		c.games.ping.SetRegions(manifest.GamePingRegions)
 		c.Measurements.SuppressRounds = c.games.ping.Offline
 	}
 	if manifest.BrowserAutopilotV1 {
 		c.autopilot = newDomainRoutes()
+		c.autopilot.spread = spread
 	}
-	if c.clubDampingV1 || c.autopilot != nil {
-		if seed, ok := installedSpreadSeed(manifest.DeviceIdentityFile); ok {
-			spread := optimizer.SpreadConfig{Enabled: true, DeviceSeed: seed, ScoreBandMS: 12}
-			if c.clubDampingV1 {
-				c.Selector.SetSpreadConfig(spread)
-			}
-			if c.autopilot != nil {
-				c.autopilot.spread = spread
-			}
-		}
+	if c.clubDampingV1 || manifest.RelayQualityScoringV1 {
+		c.Selector.SetSpreadConfig(spread)
+	}
+	if c.gameSelector != nil {
+		c.gameSelector.SetSpreadConfig(spread)
 	}
 	c.Measurements.OnFailure = c.Selector.ReportProbeFailure
+	if c.gameSelector != nil {
+		c.Measurements.OnFailure = func(id, reason string, at time.Time) {
+			c.Selector.ReportProbeFailure(id, reason, at)
+			c.gameSelector.ReportProbeFailure(id, reason, at)
+		}
+	}
 	c.Measurements.Network = c.gameMeasurementNetwork
 	c.fleet = newRelayFleet(c.gameMeasurementNetwork)
+	c.fleet.passive = c.Selector.Passive
+	if c.Selector.Passive != nil {
+		c.fleet.spread = spread
+		c.games.quality.Passive = c.Selector.Passive
+		c.games.quality.Spread = c.fleet.spread
+	}
 	c.Engine.SetFleetRelay(c.fleet)
 	c.Engine.SetAutoSelector(func(f routing.Flow) routing.Policy {
 		c.mu.Lock()
@@ -221,7 +242,7 @@ func NewForManifest(ctx context.Context, manifest Manifest) *Controller {
 		if !automatic || !c.applicationAutomaticRelayAllowed(f.ApplicationID) {
 			return routing.Policy{}
 		}
-		selection := c.Selector.Select(time.Now())
+		selection := c.selectorForProtocol(f.Protocol).Select(time.Now())
 		route := func(id string) routing.Route {
 			if id == optimizer.Direct {
 				return routing.Route{}
@@ -301,11 +322,17 @@ func (c *Controller) Start() {
 	go func() {
 		defer c.wg.Done()
 		c.Measurements.Run(c.ctx, func(m optimizer.RouteMeasurement) {
+			if c.Selector.Passive != nil {
+				c.Selector.Passive.Observe(m)
+			}
 			if m.FleetProbe {
 				c.fleet.observe(m)
 				return
 			}
 			c.Selector.Observe(m)
+			if c.gameSelector != nil {
+				c.gameSelector.Observe(m)
+			}
 			c.games.quality.Observe(m)
 			if c.games.ping != nil {
 				c.games.ping.Observe(m)
@@ -453,6 +480,12 @@ func (c *Controller) saveProfiles() error {
 	}
 	return os.Rename(name, c.customPath)
 }
+func (c *Controller) selectorForProtocol(protocol string) *optimizer.RouteSelector {
+	if protocol == "udp" && c.gameSelector != nil {
+		return c.gameSelector
+	}
+	return c.Selector
+}
 func (c *Controller) Classify(identity windowsplatform.ProcessIdentity, t windowsplatform.Tuple) windowsplatform.Decision {
 	c.mu.Lock()
 	enabled := c.enabled
@@ -556,7 +589,7 @@ func (c *Controller) Classify(identity windowsplatform.ProcessIdentity, t window
 		}
 
 		if automaticRelayAllowed(profile) {
-			primary := c.Selector.Select(time.Now()).Primary
+			primary := c.selectorForProtocol(t.Protocol).Select(time.Now()).Primary
 			if primary != optimizer.Direct {
 				decision.Route = routing.Route{RelayID: primary}
 			}
@@ -1034,10 +1067,16 @@ func (c *Controller) Diagnostics(ctx context.Context) []Check {
 		if m.RouteID == "" {
 			continue
 		}
+		if c.Selector.Passive != nil {
+			c.Selector.Passive.Observe(m)
+		}
 		if m.FleetProbe {
 			c.fleet.observe(m)
 		} else {
 			c.Selector.Observe(m)
+			if c.gameSelector != nil {
+				c.gameSelector.Observe(m)
+			}
 		}
 		status := "unavailable"
 		if m.Available {

@@ -47,8 +47,10 @@ type targetSeries struct {
 // probe is sent to an arbitrary game address, and packet directions alone
 // never become RTT or loss measurements.
 type TargetQuality struct {
-	mu     sync.Mutex
-	routes map[string]targetSeries
+	Passive *optimizer.RelayQuality
+	Spread  optimizer.SpreadConfig
+	mu      sync.Mutex
+	routes  map[string]targetSeries
 }
 
 func (q *TargetQuality) HasTarget(network string, target netip.AddrPort) bool {
@@ -177,6 +179,7 @@ func (q *TargetQuality) Compare(network string, target netip.AddrPort, configure
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
+	var scores []optimizer.RouteScore
 	best := TargetSample{}
 	for _, id := range ids {
 		row, fresh := targetSample(q.routes[id], id, network, configured[id], target, now)
@@ -187,9 +190,19 @@ func (q *TargetQuality) Compare(network string, target netip.AddrPort, configure
 		if !sustainedImprovement(local, row) {
 			continue
 		}
+		if q.Passive != nil {
+			quality := optimizer.Quality{Health: "healthy", NetworkSamples: row.Samples, MedianRTT: row.RTT, EWMARTT: row.RTT, Loss: row.Loss, Stability: 1}
+			rounds := q.routes[id].rounds
+			score := q.Spread.ScoredRelay(id, quality, rounds[len(rounds)-1].Load)
+			score.Score += q.Passive.Penalty(optimizer.Game, network, id, configured[id], now)
+			scores = append(scores, score)
+		}
 		if best.Route == "" || row.Loss < best.Loss || row.Loss == best.Loss && row.RTT < best.RTT {
 			best = row
 		}
+	}
+	if len(scores) > 0 {
+		best.Route = q.Spread.PreferredRelay(scores)
 	}
 	if best.Route != "" {
 		out.Relay, out.State = best.Route, TargetQualityRelayReason

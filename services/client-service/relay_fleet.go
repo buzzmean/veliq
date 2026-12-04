@@ -53,6 +53,8 @@ type fleetFailure struct {
 }
 
 type relayFleet struct {
+	passive                                           *optimizer.RelayQuality
+	spread                                            optimizer.SpreadConfig
 	mu                                                sync.Mutex
 	budget                                            transport.FleetBudget
 	network                                           func() string
@@ -360,7 +362,9 @@ func (f *relayFleet) browserRelay(network string, dst netip.AddrPort, spread opt
 			}
 			continue
 		}
-		scores = append(scores, spread.ScoredRelay(n.id, q, 1-n.weight))
+		score := spread.ScoredRelay(n.id, q, 1-n.weight)
+		score.Score += f.passive.Penalty(optimizer.WebMedia, network, n.id, n.address, now)
+		scores = append(scores, score)
 	}
 	if len(scores) == 0 {
 		return ""
@@ -419,7 +423,7 @@ func (f *relayFleet) reserve(flow routing.Flow, excluded string) (fleetAttempt, 
 	if len(f.affinity) >= 16 {
 		return reject("fleet_affinity_capacity")
 	}
-	selected := f.chooseLocked(candidates, quality, network, now, excluded != "")
+	selected := f.chooseLocked(candidates, quality, network, now, excluded != "", flow.Protocol)
 	current := &fleetAffinity{node: selected, pending: 1}
 	f.affinity[network] = current
 	return fleetAttempt{network, current}, nil
@@ -455,22 +459,43 @@ func (f *relayFleet) eligibleQuality(node fleetNode, destination netip.AddrPort,
 	return q, ""
 }
 
-func (f *relayFleet) chooseLocked(nodes []fleetNode, qualities map[string]optimizer.Quality, network string, now time.Time, retry bool) fleetNode {
-	sort.SliceStable(nodes, func(i, j int) bool {
-		return optimizer.QualityScore(qualities[nodes[i].id], 0) < optimizer.QualityScore(qualities[nodes[j].id], 0)
-	})
+func (f *relayFleet) chooseLocked(nodes []fleetNode, qualities map[string]optimizer.Quality, network string, now time.Time, retry bool, protocol string) fleetNode {
 	best := nodes[0]
-	top := qualities[best.id]
-	topRank := fleetRank(f.device, network, best.id, best.weight)
-	for _, candidate := range nodes[1:] {
-		q := qualities[candidate.id]
-		if q.MedianRTT > top.MedianRTT+10*time.Millisecond || top.MedianRTT > q.MedianRTT+10*time.Millisecond ||
-			optimizer.QualityScore(q, 0) > optimizer.QualityScore(top, 0)+10 {
-			continue
+	if f.passive != nil {
+		profile := optimizer.WebMedia
+		if protocol == "udp" {
+			profile = optimizer.Game
 		}
-		rank := fleetRank(f.device, network, candidate.id, candidate.weight)
-		if rank < topRank {
-			best, topRank = candidate, rank
+		scores := make([]optimizer.RouteScore, 0, len(nodes))
+		for _, n := range nodes {
+			s := f.spread.ScoredRelay(n.id, qualities[n.id], 1-n.weight)
+			s.Score += f.passive.Penalty(profile, network, n.id, n.address, now)
+			scores = append(scores, s)
+		}
+		id := f.spread.PreferredRelay(scores)
+		for _, n := range nodes {
+			if n.id == id {
+				best = n
+				break
+			}
+		}
+	} else {
+		sort.SliceStable(nodes, func(i, j int) bool {
+			return optimizer.QualityScore(qualities[nodes[i].id], 0) < optimizer.QualityScore(qualities[nodes[j].id], 0)
+		})
+		best = nodes[0]
+		top := qualities[best.id]
+		topRank := fleetRank(f.device, network, best.id, best.weight)
+		for _, candidate := range nodes[1:] {
+			q := qualities[candidate.id]
+			if q.MedianRTT > top.MedianRTT+10*time.Millisecond || top.MedianRTT > q.MedianRTT+10*time.Millisecond ||
+				optimizer.QualityScore(q, 0) > optimizer.QualityScore(top, 0)+10 {
+				continue
+			}
+			rank := fleetRank(f.device, network, candidate.id, candidate.weight)
+			if rank < topRank {
+				best, topRank = candidate, rank
+			}
 		}
 	}
 	if retry {

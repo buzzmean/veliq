@@ -22,25 +22,26 @@ type RelayCandidate struct {
 	Load    float64 `json:"load,omitempty"`
 }
 type RouteMeasurement struct {
-	Target              netip.AddrPort `json:"-"`
-	RouteAddress        string         `json:"-"`
-	Network             string         `json:"-"`
-	AuthenticatedTarget bool           `json:"-"`
-	FleetProbe          bool           `json:"-"`
-	RouteID             string         `json:"route_id"`
-	RTT                 time.Duration  `json:"rtt"`
-	Jitter              time.Duration  `json:"jitter"`
-	Loss                float64        `json:"loss"`
-	FailureRate         float64        `json:"failure_rate"`
-	Load                float64        `json:"load"`
-	Stability           float64        `json:"stability"`
-	Available           bool           `json:"available"`
-	ObservedAt          time.Time      `json:"observed_at"`
-	Samples             int            `json:"samples"`
-	Probes              []ProbeSample  `json:"-"`
-	ConsecutiveLoss     int            `json:"consecutive_loss,omitempty"`
-	MaxLossBurst        int            `json:"max_loss_burst,omitempty"`
-	TransportError      string         `json:"transport_error,omitempty"`
+	PassiveMetrics      *PassiveMetrics `json:"passive_quality,omitempty"`
+	Target              netip.AddrPort  `json:"-"`
+	RouteAddress        string          `json:"-"`
+	Network             string          `json:"-"`
+	AuthenticatedTarget bool            `json:"-"`
+	FleetProbe          bool            `json:"-"`
+	RouteID             string          `json:"route_id"`
+	RTT                 time.Duration   `json:"rtt"`
+	Jitter              time.Duration   `json:"jitter"`
+	Loss                float64         `json:"loss"`
+	FailureRate         float64         `json:"failure_rate"`
+	Load                float64         `json:"load"`
+	Stability           float64         `json:"stability"`
+	Available           bool            `json:"available"`
+	ObservedAt          time.Time       `json:"observed_at"`
+	Samples             int             `json:"samples"`
+	Probes              []ProbeSample   `json:"-"`
+	ConsecutiveLoss     int             `json:"consecutive_loss,omitempty"`
+	MaxLossBurst        int             `json:"max_loss_burst,omitempty"`
+	TransportError      string          `json:"transport_error,omitempty"`
 }
 type RouteScore struct {
 	ID          string           `json:"id"`
@@ -86,6 +87,8 @@ type Selection struct {
 	Held string `json:"held,omitempty"`
 }
 type RouteSelector struct {
+	TrafficProfile                       TrafficProfile
+	Passive                              *RelayQuality // Задаётся до запуска наблюдателей.
 	mu                                   sync.Mutex
 	p                                    Parameters
 	measurements                         map[string]RouteMeasurement
@@ -348,6 +351,11 @@ func (s *RouteSelector) rankedLocked(now time.Time, network string, relaysOnly, 
 		}
 		q := s.qualityLocked(id, now)
 		v := qualityScore(q, m.Load, spread && id != Direct)
+		if id != Direct && s.Passive != nil {
+			metrics := s.Passive.Metrics(m.Network, id, m.RouteAddress, now)
+			m.PassiveMetrics = &metrics
+			v += metrics.penalty(s.TrafficProfile)
+		}
 		if !math.IsInf(v, 1) {
 			ranked = append(ranked, RouteScore{id, v, m})
 		}

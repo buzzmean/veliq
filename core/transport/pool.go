@@ -56,6 +56,7 @@ func FailureReason(err error) string {
 
 type SessionFactory func(context.Context) (*Client, error)
 type PoolConfig struct {
+	BeginPassiveRead                        func() func(int64, time.Duration, time.Time)
 	FleetBudget                             *FleetBudget
 	MaxSessions, SessionFlows, MaxWaiters   int
 	ProbeReserve                            int
@@ -604,6 +605,11 @@ func (p *Pool) open(ctx context.Context, dst netip.AddrPort, tcp, probe, singleA
 				releaseSlot()
 			}
 			if tcp {
+				if !probe && p.cfg.BeginPassiveRead != nil {
+					if report := p.cfg.BeginPassiveRead(); report != nil {
+						conn = &passiveConn{Conn: conn, report: report}
+					}
+				}
 				return &pooledConn{Conn: conn, release: release}, nil, nil
 			}
 			return nil, &pooledDatagram{Datagram: dg, session: s.client, release: release}, nil

@@ -14,6 +14,7 @@ import (
 // PingOptimizer использует те же аутентифицированные раунды до точной цели.
 // RTT через релей измерен на всём пути, поэтому складывать его с RTT узла нельзя.
 type PingOptimizer struct {
+	Passive *optimizer.RelayQuality
 	mu      sync.Mutex
 	spread  optimizer.SpreadConfig
 	network string
@@ -134,7 +135,7 @@ func (p *PingOptimizer) Choose(network string, target netip.AddrPort, configured
 	if p.offline || p.network != network || t == nil || !t.expires.After(now) {
 		return ""
 	}
-	if now.Before(t.validUntil) && maps.Equal(configured, t.configured) {
+	if p.Passive == nil && now.Before(t.validUntil) && maps.Equal(configured, t.configured) {
 		return t.relay
 	}
 	d, ok := targetSample(t.quality.routes[optimizer.Direct], optimizer.Direct, network, "", target, now)
@@ -164,7 +165,9 @@ func (p *PingOptimizer) Choose(network string, target netip.AddrPort, configured
 			return id
 		}
 		q := optimizer.Quality{Health: "healthy", NetworkSamples: r.Samples, MedianRTT: r.RTT, EWMARTT: r.RTT, Loss: r.Loss, Stability: 1}
-		scores = append(scores, p.spread.ScoredRelay(id, q, last.Load))
+		score := p.spread.ScoredRelay(id, q, last.Load)
+		score.Score += p.Passive.Penalty(optimizer.Game, network, id, addr, now)
+		scores = append(scores, score)
 	}
 	t.relay = ""
 	if len(scores) > 0 {

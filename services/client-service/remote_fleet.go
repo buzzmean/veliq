@@ -175,6 +175,10 @@ func (s *remoteState) applyFleetPolicy(policy security.FleetPolicy, now time.Tim
 		entry := chosen[node.id]
 		if entry.pool == nil {
 			cfg := transport.DefaultPoolConfig()
+			if tracker := s.controller.Selector.Passive; tracker != nil {
+				id, addr := node.id, node.address
+				cfg.BeginPassiveRead = func() func(int64, time.Duration, time.Time) { return tracker.Stream(id, addr) }
+			}
 			cfg.FleetBudget = &f.budget
 			pool, err := transport.NewPool(ctx, cfg, s.relayFactory(node.id, node.address))
 			if err != nil {

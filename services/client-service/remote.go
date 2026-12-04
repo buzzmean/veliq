@@ -268,6 +268,11 @@ func (s *remoteState) apply(ctx context.Context, cfg security.Config) error {
 		if e := c.Selector.Configure(cfg.RoutingParameters); e != nil {
 			return e
 		}
+		if c.gameSelector != nil {
+			if err := c.gameSelector.Configure(cfg.RoutingParameters); err != nil {
+				return err
+			}
+		}
 		c.activationMu.Lock()
 		applyErr := func() (err error) {
 			// The same public recovery authorization transaction applies to
@@ -361,6 +366,10 @@ func (s *remoteState) apply(ctx context.Context, cfg security.Config) error {
 			continue
 		}
 		poolConfig := transport.DefaultPoolConfig()
+		if tracker := c.Selector.Passive; tracker != nil {
+			id, addr := node.ID, node.Address
+			poolConfig.BeginPassiveRead = func() func(int64, time.Duration, time.Time) { return tracker.Stream(id, addr) }
+		}
 		poolConfig.FleetBudget = &c.fleet.budget
 		var pool *transport.Pool
 		if s.fleet != nil {
@@ -384,12 +393,22 @@ func (s *remoteState) apply(ctx context.Context, cfg security.Config) error {
 		c.Engine.SetRelay(node.ID, pool)
 		c.Engine.SetExactRelay(node.ID, node.Address, pool)
 		generation := c.Selector.RegisterTransport(node.ID)
+		var gameGeneration uint64
+		if c.gameSelector != nil {
+			gameGeneration = c.gameSelector.RegisterTransport(node.ID)
+		}
 		c.mu.Lock()
 		c.transportDrops[node.ID] = pool.DropSnapshot
 		c.relayPools[node.ID] = pool
 		c.acceptanceRelays[node.ID] = acceptanceRelaySource{session: pool, target: s.target, generation: generation, address: node.Address}
 		c.mu.Unlock()
-		pool.SetFailureHandler(func(reason string) { c.Selector.ReportTransportFailure(node.ID, generation, reason, time.Now()) })
+		pool.SetFailureHandler(func(reason string) {
+			at := time.Now()
+			c.Selector.ReportTransportFailure(node.ID, generation, reason, at)
+			if c.gameSelector != nil {
+				c.gameSelector.ReportTransportFailure(node.ID, gameGeneration, reason, at)
+			}
+		})
 		if !c.fleet.Enabled() {
 			attempt, cancel := context.WithTimeout(ctx, 3*time.Second)
 			_ = pool.Warm(attempt)

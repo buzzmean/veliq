@@ -13,6 +13,7 @@ import (
 )
 
 type Manifest struct {
+	RelayQualityScoringV1   bool                        `json:"enable_relay_quality_scoring_v1,omitempty"`
 	GamePingRegions         map[string]string           `json:"game_ping_regions,omitempty"`
 	GamePingOptimizerV1     bool                        `json:"enable_game_ping_optimizer_v1,omitempty"`
 	BrowserAutopilotV1      bool                        `json:"enable_browser_autopilot_v1,omitempty"`
