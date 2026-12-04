@@ -295,29 +295,81 @@ func (s *RouteSelector) Observe(m RouteMeasurement) {
 		s.history.Measurements = s.history.Measurements[len(s.history.Measurements)-256:]
 	}
 }
-func (s *RouteSelector) Select(now time.Time) Selection {
+
+// RecentReply подтверждает доступность WAN уже полученным ответом текущей сети.
+func (s *RouteSelector) RecentReply(now time.Time, network string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.since.IsZero() {
-		s.since = now
+	for _, m := range s.measurements {
+		if network == "" || m.Network != network || !m.Available {
+			continue
+		}
+		for _, p := range m.Probes {
+			age := now.Sub(p.At)
+			if p.Outcome == Reply && age >= 0 && age <= min(s.p.MaxAge, 30*time.Second) {
+				return true
+			}
+		}
 	}
+	return false
+}
+
+// BestRelay выбирает только среди свежих измерений релеев текущей сети.
+// Выбор для одного домена не меняет общий маршрут и состояние FlapGuard.
+func (s *RouteSelector) BestRelay(now time.Time, network string, spread SpreadConfig) RouteMeasurement {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ranked := s.rankedLocked(now, network, true, spread.Enabled)
+	id := spread.preferred(ranked)
+	for _, r := range ranked {
+		if r.ID == id {
+			return r.Measurement
+		}
+	}
+	return RouteMeasurement{}
+}
+
+// ScoredRelay возвращает оценку для уже проверенного узла подписанного флота.
+func (cfg SpreadConfig) ScoredRelay(id string, q Quality, load float64) RouteScore {
+	return RouteScore{ID: id, Score: qualityScore(q, load, cfg.Enabled), Measurement: RouteMeasurement{Load: load}}
+}
+func (cfg SpreadConfig) PreferredRelay(candidates []RouteScore) string {
+	sortRouteScores(candidates)
+	return cfg.preferred(candidates)
+}
+func (s *RouteSelector) rankedLocked(now time.Time, network string, relaysOnly, spread bool) []RouteScore {
 	ranked := make([]RouteScore, 0, len(s.measurements))
 	for id, m := range s.measurements {
+		if relaysOnly && (id == Direct || !m.Available || m.Network != network) {
+			continue
+		}
 		if now.Sub(m.ObservedAt) > min(s.p.MaxAge, QualityWindow) || m.ObservedAt.After(now) {
 			continue
 		}
 		q := s.qualityLocked(id, now)
-		v := qualityScore(q, m.Load, s.spread.Enabled && id != Direct)
+		v := qualityScore(q, m.Load, spread && id != Direct)
 		if !math.IsInf(v, 1) {
 			ranked = append(ranked, RouteScore{id, v, m})
 		}
 	}
+	sortRouteScores(ranked)
+	return ranked
+}
+func sortRouteScores(ranked []RouteScore) {
 	sort.Slice(ranked, func(i, j int) bool {
 		if ranked[i].Score == ranked[j].Score {
 			return ranked[i].ID < ranked[j].ID
 		}
 		return ranked[i].Score < ranked[j].Score
 	})
+}
+func (s *RouteSelector) Select(now time.Time) Selection {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.since.IsZero() {
+		s.since = now
+	}
+	ranked := s.rankedLocked(now, "", false, s.spread.Enabled)
 	out := Selection{Primary: s.current, Ranked: ranked}
 	currentScore := math.Inf(1)
 	for _, r := range ranked {

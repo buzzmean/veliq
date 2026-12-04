@@ -67,9 +67,11 @@ type Trial struct {
 	DurationMS       int64  `json:"duration_ms"`
 }
 type Plan struct {
+	AutopilotRelayAddress string `json:"-"`
 	// Snapshot of the shared listener's browser role before OPEN. It cannot be
 	// borrowed by an ordinary tunnel when profiles change during socket setup.
 	BrowserRecoveryAuthorized bool   `json:"-"`
+	Autopilot                 bool   `json:"-"`
 	FirstFlightManaged        bool   `json:"-"` // Route ladder owns bounded pre-ServerHello retries.
 	YouTubeLocalGeneration    uint64 `json:"-"` // Reject stale plans before opening an upstream.
 	// Set only by native planner when no protected DNS/outer association exists.
@@ -602,9 +604,27 @@ func (s *Server) handle(c net.Conn, acceptedAt time.Time) {
 		writeError(c, 502)
 		return
 	}
-	openCtx, stopOpen := context.WithTimeout(lifetime, 3*time.Second)
+	openBudget := 3 * time.Second
+	if plan.Autopilot {
+		openBudget = 8 * time.Second
+	}
+	openCtx, stopOpen := context.WithTimeout(lifetime, openBudget)
 	defer stopOpen()
-	c.SetDeadline(time.Now().Add(3 * time.Second))
+	c.SetDeadline(time.Now().Add(openBudget))
+	// CONNECT обычно ждёт 200 без данных. EOF до OPEN отменяет поиск маршрута.
+	var peerDone chan struct{}
+	if plan.Autopilot && q.Secure && parsed.Buffered() == 0 {
+		peerDone = make(chan struct{})
+		go func() {
+			defer close(peerDone)
+			if _, err := parsed.Peek(1); err != nil {
+				var timeout net.Error
+				if !errors.As(err, &timeout) || !timeout.Timeout() {
+					stopOpen()
+				}
+			}
+		}()
+	}
 	openStarted := time.Now()
 	var upstream net.Conn
 	if s.cfg.OpenPlan != nil {
@@ -616,6 +636,11 @@ func (s *Server) handle(c net.Conn, acceptedAt time.Time) {
 		s.mu.Unlock()
 	} else {
 		upstream, e = s.cfg.Open(openCtx, q, plan)
+	}
+	if peerDone != nil {
+		c.SetReadDeadline(time.Now())
+		<-peerDone
+		c.SetReadDeadline(time.Time{})
 	}
 	s.mu.Lock()
 	openedRecord := s.records[id]

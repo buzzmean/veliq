@@ -42,15 +42,16 @@ type FleetRelay interface {
 	OpenDatagram(context.Context, Flow) (Datagram, string, error)
 }
 type Policy struct {
-	Route          Route
-	BlockOnFailure bool
-	Auto           bool
-	Block          bool
-	Backups        []Route
-	ExactRelay     bool // This route was measured against a specific physical relay.
-	RelayAddress   string
-	ImplicitRelay  bool
-	fleet          FleetRelay
+	Route               Route
+	BlockOnFailure      bool
+	Auto                bool
+	Block               bool
+	Backups             []Route
+	PreferMeasuredRelay bool // Вне режима fleet привязать новый поток к измеренному адресу.
+	ExactRelay          bool // This route was measured against a specific physical relay.
+	RelayAddress        string
+	ImplicitRelay       bool
+	fleet               FleetRelay
 }
 type Key struct {
 	Protocol            string
@@ -174,7 +175,7 @@ func (e *Engine) reserve(f Flow) (Key, Policy, Relay, error) {
 	if p.fleet != nil {
 		return k, p, nil, nil
 	}
-	if p.ExactRelay {
+	if p.ExactRelay || p.PreferMeasuredRelay {
 		node := e.exactRelays[p.Route.RelayID]
 		if p.RelayAddress == "" || p.RelayAddress != node.address {
 			return k, p, nil, nil

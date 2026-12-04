@@ -83,6 +83,9 @@ func (c *Controller) openBrowserPlan(ctx context.Context, current profilesResult
 	if p.YouTubeLocalGeneration != 0 {
 		return c.openYouTubeLocalBeta(ctx, current, q, p, open)
 	}
+	if p.Probe == autopilotSource {
+		return c.openAutopilot(ctx, current, q, p, open)
+	}
 	if current.enabled && riotAuto(current.profile) && riotHost(q.Host) && p.Policy.Source == "riot_direct_first" {
 		return c.openRiotPlan(ctx, current, q, p, open)
 	}

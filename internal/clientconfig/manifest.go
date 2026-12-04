@@ -13,6 +13,7 @@ import (
 )
 
 type Manifest struct {
+	BrowserAutopilotV1      bool                        `json:"enable_browser_autopilot_v1,omitempty"`
 	AdaptiveSplitV1         bool                        `json:"enable_adaptive_split_v1,omitempty"`
 	ClubDampingV1           bool                        `json:"enable_club_damping_v1,omitempty"`
 	ClubImage               bool                        `json:"club_image,omitempty"`

@@ -337,6 +337,36 @@ type fleetAttempt struct {
 	group *fleetAffinity
 }
 
+// Для AUTO используем только узлы, уже допущенные подписанной политикой и квотами.
+func (f *relayFleet) browserRelay(network string, dst netip.AddrPort, spread optimizer.SpreadConfig) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := f.now()
+	if network != f.observedNetwork || !f.expires.After(now) {
+		return ""
+	}
+	var scores []optimizer.RouteScore
+	for _, n := range f.nodes {
+		if n.pool == nil {
+			continue
+		}
+		q, deny := f.eligibleQuality(n, dst, now)
+		if deny != "" {
+			continue
+		}
+		if a := f.affinity[network]; a != nil {
+			if a.node.id == n.id && a.node.address == n.address {
+				return n.id
+			}
+			continue
+		}
+		scores = append(scores, spread.ScoredRelay(n.id, q, 1-n.weight))
+	}
+	if len(scores) == 0 {
+		return ""
+	}
+	return spread.PreferredRelay(scores)
+}
 func (f *relayFleet) reserve(flow routing.Flow, excluded string) (fleetAttempt, error) {
 	network, now := f.network(), f.now()
 	f.mu.Lock()
@@ -360,7 +390,7 @@ func (f *relayFleet) reserve(flow routing.Flow, excluded string) (fleetAttempt, 
 	var candidates []fleetNode
 	reason := f.emptyReason
 	for _, node := range f.nodes {
-		if node.id == excluded || node.pool == nil {
+		if node.id == excluded || node.pool == nil || flow.OriginReason == autopilotSource && (flow.PinnedPolicy == nil || flow.PinnedPolicy.Route.RelayID != node.id) {
 			continue
 		}
 		q, blocked := f.eligibleQuality(node, flow.Destination, now)

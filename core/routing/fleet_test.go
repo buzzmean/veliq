@@ -202,3 +202,26 @@ func TestFleetAdaptiveUDPWaitsForNewFlowAfterDirectFailure(t *testing.T) {
 	}
 	_ = next.Close()
 }
+
+func TestMeasuredBrowserRelayHonorsFleet(t *testing.T) {
+	engine := New(16)
+	alias, physical := &fleetRouteLegacy{}, &fleetRouteLegacy{}
+	fleet := &fleetRouteFixture{}
+	engine.SetFleetRelay(fleet)
+	engine.SetRelay("relay", alias)
+	engine.SetExactRelay("relay", "address", physical)
+	flow := Flow{PID: 7, ProcessPath: "fixture.exe", ApplicationID: "browser", Source: netip.MustParseAddrPort("127.0.0.1:50000"), Destination: netip.MustParseAddrPort("198.51.100.9:443"), PinnedPolicy: &Policy{Route: Route{RelayID: "relay"}, RelayAddress: "address", PreferMeasuredRelay: true, ImplicitRelay: true, BlockOnFailure: true}}
+	open := func() {
+		c, err := engine.OpenTCP(context.Background(), flow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Close()
+	}
+	open()
+	fleet.enabled = true
+	open()
+	if physical.calls != 1 || alias.calls != 0 || fleet.calls != 1 {
+		t.Fatal(physical.calls, alias.calls, fleet.calls)
+	}
+}

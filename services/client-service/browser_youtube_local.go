@@ -365,7 +365,7 @@ func (c *Controller) youtubeEngine(cur profilesResult, q browserproxy.Request, p
 	}
 
 	if candidate == adaptiveSplit || candidate == adaptiveSplitReverse {
-		if !c.adaptiveSplitV1 || !adaptiveSplitTarget(q.Host) || !youtubeLocalBetaAuthority(q) {
+		if !(p.Probe == autopilotSource && c.autopilotPlanAllowed(cur, q, p)) && (!c.adaptiveSplitV1 || !adaptiveSplitTarget(q.Host) || !youtubeLocalBetaAuthority(q)) {
 			return "", nil
 		}
 		preset = adaptiveSplit
@@ -416,7 +416,11 @@ func (c *Controller) youtubeEngine(cur profilesResult, q browserproxy.Request, p
 		return "", nil
 	}
 	engine := localstrategy.New()
-	profile := localstrategy.Profile{ID: id, Name: "Browser LOCAL / " + candidate, Version: 1, Application: q.Owner.Exe, Protocol: "tcp", Ports: []uint16{443}, Domains: domains, IPs: ips, Strategy: "chain", Actions: actions, Preset: preset, PresetVersion: localstrategy.PresetVersion, Cutoff: 1, Enabled: true}
+	port := uint16(443)
+	if p.Probe == autopilotSource {
+		port = q.Port
+	}
+	profile := localstrategy.Profile{ID: id, Name: "Browser LOCAL / " + candidate, Version: 1, Application: q.Owner.Exe, Protocol: "tcp", Ports: []uint16{port}, Domains: domains, IPs: ips, Strategy: "chain", Actions: actions, Preset: preset, PresetVersion: localstrategy.PresetVersion, Cutoff: 1, Enabled: true}
 	if engine.Reload(localstrategy.Config{Version: 1, Enabled: true, User: []localstrategy.Profile{profile}}) != nil {
 		return "", nil
 	}

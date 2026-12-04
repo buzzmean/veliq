@@ -16,7 +16,7 @@ import (
 )
 
 func (c *Controller) refreshNetworkContext(ctx context.Context) {
-	if c.clubDampingV1 {
+	if c.clubDampingV1 || c.autopilot != nil {
 		c.refreshNetworkMu.Lock()
 		defer c.refreshNetworkMu.Unlock()
 	}
@@ -33,9 +33,12 @@ func (c *Controller) refreshNetworkContext(ctx context.Context) {
 	}
 	c.mergeConflicts(&n)
 	c.network.Store(&n)
-	if c.clubDampingV1 && n.Error == "" && n.Fingerprint != "" {
+	if (c.clubDampingV1 || c.autopilot != nil) && n.Error == "" && n.Fingerprint != "" {
 		if old := c.confirmedNetwork; old != "" && old != n.Fingerprint {
 			c.browser.directTimeouts.InvalidateNetwork(old)
+			if c.autopilot != nil {
+				c.autopilot.invalidate(old)
+			}
 		}
 		c.confirmedNetwork = n.Fingerprint
 	}

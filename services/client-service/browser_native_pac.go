@@ -29,7 +29,7 @@ func (c *Controller) openNativePAC(ctx context.Context, q browserproxy.Request, 
 	defer stopGate()
 	failures := make(chan error, 1)
 	originReport := &originReportRef{}
-	watchOrigin := relayOriginEligible(q, plan)
+	watchOrigin := plan.Probe != autopilotSource && relayOriginEligible(q, plan)
 	d.OriginDomain = q.Host
 	d.NewConnectionsOnly = true
 	d.BlockOnFailure = true

@@ -26,11 +26,11 @@ import (
 
 type browserRuntime struct {
 	adaptiveBudget adaptiveAttemptBudget
-	authority browserAuthorityRuntime
-	youtube   *youtubeRuntime
-	dnsWire   *browserDNSRuntime
-	domains   browserDomainIndex
-	readiness browserPolicyReadiness
+	authority      browserAuthorityRuntime
+	youtube        *youtubeRuntime
+	dnsWire        *browserDNSRuntime
+	domains        browserDomainIndex
+	readiness      browserPolicyReadiness
 
 	youtubeLocalBetaProbes  chan struct{}
 	automaticTLSLocal       *localstrategy.Cache
@@ -242,6 +242,9 @@ func (c *Controller) openBrowser(ctx context.Context, q browserproxy.Request, pl
 	if current.routingDisabled {
 		return openBrowserDirectCompatibility(ctx, disabledBrowserPlan(plan))
 	}
+	if plan.Probe == autopilotSource && plan.Policy.Action != flowpolicy.Direct && (c.autopilot == nil || c.autopilot.isOffline()) {
+		return nil, errRouteScope
+	}
 	if current.network != plan.Network || current.enabled != plan.Enabled {
 		return nil, errors.New("browser policy changed before upstream open")
 	}
@@ -255,6 +258,14 @@ func (c *Controller) openBrowser(ctx context.Context, q browserproxy.Request, pl
 	d.OriginDomain = q.Host
 	d.OriginHintOnly = q.HintOnly
 	d.Flow = routing.Flow{OriginDomain: q.Host, OriginService: c.browserOriginPolicy(q.Host).Group, OriginReason: c.browserTrafficReason(current, q, plan), Protocol: "tcp", Source: q.Source, Destination: plan.Destination, PID: q.Owner.PID, ProcessPath: q.Owner.Exe, ApplicationID: q.Owner.Profile, Network: current.network, PinnedPolicy: d.Flow.PinnedPolicy}
+	if plan.Probe == autopilotSource && plan.Policy.Action == flowpolicy.RelayRequired {
+		d.Flow.OriginReason = autopilotSource
+		// Точная пара ID/адрес исключает старый псевдоним VPS-01. Политика fleet
+		// по-прежнему проверяет квоты и уже закреплённый физический узел.
+		d.Flow.PinnedPolicy.PreferMeasuredRelay = true
+		d.Flow.PinnedPolicy.ImplicitRelay = true
+		d.Flow.PinnedPolicy.RelayAddress = plan.AutopilotRelayAddress
+	}
 	if riotAuto(current.profile) && riotHost(q.Host) {
 		d.Flow.OriginService = "riot-client"
 	}
@@ -272,7 +283,7 @@ func (c *Controller) openBrowser(ctx context.Context, q browserproxy.Request, pl
 		}
 	}
 	if d.Route.Local() {
-		managedLocal := plan.Policy.Source == youtubeLadderSource || plan.Policy.Source == automaticTLSLocalSource ||
+		managedLocal := plan.Policy.Source == autopilotSource || plan.Policy.Source == youtubeLadderSource || plan.Policy.Source == automaticTLSLocalSource ||
 			plan.YouTubeLocalGeneration != 0 && plan.Policy.Source == youTubeLocalBetaSource
 		if !c.browserLocalAllowed(current.network) && !(managedLocal && c.youtubeLocalAllowed(current.network)) {
 			return nil, errors.New("native local strategy unavailable on current network")
@@ -360,8 +371,11 @@ func (c *Controller) browserPlan(ctx context.Context, q browserproxy.Request) (b
 	if generation := c.youtubeLocalBetaOriginScope(q); generation != 0 {
 		return c.planYouTubeLocalBeta(ctx, current, q, generation)
 	}
-	if cached, ok := c.browserDNSCachedPlan(q, current); ok {
-		return cached, nil
+	auto := c.autopilotOrigin(current, q)
+	if !auto {
+		if cached, ok := c.browserDNSCachedPlan(q, current); ok {
+			return cached, nil
+		}
 	}
 	lookup, stop := context.WithTimeout(ctx, time.Second)
 	resolver := c.BrowserResolver
@@ -372,6 +386,9 @@ func (c *Controller) browserPlan(ctx context.Context, q browserproxy.Request) (b
 	stop()
 	if err != nil || len(addresses) == 0 {
 		base := browserproxy.Plan{Network: current.network, Enabled: current.enabled, Policy: browserDNSPolicy(current)}
+		if auto {
+			return base, browserproxy.ErrOriginDNS
+		}
 		recovered, ok := c.recoverBrowserDNS(ctx, q, current, base)
 		if ok {
 			return recovered, nil
@@ -417,6 +434,13 @@ func (c *Controller) browserPlan(ctx context.Context, q browserproxy.Request) (b
 		result = flowpolicy.Result{Action: flowpolicy.Direct, Fallback: flowpolicy.FailOpen, Source: "profile_direct", Reason: "ordinary origin in DIRECT profile"}
 	}
 	plan := browserproxy.Plan{DirectCandidates: candidates, RelayCandidates: relayCandidates, Network: current.network, Enabled: current.enabled, Policy: result, Destination: dest, Probe: "NOT_PROBED"}
+	if auto && c.autopilotPlanAllowed(current, q, plan) {
+		plan.Policy = autopilotDirect()
+		plan.Probe = autopilotSource
+		plan.Autopilot = true
+		plan.FirstFlightManaged = true
+		return plan, nil
+	}
 	if riotAuto(current.profile) && riotHost(q.Host) && !protectedBrowserDomain(q.Host) && result.Source != "rule" {
 		plan.Policy = flowpolicy.Result{Action: flowpolicy.Direct, Fallback: flowpolicy.FailBlock, Source: "riot_direct_first", Reason: "Launcher: bounded TLS first flight; prefer healthy DNS address before LOCAL/RELAY"}
 		plan.DirectCandidates = candidates
