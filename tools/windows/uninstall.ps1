@@ -5,7 +5,7 @@ Assert-Administrator
 . (Join-Path $PSScriptRoot 'browser-policy-watchdog.ps1')
 $service=Get-Service VELIQ -ErrorAction SilentlyContinue
 if($service){
- $scm=Get-CimInstance Win32_Service -Filter "Name='VELIQ'" -OperationTimeoutSec 5
+ $scm=Get-CimInstance Win32_Service -Filter "Name='VELIQ'" -OperationTimeoutSec 25
  $expected=[IO.Path]::GetFullPath((Join-Path $InstallDirectory 'veliq-service.exe'))
  $match=[regex]::Match([string]$scm.PathName,'^\s*"([^"]+)"(?:\s|$)')
  if(!$match.Success -or [IO.Path]::GetFullPath($match.Groups[1].Value) -ine $expected){throw 'SCM installation path mismatch; no stop/delete/policy changes performed'}

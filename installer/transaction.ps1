@@ -49,7 +49,7 @@ function Get-OwnedService {
  if($scResult -eq 1060){$global:LASTEXITCODE=0;return $null}
  if($scResult -ne 0){throw "INSTALL_SERVICE_QUERY_FAILED_$scResult"}
  try{
-  $scm=Get-CimInstance Win32_Service -Filter "Name='VELIQ'" -OperationTimeoutSec 5
+  $scm=Get-CimInstance Win32_Service -Filter "Name='VELIQ'" -OperationTimeoutSec 25
  }catch{
   $errorId=[string]$_.FullyQualifiedErrorId
   $code=if($errorId -match '0x[0-9A-Fa-f]{8}'){$Matches[0]}else{'unknown'}

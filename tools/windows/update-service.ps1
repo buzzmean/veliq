@@ -27,7 +27,7 @@ if($source -ieq $target){throw 'Build source must differ from installed executab
 $manifest=Get-Content -Raw -LiteralPath $manifestFile|ConvertFrom-Json
 $owner=[Security.Principal.SecurityIdentifier]::new([string]$manifest.owner_sid)
 $service=Get-Service -Name VELIQ -ErrorAction Stop
-$scm=Get-CimInstance -ClassName Win32_Service -Filter "Name='VELIQ'" -OperationTimeoutSec 5
+$scm=Get-CimInstance -ClassName Win32_Service -Filter "Name='VELIQ'" -OperationTimeoutSec 25
 if($null -eq $scm){throw 'Installed SCM service not found'}
 Assert-ServiceUpdateScmTarget ([string]$scm.PathName) $target
 $oldStartMode=[string]$scm.StartMode
@@ -119,7 +119,7 @@ try{
  $failureCode='SERVICE_UPDATE_FAILED';if($failure -cmatch '^([A-Z][A-Z0-9_]{3,80})(;|$)'){$failureCode=$Matches[1]}
  if(Get-Command Write-VeliqInstallDiagnostic -ErrorAction SilentlyContinue){
   try{
-   $failedState=Get-CimInstance Win32_Service -Filter "Name='VELIQ'" -OperationTimeoutSec 5
+   $failedState=Get-CimInstance Win32_Service -Filter "Name='VELIQ'" -OperationTimeoutSec 25
    Write-VeliqInstallDiagnostic 'SERVICE_UPDATE_ERROR' @{scm_state=[string]$failedState.State;scm_exit_code=[int]$failedState.ExitCode;binary_replaced=$replaced;code=$failureCode}
   }catch{Write-Host 'INSTALL_SERVICE_ERROR_DIAGNOSTICS_UNAVAILABLE; rollback continues'}
  }
@@ -132,7 +132,7 @@ try{
   throw "$failureCode; Windows update refused before replacement; previous binary/ACL retained: $failure. Backup: $backup"
  }
  try{
-  $failedService=Get-CimInstance -ClassName Win32_Service -Filter "Name='VELIQ'" -OperationTimeoutSec 5
+  $failedService=Get-CimInstance -ClassName Win32_Service -Filter "Name='VELIQ'" -OperationTimeoutSec 25
   Stop-Service VELIQ -ErrorAction SilentlyContinue
   $service.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
   if($null -ne $failedService -and $failedService.ProcessId -gt 0){try{$failedProcess=[Diagnostics.Process]::GetProcessById([int]$failedService.ProcessId);if(!$failedProcess.WaitForExit(30000)){throw 'Failed service image still running; backup retained'}}catch [ArgumentException]{} }

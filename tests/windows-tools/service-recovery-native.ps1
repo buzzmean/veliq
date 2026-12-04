@@ -97,7 +97,7 @@ public static class VeliqRecoveryFixture {
 
 function Assert-OwnedRecoveryFixture([string]$InstallDirectory){
  $expected='"'+(Join-Path $InstallDirectory 'veliq-service.exe')+'" -config "'+(Join-Path $InstallDirectory 'service.json')+'"'
- $service=Get-CimInstance Win32_Service -Filter "Name='VELIQ'" -OperationTimeoutSec 5
+ $service=Get-CimInstance Win32_Service -Filter "Name='VELIQ'" -OperationTimeoutSec 25
  if(!$service -or $service.PathName -cne $expected){throw 'RECOVERY_FIXTURE_OWNED_SERVICE_REQUIRED'}
  return $service
 }
