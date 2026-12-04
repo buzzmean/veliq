@@ -1,0 +1,26 @@
+[Unit]
+Description=VELIQ FI-only signed artifact return
+ConditionPathExists=/var/lib/veliq-fi-return/armed.json
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+TimeoutStartSec=60
+StateDirectory=veliq-fi-return
+StateDirectoryMode=0700
+LoadCredential=return-token:/etc/neexitlag/fi-return/return-token
+LoadCredential=witness-key:/etc/neexitlag/fi-return/witness-key
+ExecStart=/opt/neexitlag/bin/fi-systemd-return
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/neexitlag/bin
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK

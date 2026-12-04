@@ -69,10 +69,21 @@ func (a *API) sendFleetSigned(w http.ResponseWriter, domain string, value any) {
 
 func (a *API) fleetRegistry(w http.ResponseWriter, r *http.Request) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if want := a.Settings.FleetRegistryToken; !ok || len(want) < 24 ||
-		subtle.ConstantTimeCompare([]byte(token), []byte(want)) != 1 {
+	match := func(want string) bool {
+		return ok && len(want) >= 24 && subtle.ConstantTimeCompare([]byte(token), []byte(want)) == 1
+	}
+	owner := match(a.Settings.FleetRegistryToken)
+	doReturn := !owner && a.Settings.ArtifactTransitions && match(a.Settings.ArtifactReturnToken)
+	if !owner && !doReturn {
 		a.fail(w, 401, "fleet registry authorization required")
 		return
+	}
+	if doReturn && r.Method == http.MethodGet {
+		id := r.URL.Query().Get("node")
+		if id != "" && id != a.Settings.ArtifactNode {
+			a.fail(w, 403, "artifact return credential scope")
+			return
+		}
 	}
 	if r.Method == http.MethodGet {
 		ctx := r.Context()
@@ -107,9 +118,12 @@ func (a *API) fleetRegistry(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		meta := row.Fleet
-		respond(w, 200, map[string]any{"registry_version": version, "relay_id": row.ID, "address": row.Address,
-			"phase": meta.Phase, "applied_version": meta.AppliedVersion, "observed_at": meta.Observed, "load": meta.Load,
-			"source_commit": meta.SourceCommit, "artifact_sha256": meta.SHA256, "artifact_bytes": meta.Bytes})
+		out := map[string]any{"registry_version": version, "relay_id": row.ID, "address": row.Address, "phase": meta.Phase, "applied_version": meta.AppliedVersion, "observed_at": meta.Observed, "load": meta.Load, "source_commit": meta.SourceCommit, "artifact_sha256": meta.SHA256, "artifact_bytes": meta.Bytes}
+		if a.Settings.ArtifactTransitions || meta.ArtifactTransition != nil {
+			out["artifact_transition"] = meta.ArtifactTransition
+			out["load_sample_available"] = meta.Sampled
+		}
+		respond(w, 200, out)
 		return
 	}
 	var req FleetRegistryChange
@@ -117,7 +131,21 @@ func (a *API) fleetRegistry(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, 400, "invalid fleet operation")
 		return
 	}
-	version, err := a.Store.changeFleetRegistry(r.Context(), req)
+	authority := a.artifactAuthority()
+	if doReturn {
+		q := req.Artifact
+		if authority == nil || q == nil || q.Node != authority.node || req.Node != nil || req.Cohort != nil || (q.Action != "restore" && q.Action != "finish") {
+			a.fail(w, 403, "artifact return credential scope")
+			return
+		}
+		authority.returnOnly = true
+	}
+	version, err := a.Store.changeFleetRegistryAuthorized(r.Context(), req, authority)
+	var artifactErr *artifactConflict
+	if errors.As(err, &artifactErr) {
+		a.fail(w, 409, artifactErr.Error())
+		return
+	}
 	if errors.Is(err, ErrFleetRegistryConflict) {
 		a.fail(w, 409, "fleet registry compare and publish rejected")
 		return

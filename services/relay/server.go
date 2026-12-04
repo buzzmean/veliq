@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/buzzmean/veliq/core/protocol"
@@ -24,6 +25,8 @@ import (
 )
 
 type Config struct {
+	Pilot *PilotConfig
+
 	TLS                   *tls.Config
 	MaxSessions, MaxFlows int
 	IdleTimeout           time.Duration
@@ -66,6 +69,8 @@ type Metrics struct {
 	LocalDrops                                                                       telemetry.Counters
 }
 type Server struct {
+	pilot *pilotAdmission
+
 	Traffic     func() []traffic.MonthRow
 	listener    *quic.Listener
 	config      Config
@@ -136,11 +141,46 @@ func Listen(addr string, c Config) (*Server, error) {
 			return &transportConfig, nil
 		}
 	}
+	var pilot *pilotAdmission
+	if c.Pilot != nil && c.Pilot.Enabled {
+		if c.Fleet == nil {
+			return nil, security.ErrPilot
+		}
+		var err error
+		pilot, err = newPilotAdmission(c.Fleet.node, c.Pilot, c.TLS)
+		if err != nil {
+			return nil, err
+		}
+		// ALPN is known at TLS ClientHello, not in QUIC ClientInfo. Retain the
+		// normal fleet handshake gate for every non-pilot protocol.
+		q.GetConfigForClient = nil
+		base := c.TLS.Clone()
+		base.NextProtos = append(append([]string(nil), base.NextProtos...), protocol.PilotALPN)
+		previous := base.GetConfigForClient
+		base.GetConfigForClient = nil
+		c.TLS = base.Clone()
+		c.TLS.GetConfigForClient = func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+			isolated := len(h.SupportedProtos) == 1 && h.SupportedProtos[0] == protocol.PilotALPN
+			if isolated {
+				if !c.Fleet.pilotHandshake(time.Now()) {
+					return nil, errFleetAdmission
+				}
+			} else {
+				if !c.Fleet.permitHandshake(time.Now()) {
+					return nil, errFleetAdmission
+				}
+				if previous != nil {
+					return previous(h)
+				}
+			}
+			return base, nil
+		}
+	}
 	l, e := quic.ListenAddr(addr, c.TLS, q)
 	if e != nil {
 		return nil, e
 	}
-	s := &Server{listener: l, config: c, sem: make(chan struct{}, c.MaxSessions), connections: make(map[*quic.Conn]struct{}), done: make(chan struct{})}
+	s := &Server{pilot: pilot, listener: l, config: c, sem: make(chan struct{}, c.MaxSessions), connections: make(map[*quic.Conn]struct{}), done: make(chan struct{})}
 	s.wg.Add(1)
 	go s.accept()
 	return s, nil
@@ -166,7 +206,7 @@ func (s *Server) accept() {
 		if e != nil {
 			return
 		}
-		if s.config.Fleet != nil && !s.config.Fleet.admitting(time.Now()) {
+		if s.config.Fleet != nil && !s.config.Fleet.admitting(time.Now()) && !(s.pilot != nil && c.ConnectionState().TLS.NegotiatedProtocol == protocol.PilotALPN) {
 			s.Metrics.FleetHandshakeRejected.Add(1)
 			c.CloseWithError(2, "fleet admission")
 			continue
@@ -251,6 +291,9 @@ func (f *flow) close() {
 }
 
 type session struct {
+	pilot    *security.PilotGrant
+	pilotRaw []byte
+
 	control         chan []byte
 	packetSequence  atomic.Uint32
 	reassembly      protocol.Reassembly
@@ -277,7 +320,11 @@ func (x *session) run() {
 		}
 	}()
 	if x.server.config.TicketVerifier != nil {
-		if e := x.authenticate(); e != nil {
+		authenticate := x.authenticate
+		if x.conn.ConnectionState().TLS.NegotiatedProtocol == protocol.PilotALPN {
+			authenticate = x.authenticatePilot
+		}
+		if e := authenticate(); e != nil {
 			x.server.Metrics.AuthFailures.Add(1)
 			x.conn.CloseWithError(1, "ticket rejected")
 			return
@@ -348,7 +395,23 @@ func (x *session) open(s *quic.Stream) {
 	if x.server.config.Fleet != nil || x.server.config.FleetObserve {
 		x.server.Metrics.FleetOpenAttempts.Add(1)
 	}
-	if gate := x.server.config.Fleet; gate != nil {
+	if x.pilot != nil {
+		release, code := x.server.pilot.reserveFlow(x.conn.Context(), x.pilotRaw, *x.pilot, o.Destination, o.Kind)
+		if code != 0 {
+			x.mu.Unlock()
+			reject(code)
+			return
+		}
+		shared, ok := x.server.config.Fleet.pilotResource(x.deviceID, true, time.Now(), x.pilot.Scope.BitsPerSecond)
+		if !ok {
+			release()
+			x.mu.Unlock()
+			reject(3)
+			return
+		}
+		defer release()
+		defer shared()
+	} else if gate := x.server.config.Fleet; gate != nil {
 		release, code := gate.reserveFlow(x.deviceID, o.Destination, o.Kind, time.Now())
 		if code != 0 {
 			x.mu.Unlock()
@@ -395,11 +458,17 @@ func (x *session) open(s *quic.Stream) {
 		c.Close()
 		return
 	}
-	if gate := x.server.config.Fleet; gate != nil && gate.flowPermission(x.deviceID, o.Destination, o.Kind, time.Now()) != 0 {
+	if gate := x.server.config.Fleet; x.pilot == nil && gate != nil && gate.flowPermission(x.deviceID, o.Destination, o.Kind, time.Now()) != 0 {
 		x.mu.Unlock()
 		c.Close()
 		x.server.Metrics.FleetOpenRejected.Add(1)
 		reject(3)
+		return
+	}
+	if x.pilot != nil && !x.server.pilot.current(x.conn.Context(), x.pilotRaw, *x.pilot, time.Now()) {
+		x.mu.Unlock()
+		c.Close()
+		reject(7)
 		return
 	}
 	if o.Kind == protocol.UDP {
@@ -412,6 +481,16 @@ func (x *session) open(s *quic.Stream) {
 		return
 	}
 	s.SetDeadline(time.Time{})
+	var pilotBudget *pilotPacer
+	if x.pilot != nil {
+		deadline := time.Now().Add(time.Duration(x.pilot.Scope.FlowMilliseconds) * time.Millisecond)
+		if x.pilot.ExpiresAt.Before(deadline) {
+			deadline = x.pilot.ExpiresAt
+		}
+		s.SetDeadline(deadline)
+		c.SetDeadline(deadline)
+		pilotBudget = &pilotPacer{remaining: x.pilot.Scope.MaxBytes, rate: x.pilot.Scope.BitsPerSecond, deadline: deadline, ctx: x.conn.Context()}
+	}
 	if o.Kind == protocol.UDP {
 		done := make(chan struct{})
 		go func() { defer close(done); x.readUDP(o.ID, f) }()
@@ -424,10 +503,18 @@ func (x *session) open(s *quic.Stream) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			_, _ = io.Copy(activityWriter{s, &f.last, &x.server.Metrics.TXBytes}, c)
+			var writer io.Writer = activityWriter{s, &f.last, &x.server.Metrics.TXBytes}
+			if pilotBudget != nil {
+				writer = pilotWriter{writer, pilotBudget}
+			}
+			_, _ = io.Copy(writer, c)
 			s.Close()
 		}()
-		_, _ = io.Copy(activityWriter{c, &f.last, &x.server.Metrics.RXBytes}, s)
+		var writer io.Writer = activityWriter{c, &f.last, &x.server.Metrics.RXBytes}
+		if pilotBudget != nil {
+			writer = pilotWriter{writer, pilotBudget}
+		}
+		_, _ = io.Copy(writer, s)
 		if t, ok := c.(*net.TCPConn); ok {
 			t.CloseWrite()
 		}
@@ -612,6 +699,15 @@ func (x *session) expire() {
 }
 func (s *Server) Handler() http.Handler {
 	m := http.NewServeMux()
+	m.HandleFunc("GET /pilot/status", func(w http.ResponseWriter, r *http.Request) {
+		node, boot, key, ok := s.PilotDescriptor()
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		json.NewEncoder(w).Encode(map[string]string{"node": node, "boot": boot, "relay_key": key})
+	})
 	m.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-s.done:

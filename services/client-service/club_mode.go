@@ -102,14 +102,14 @@ func clubReadMethod(method string) bool {
 	switch method {
 	case "automation.status", "browser.youtube.decisions", "browser.youtube.local.status", "diagnostics.status", "flight.status", "flight.context":
 		return true
-	case "account.status", "riot.status", "browser.local.probes", "traffic.status", "update.status", "local.catalog", "relay.primary.status", "relay.pool.diagnostics", "status", "profiles", "activation.status", "subscription.status", "subscription.refresh", "browser.native.status", "browser.status", "edge.status", "gameudp.status", "gameudp.cs2.endpoint", "club.status", "capture.changes.marker", "capture.changes", "capture.diagnostics":
+	case "pilot.status", "account.status", "riot.status", "browser.local.probes", "traffic.status", "update.status", "local.catalog", "relay.primary.status", "relay.pool.diagnostics", "status", "profiles", "activation.status", "subscription.status", "subscription.refresh", "browser.native.status", "browser.status", "edge.status", "gameudp.status", "gameudp.cs2.endpoint", "club.status", "capture.changes.marker", "capture.changes", "capture.diagnostics":
 		return true
 	default:
 		return false
 	}
 }
 func (c *Controller) HandleOwnerIPC(ctx context.Context, method string, raw json.RawMessage) (any, error) {
-	if c.clubMode.Load() && !clubReadMethod(method) && !emergencyMethod(method) {
+	if c.clubMode.Load() && !clubReadMethod(method) && !emergencyMethod(method) && !((method == "pilot.start" || method == "pilot.arm_auto" || method == "pilot.disarm_auto") && c.isolatedPilot.Load() != nil) {
 		return nil, errors.New("CLUB_ADMIN_MANAGED")
 	}
 	return c.Handle(ctx, method, raw)

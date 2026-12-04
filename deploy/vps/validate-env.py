@@ -8,7 +8,7 @@ import urllib.parse
 
 KEYS = {'RELAY_LISTEN', 'RELAY_METRICS', 'RELAY_ID', 'RELAY_ALLOW_CIDRS',
         'RELAY_CONTROL_PLANE', 'RELAY_CONTROL_PLANE_CA_FILE', 'RELAY_DESTINATION_POLICY',
-        'RELAY_FLEET_ADMISSION'}
+        'RELAY_FLEET_ADMISSION', 'RELAY_ISOLATED_PILOT'}
 
 def validate(path):
     settings = {}
@@ -53,6 +53,11 @@ def validate(path):
         raise ValueError('control-plane CA path must be absolute')
     if settings.get('RELAY_FLEET_ADMISSION', '0') not in {'0', '1', 'observe'}:
         raise ValueError('invalid fleet admission mode')
+    pilot = settings.get('RELAY_ISOLATED_PILOT', '0')
+    if pilot not in {'0', '1'}:
+        raise ValueError('invalid isolated pilot mode')
+    if pilot == '1' and (settings['RELAY_ID'] != 'F3-FI-01' or settings.get('RELAY_FLEET_ADMISSION') != '1'):
+        raise ValueError('isolated pilot requires the pinned FI relay and fleet admission')
     return settings
 
 if __name__ == '__main__':

@@ -6,6 +6,8 @@ import (
 	"io"
 )
 
+const PilotALPN = "neexitlag/pilot/1"
+
 const TicketALPN = "neexitlag/2"
 const MaxTicket = 8192
 

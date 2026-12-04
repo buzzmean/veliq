@@ -17,6 +17,7 @@ import (
 	controlplane "github.com/buzzmean/veliq/services/control-plane"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -45,6 +46,17 @@ func readKey(path string) (crypto.Signer, error) {
 	return s, nil
 }
 func main() {
+	artifactReturnTokenFile := flag.String("relay-artifact-return-token-file", "", "protected FI rollback-only credential file")
+	artifactEnabled := flag.Bool("relay-artifact-transitions", false, "enable explicit signed artifact transitions for one DRAIN/OFF node")
+	artifactNode := flag.String("relay-artifact-node", "", "single operator-pinned artifact transition node")
+	artifactPlatform := flag.String("relay-artifact-platform", "", "exact relay platform linux-amd64 or windows-amd64")
+	artifactReleaseTrust := flag.String("relay-artifact-release-trust-file", "", "trusted relay artifact release public keys JSON")
+	artifactWitnessTrust := flag.String("relay-artifact-witness-trust-file", "", "independent executable witness public keys JSON")
+
+	pilotNode := flag.String("isolated-pilot-node", "", "single operator-pinned relay audience")
+	pilotDevice := flag.String("isolated-pilot-device", "", "single authenticated device identity")
+	pilotTarget := flag.String("isolated-pilot-target", "", "single exact TCP target")
+	pilotEnabled := flag.Bool("isolated-pilot", false, "enable explicit short-lived operator-authorized isolated pilot API")
 	addr := flag.String("listen", "127.0.0.1:8080", "HTTP listener; use TLS ingress outside localhost")
 	sign := flag.String("signing-key", "", "Ed25519 PKCS8 PEM")
 	kid := flag.String("key-id", "dev-1", "signing key ID")
@@ -119,6 +131,14 @@ func main() {
 		if fleetRegistryToken == "" {
 			fail(fmt.Errorf("fleet registry credential empty"))
 		}
+	}
+	var artifactReturnToken string
+	if *artifactReturnTokenFile != "" {
+		raw, err := os.ReadFile(*artifactReturnTokenFile)
+		if err != nil || len(raw) > 257 || strings.TrimSpace(string(raw)) == "" {
+			fail(fmt.Errorf("artifact return credential unavailable"))
+		}
+		artifactReturnToken = strings.TrimSpace(string(raw))
 	}
 	var clubVerificationToken string
 	if *clubVerificationTokenFile != "" {
@@ -225,7 +245,38 @@ func main() {
 	if *accountOrigin != "" && (!strings.HasPrefix(*accountOrigin, "https://") || strings.Count(*accountOrigin, "/") != 2) {
 		fail(fmt.Errorf("account origin must look like https://host"))
 	}
-	api, e := controlplane.New(store, controlplane.Settings{LocalCatalogFile: *localCatalogFile, LocalLearningFile: *localLearningFile, RelayTrafficFile: *relayTrafficFile, EnrollmentProbeToken: enrollProbeToken, AdminToken: adminToken, FleetRegistryToken: fleetRegistryToken, KeyID: *kid, SigningKey: key, CA: cert, CAKey: cak, ServerCertificate: serverLeaf,
+	loadArtifactKeys := func(path string) map[string]ed25519.PublicKey {
+		if !*artifactEnabled {
+			return nil
+		}
+		raw, e := os.ReadFile(path)
+		if e != nil {
+			fail(fmt.Errorf("artifact trust file unavailable"))
+		}
+		var values map[string]string
+		if security.Parse(raw, &values) != nil {
+			fail(fmt.Errorf("invalid artifact trust file"))
+		}
+		keys := map[string]ed25519.PublicKey{}
+		for id, value := range values {
+			k, e := security.DecodePublicKey(value)
+			if e != nil {
+				fail(fmt.Errorf("invalid artifact trust key"))
+			}
+			keys[id] = k
+		}
+		return keys
+	}
+	api, e := controlplane.New(store, controlplane.Settings{ArtifactTransitions: *artifactEnabled, ArtifactReturnToken: artifactReturnToken, ArtifactNode: *artifactNode, ArtifactPlatform: *artifactPlatform, ArtifactReleaseKeys: loadArtifactKeys(*artifactReleaseTrust), ArtifactWitnessKeys: loadArtifactKeys(*artifactWitnessTrust), IsolatedPilot: *pilotEnabled, PilotNode: *pilotNode, PilotDevice: *pilotDevice, PilotTarget: func() netip.AddrPort {
+		if !*pilotEnabled {
+			return netip.AddrPort{}
+		}
+		target, e := netip.ParseAddrPort(*pilotTarget)
+		if e != nil {
+			fail(e)
+		}
+		return target
+	}(), LocalCatalogFile: *localCatalogFile, LocalLearningFile: *localLearningFile, RelayTrafficFile: *relayTrafficFile, EnrollmentProbeToken: enrollProbeToken, AdminToken: adminToken, FleetRegistryToken: fleetRegistryToken, KeyID: *kid, SigningKey: key, CA: cert, CAKey: cak, ServerCertificate: serverLeaf,
 		AccountOrigin: *accountOrigin, Mailer: mailer, Plans: plans, Payments: payments, EnforceSubscription: *enforce, PersonalTrials: *personalTrials, ClubVerificationToken: clubVerificationToken})
 	if e != nil {
 		fail(e)

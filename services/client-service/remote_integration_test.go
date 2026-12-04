@@ -150,8 +150,16 @@ func TestPrivateTLSControlPlaneAndAuthenticatedRemoteProbe(t *testing.T) {
 		t.Fatal("missing direct/relay measurements", measurements)
 	}
 	for _, m := range measurements {
-		if !m.Available || m.RTT <= 0 || m.Loss != 0 {
+		// Windows loopback may complete within one clock tick. Availability is
+		// established by authenticated replies and forwarding counters, not a
+		// fabricated strictly-positive duration.
+		if !m.Available || !m.AuthenticatedTarget || m.RTT < 0 || m.Loss != 0 || m.FailureRate != 0 || m.Samples != 5 || len(m.Probes) != 5 {
 			t.Fatal("real authenticated probe", m)
+		}
+		for _, sample := range m.Probes {
+			if sample.Outcome != optimizer.Reply || sample.RTT < 0 {
+				t.Fatal("missing authenticated probe reply")
+			}
 		}
 	}
 	// Both producers commit counters AFTER a successful socket write. The

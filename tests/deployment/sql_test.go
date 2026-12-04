@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -33,9 +34,21 @@ func TestGeneratedSQLAuthenticatesExactPassword(t *testing.T) {
 		if err := os.WriteFile(path, []byte(password), 0600); err != nil {
 			t.Fatal(err)
 		}
-		output, err := exec.CommandContext(ctx, "python3", "../../deploy/vps/database-sql.py", path).Output()
+		python := "python3"
+		if runtime.GOOS == "windows" {
+			python = "python"
+		}
+		command := exec.CommandContext(ctx, python, "../../deploy/vps/database-sql.py", path)
+		// Python must emit UTF-8 bytes even under the Windows legacy console code page.
+		command.Env = append(os.Environ(), "PYTHONUTF8=1")
+		output, err := command.Output()
 		if err != nil {
-			t.Fatal("generator failed")
+			// Never print stderr: generated SQL can contain the fixture password.
+			code := -1
+			if exit, ok := err.(*exec.ExitError); ok {
+				code = exit.ExitCode()
+			}
+			t.Fatalf("generator failed: case=%d interpreter=%s exit=%d", i, python, code)
 		}
 		sql := strings.ReplaceAll(string(output), "neexitlag", name)
 		// Match psql -f: each statement is committed separately (CREATE DATABASE

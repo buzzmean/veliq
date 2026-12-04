@@ -125,6 +125,11 @@ func (c *Controller) ConnectRemote(ctx context.Context, m Manifest) error {
 	remote.initFleet(keys, identity.ID, m.StateDirectory)
 	remoteCtx, stopRemote := context.WithCancel(c.ctx)
 	c.remoteCancel = stopRemote
+	if m.IsolatedPilot {
+		c.isolatedPilot.Store(&pilotRuntime{ctx: remoteCtx, cp: cp, keys: keys, tls: cfg, status: controlclient.PilotReport{Stage: "client", Code: "ready"}})
+	} else {
+		c.isolatedPilot.Store(nil)
+	}
 	done := make(chan struct{})
 	c.remoteDone = done
 	var workers sync.WaitGroup

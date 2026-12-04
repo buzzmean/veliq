@@ -728,9 +728,15 @@ func (s *Store) RecordProviderPayment(ctx context.Context, provider, providerID,
 
 // DeviceEntitlement checks the account binding first, then legacy activation slots.
 func (s *Store) DeviceEntitlement(ctx context.Context, device string) (Entitlement, error) {
+	return deviceEntitlement(ctx, s.DB, device)
+}
+
+// The same read path accepts a transaction, so admission never acquires a
+// second pooled connection while holding a current-state snapshot.
+func deviceEntitlement(ctx context.Context, q fleetQuery, device string) (Entitlement, error) {
 	var paid, trial *time.Time
 	var blocked, lifetime bool
-	e := s.DB.QueryRow(ctx, `SELECT sub.paid_until,sub.trial_until,
+	e := q.QueryRow(ctx, `SELECT sub.paid_until,sub.trial_until,
 		(ac.disabled OR c.id IS NULL OR c.revoked OR (NOT sub.lifetime AND c.expires_at<=now())),sub.lifetime
 		FROM account_device_bindings b JOIN subscriptions sub ON sub.id=b.subscription_id
 		JOIN accounts ac ON ac.id=sub.account_id LEFT JOIN activation_codes c ON c.subscription_id=sub.id
@@ -748,7 +754,7 @@ func (s *Store) DeviceEntitlement(ctx context.Context, device string) (Entitleme
 	if !errors.Is(e, pgx.ErrNoRows) {
 		return Entitlement{}, e
 	}
-	rows, e := s.DB.Query(ctx, `SELECT c.subscription_id IS NOT NULL,c.expires_at,sub.paid_until,
+	rows, e := q.Query(ctx, `SELECT c.subscription_id IS NOT NULL,c.expires_at,sub.paid_until,
 		coalesce(sub.lifetime AND NOT ac.disabled,false),sub.trial_until,coalesce(ac.disabled,false)
 		FROM activation_slots sl JOIN activation_codes c ON c.id=sl.code_id
 		LEFT JOIN subscriptions sub ON sub.id=c.subscription_id LEFT JOIN accounts ac ON ac.id=sub.account_id

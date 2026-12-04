@@ -1,0 +1,8 @@
+#cloud-config
+package_update: false
+package_upgrade: false
+ssh_pwauth: false
+disable_root: true
+ssh_genkeytypes: []
+runcmd:
+  - [ bash, -c, 'mkdir -p /run/veliq-seed /opt/veliq-vm && mount -o ro -L cidata /run/veliq-seed && cp -a /run/veliq-seed/payload/. /opt/veliq-vm/ && bash /opt/veliq-vm/guest.sh' ]
