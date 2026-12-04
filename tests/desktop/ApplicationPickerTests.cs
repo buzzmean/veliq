@@ -166,9 +166,9 @@ public sealed class DirectPlusV2PresentationTests
   var service=new FakeService();var vm=new DesktopViewModel(service);
   var process=new ProcessIdentity{PID=42,CreationTime=100,Path=@"C:\game.exe"};
   var f=new CaptureFlow{Pid=42,CreationTime=100,Exe=process.Path,SelectedRoute="RELAY",RelayId="VPS-01",Protocol="tcp",IpVersion="IPv4",Active=true,IdentityCurrent=true,LastSeen=DateTimeOffset.UtcNow.AddMinutes(-2)};
-  vm.Apply(service.State,[process],new(){Truncated=true,Flows=[f]});Assert.Equal("VPS-01",vm.Applications[0].Route);
+  vm.Apply(service.State,[process],new(){Truncated=true,Flows=[f]});Assert.Equal(Text.Get("RelayBackup"),vm.Applications[0].Route);
   // Service-confirmed identity is usable when optional processes IPC failed.
-  vm.Apply(service.State,null,new(){Truncated=true,Flows=[f]});Assert.Equal("VPS-01",vm.Applications[0].Route);
+  vm.Apply(service.State,null,new(){Truncated=true,Flows=[f]});Assert.Equal(Text.Get("RelayBackup"),vm.Applications[0].Route);
   f.IdentityCurrent=false;vm.Apply(service.State,null,new(){Flows=[f]});Assert.Equal(Text.Get("NoData"),vm.Applications[0].Route);
  }
  [Fact] public void AdvancedChainsRoundTripWithoutUnrecognizedPresentationFields()

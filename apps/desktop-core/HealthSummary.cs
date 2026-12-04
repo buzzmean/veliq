@@ -54,7 +54,7 @@ public sealed partial class DesktopViewModel
         b.AppendLine().AppendLine("Проверки:");
         foreach (var r in Diagnostics) b.AppendLine($"  {r.Name} | {r.Status} | {r.Detail}");
         b.AppendLine().AppendLine("Маршруты:");
-        foreach (var r in Routes) b.AppendLine($"  {r.Name} | {r.Status} | {r.Rtt} | {r.Jitter} | {r.Loss} | {r.Role}");
+        foreach (var r in Routes) b.AppendLine($"  {r.Name} [{r.Id}] | {r.Status} | {r.Rtt} | {r.Jitter} | {r.Loss} | {r.Role}");
         b.AppendLine().AppendLine("Приложения:");
         foreach (var a in Applications) b.AppendLine($"  {a.Name} | {a.Mode} | {a.Path} | {a.ProcessStatus} | {a.UserStatus} | {a.TechnicalDetails()}");
         b.AppendLine().AppendLine("Браузеры: " + BrowserReadinessText);

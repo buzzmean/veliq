@@ -686,4 +686,9 @@
   <data name="OptimizeSystemPlanned" xml:space="preserve"><value>Оптимизация системы</value></data>
   <data name="ComingSoon" xml:space="preserve"><value>Скоро</value></data>
   <data name="NoOptimizedApplications" xml:space="preserve"><value>Нет приложений с активной оптимизацией</value></data>
+  <data name="RelayFinland" xml:space="preserve"><value>Финляндия</value></data>
+  <data name="RelayNetherlands" xml:space="preserve"><value>Нидерланды</value></data>
+  <data name="RelayNetherlandsTwo" xml:space="preserve"><value>Нидерланды 2</value></data>
+  <data name="RelayGermany" xml:space="preserve"><value>Германия</value></data>
+  <data name="RelayBackup" xml:space="preserve"><value>Резервный сервер</value></data>
 </root>

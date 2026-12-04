@@ -55,7 +55,7 @@ public sealed class ViewModelTests
         var processes=new[]{new ProcessIdentity{PID=42,CreationTime=7,Path="C:\\chrome.exe"}};
         var evidence=new CaptureEvidence{Flows=[new CaptureFlow{Pid=42,CreationTime=7,Exe="C:\\chrome.exe",Protocol="tcp",IpVersion="IPv4",SelectedRoute="RELAY",RelayId="VPS-01",LastSeen=DateTimeOffset.UtcNow}]};
         row.Update(p,processes,evidence);
-        Assert.Contains("VPS-01",row.Tcp);Assert.Equal(Text.Get("NoData"),row.Udp);
+        Assert.Contains(Text.Get("RelayBackup"),row.Tcp);Assert.Equal(Text.Get("NoData"),row.Udp);
         Assert.Equal(Text.Get("IPv6Unsupported"),row.Ipv6);
         evidence.Flows[0].CreationTime=8;row.Update(p,processes,evidence);
         Assert.Equal(Text.Get("NoData"),row.Tcp);
@@ -156,7 +156,7 @@ public sealed class ViewModelTests
         Assert.Equal("Нет данных", row.Route);
         capture.Flows[0].CreationTime = 100;
         row.Update(profile, [process], capture);
-        Assert.Equal("VPS-01", row.Route);
+        Assert.Equal(Text.Get("RelayBackup"), row.Route);
     }
     [Fact]
     public async Task DiagnosticsAreRussianAndNotFabricated()
@@ -197,7 +197,7 @@ public sealed class HistoryAndSettingsTests
         vm.Apply(service.State);
         Assert.Equal("Нет данных", vm.Measurements[0].Rtt);
         Assert.Equal("12,5 мс", vm.Measurements[1].Rtt);
-        Assert.Contains("Напрямую → VPS-01", vm.Changes.Single());
+        Assert.Contains("Напрямую → Резервный сервер", vm.Changes.Single());
     }
     [Fact]
     public async Task PollingPreservesModeAndRelayCollectionIdentity()
