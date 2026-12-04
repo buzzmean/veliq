@@ -91,6 +91,9 @@ func validateChain(p Profile) error {
 			}
 			last := uint16(0)
 			for _, v := range a.Positions {
+				if v == 0 && a.Anchor == "sni" && len(a.Positions) == 1 && p.Preset == "veliq-adaptive-split-v1" {
+					continue
+				}
 				if v == 0 || v > 512 || v <= last {
 					return errors.New("split positions must increase within 1..512")
 				}

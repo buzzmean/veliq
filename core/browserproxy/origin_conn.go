@@ -40,6 +40,7 @@ type OriginReporter interface{ OriginAttempts() OriginReport }
 type OriginConfig struct {
 	// Optional finite first-flight route stepper. It is separate from IP recovery,
 	// uses its own health scope, and is never entered after ANY origin byte.
+	ReportReset bool // Distinguish ECONNRESET from ordinary EOF for opt-in recovery.
 	NextFlow  func(context.Context, string) (net.Conn, error)
 	OnFailure func(string)
 	Silence   time.Duration
@@ -177,7 +178,11 @@ func (x *originConn) Write(p []byte) (int, error) {
 	n, err := cur.Write(p)
 	x.gate.RUnlock()
 	if err != nil && (errors.Is(err, io.EOF) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)) {
-		if retry := x.retry(cur, "ORIGIN_EARLY_WRITE_CLOSED", false); retry == nil {
+		reason := "ORIGIN_EARLY_WRITE_CLOSED"
+		if x.cfg.ReportReset && errors.Is(err, syscall.ECONNRESET) {
+			reason = "ORIGIN_RESET"
+		}
+		if retry := x.retry(cur, reason, false); retry == nil {
 			return len(p), nil
 		}
 	}
@@ -262,7 +267,9 @@ func (x *originConn) Read(p []byte) (int, error) {
 			return 0, err
 		}
 		reason := "ORIGIN_EOF_NO_BYTES"
-		if errors.Is(err, os.ErrDeadlineExceeded) {
+		if x.cfg.ReportReset && errors.Is(err, syscall.ECONNRESET) {
+			reason = "ORIGIN_RESET"
+		} else if errors.Is(err, os.ErrDeadlineExceeded) {
 			reason = "ORIGIN_SILENT"
 		}
 		if err = x.retry(cur, reason, true); err != nil {

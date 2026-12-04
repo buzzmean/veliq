@@ -86,6 +86,9 @@ func (c *Controller) openBrowserPlan(ctx context.Context, current profilesResult
 	if current.enabled && riotAuto(current.profile) && riotHost(q.Host) && p.Policy.Source == "riot_direct_first" {
 		return c.openRiotPlan(ctx, current, q, p, open)
 	}
+	if c.adaptiveSplitV1 && adaptiveSplitTarget(q.Host) && c.browserAutoLocalEligible(current, q, p) {
+		return c.openAdaptiveSplit(ctx, current, q, p, open)
+	}
 	if c.browserAutoLocalEligible(current, q, p) && c.localLadderEligible(current, q, p) {
 		return c.openBrowserAutoLocal(ctx, current, q, p, open)
 	}

@@ -364,6 +364,16 @@ func (c *Controller) youtubeEngine(cur profilesResult, q browserproxy.Request, p
 		}
 	}
 
+	if candidate == adaptiveSplit || candidate == adaptiveSplitReverse {
+		if !c.adaptiveSplitV1 || !adaptiveSplitTarget(q.Host) || !youtubeLocalBetaAuthority(q) {
+			return "", nil
+		}
+		preset = adaptiveSplit
+		actions = []localstrategy.Action{{Kind: "tcp-multisplit", Anchor: "sni", Positions: []uint16{0}}}
+		if candidate == adaptiveSplitReverse {
+			actions = append(actions, localstrategy.Action{Kind: "tcp-disorder"})
+		}
+	}
 	if len(actions) == 0 {
 		return "", nil
 	}

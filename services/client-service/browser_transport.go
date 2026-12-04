@@ -25,6 +25,7 @@ import (
 )
 
 type browserRuntime struct {
+	adaptiveBudget adaptiveAttemptBudget
 	authority browserAuthorityRuntime
 	youtube   *youtubeRuntime
 	dnsWire   *browserDNSRuntime
