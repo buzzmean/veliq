@@ -434,13 +434,13 @@ func (c *Controller) Classify(identity windowsplatform.ProcessIdentity, t window
 	}
 	clubPeer := t.Destination.IsValid() && ((t.Destination.Port() != 53 && routing.LocalDestination(t.Destination.Addr())) ||
 		(t.Protocol == "tcp" && t.Destination.Port() == 3260))
+	if d, ok := c.classifyCS2Auto(identity, t); ok {
+		return d
+	}
+	if d, ok := c.classifySTUNGameAuto(identity, t); ok {
+		return d
+	}
 	if !clubPeer {
-		if d, ok := c.classifySTUNGameAuto(identity, t); ok {
-			return d
-		}
-		if d, ok := c.classifyCS2Auto(identity, t); ok {
-			return d
-		}
 		if d, ok := c.classifyGameUDP(identity, t); ok {
 			return d
 		}
@@ -451,13 +451,18 @@ func (c *Controller) Classify(identity windowsplatform.ProcessIdentity, t window
 	}
 	if clubPeer {
 		decision.Flow = routing.Flow{PID: identity.PID, ProcessPath: identity.Path, Protocol: t.Protocol, Source: t.Source, Destination: t.Destination, ApplicationID: profile.ID, PinnedPolicy: &routing.Policy{}}
-		network := ""
-		if n := c.network.Load(); n != nil {
-			network = n.Fingerprint
-		}
-		rule, matched := flowpolicy.Evaluate(profile.Rules, flowpolicy.Input{Protocol: t.Protocol, Destination: t.Destination, Network: network})
-		decision.Block = profile.Mode == profiles.Block || matched && rule.Action == flowpolicy.Block
+		publicStorage := !routing.LocalDestination(t.Destination.Addr())
+		decision.Block = profile.Mode == profiles.Block || c.cs2RouteBlocked(profile, t, "") ||
+			publicStorage && (profile.Mode == profiles.Manual || profile.Fallback == flowpolicy.Required ||
+				profile.Fallback == flowpolicy.FailBlock || c.directProxyRestrictedAddress(profile, t) ||
+				nativeBrowserProfile(profile) || browserAuto(profile))
+		decision.BlockOnFailure = decision.Block
 		decision.Flow.PinnedPolicy.Block = decision.Block
+		decision.Flow.PinnedPolicy.BlockOnFailure = decision.Block
+		decision.Policy = flowpolicy.Result{Action: flowpolicy.Direct, Source: "club_bypass", Reason: "local or storage destination"}
+		if decision.Block {
+			decision.Policy.Action, decision.Policy.Fallback = flowpolicy.Block, flowpolicy.FailBlock
+		}
 		return decision
 	}
 	// Owner-authorized availability contract: no opaque native browser capture
