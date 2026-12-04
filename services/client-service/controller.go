@@ -122,6 +122,7 @@ type Controller struct {
 	youtubeLocalBeta          youtubeLocalBetaPreference
 	activationMu              sync.Mutex
 	relayPools                map[string]*transport.Pool
+	browserRelayBalance       browserRelayBalance
 	relayPrimary              *relayPrimaryRuntime
 	autoJobs                  map[string]autoLease
 	groupBindings             map[uint32]groupBinding

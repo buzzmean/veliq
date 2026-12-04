@@ -39,6 +39,33 @@ try{
  # Earlier builds installed the GUI per-user; that copy is removed.
  $gui=Join-Path $root 'VELIQ.exe'
  $legacyGui=if($Update){''}else{Join-Path $env:LOCALAPPDATA 'Programs\VELIQ\VELIQ.exe'}
+ if($Remove){
+  $step='UNINSTALL_PREFLIGHT'
+  Assert-VeliqInstallPreflight $root -AllowRunningGui
+  if(Test-Path -LiteralPath $gui){
+   # A different executable borrowing this name or path must not be closed.
+   if((Get-FileHash -LiteralPath $gui).Hash -cne (Get-FileHash -LiteralPath (Join-Path $root 'gui\VELIQ.exe')).Hash){throw 'UNINSTALL_MODIFIED_GUI_PRESERVED'}
+  }
+  $step='GUI_SHUTDOWN'
+  $runningGui=@(Get-CimInstance Win32_Process -Filter "Name='VELIQ.exe'" -OperationTimeoutSec 5 | Where-Object {$_.ExecutablePath -ieq $gui})
+  foreach($process in $runningGui){
+   $processOwner=Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid
+   if($processOwner.ReturnValue -ne 0 -or $processOwner.Sid -cne $owner -or $process.SessionId -ne $session){throw 'UNINSTALL_OTHER_SESSION_GUI_PRESERVED'}
+  }
+  foreach($process in $runningGui){
+   try{$native=[Diagnostics.Process]::GetProcessById([int]$process.ProcessId)}catch [ArgumentException]{continue}
+   try{
+    if($native.HasExited){continue}
+    $pipe=[IO.Pipes.NamedPipeClientStream]::new('.','NeExitLag-activate-'+$owner+'-'+$session,[IO.Pipes.PipeDirection]::Out)
+    try{$pipe.Connect(3000);$pipe.WriteByte(2)}
+    catch{if(!$native.HasExited){throw 'UNINSTALL_GUI_GRACEFUL_CLOSE_FAILED'}}
+    finally{$pipe.Dispose()}
+    if(!$native.WaitForExit(15000)){throw 'UNINSTALL_GUI_CLOSE_TIMEOUT'}
+   }finally{$native.Dispose()}
+  }
+  $step='UNINSTALL_PREFLIGHT'
+  Assert-VeliqInstallPreflight $root
+ }
  if($legacyGui){
   $step='GUI_SHUTDOWN'
   $pipe=[IO.Pipes.NamedPipeClientStream]::new('.','NeExitLag-activate-'+$owner+'-'+$session,[IO.Pipes.PipeDirection]::Out)

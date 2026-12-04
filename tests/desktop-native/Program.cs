@@ -97,8 +97,31 @@ internal static partial class Program
         SaveImage(picker, "add-application"); picker.Close(); owner.Exit(); Pump();
         Pass("Add application window opens (production BAML, long title/path/PIDs)");
     }
+    static void EarlyTrayRegistration()
+    {
+        using var ico = new System.Windows.Forms.NotifyIcon { Icon = System.Drawing.SystemIcons.Application };
+        bool ready = false;
+        using var registration = new TrayRegistration(ico, Dispatcher.CurrentDispatcher, () => ready);
+        Require(ico.Visible && !registration.Check(), "Attempt initial registration without showing a window");
+        ready = true;
+        Require(!registration.Check(), "Don't re-add while Explorer is starting");
+        ready = false;
+        Require(!registration.Check(), "Shell disappearing resets readiness");
+        ready = true;
+        Require(!registration.Check() && registration.Check() && ico.Visible && !registration.Check(),
+            "Retry exactly once once Explorer is stable");
+        using var normal = new TrayRegistration(ico, Dispatcher.CurrentDispatcher, () => true);
+        Require(!normal.Check(), "Don't refresh a normal tray registration");
+        ready = false;
+        using var closing = new TrayRegistration(ico, Dispatcher.CurrentDispatcher, () => ready);
+        closing.Dispose();
+        ready = true;
+        Require(!closing.Check() && !closing.Check(), "Disposed tray cannot be re-added");
+        Pass("Late Explorer readiness triggers one shell registration retry");
+    }
     static void Lifecycle()
     {
+        EarlyTrayRegistration();
         const string executable = @"C:\Program Files\VELIQ\VELIQ.exe";
         Require(LocalPreferences.AutoStartCommand(executable) == "\"" + executable + "\" --autostart", "Run must identify Windows autostart");
         Require(LocalPreferences.IsOwnedAutoStart("\"" + executable + "\"", executable), "Existing enabled Run entry must migrate");

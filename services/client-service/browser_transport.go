@@ -302,6 +302,9 @@ func (c *Controller) openBrowser(ctx context.Context, q browserproxy.Request, pl
 		}
 	}
 	admitted := time.Now()
+	if observe {
+		d.Flow = c.balanceBrowserRelay(ctx, current, q, plan, d.Flow, admitted)
+	}
 	conn, err = c.Engine.OpenTCP(ctx, d.Flow)
 	if videoID != 0 {
 		c.relayUsage().videoOpened(videoID, admitted, time.Now(), err)

@@ -404,13 +404,17 @@ func main(){
   Unregister-ScheduledTask -TaskName $systemTask -Confirm:$false -ErrorAction SilentlyContinue
   $backgroundGui.Dispose()
  }
- # Close only the GUI belonging to this isolated fixture before uninstallation.
- $backgroundClose=[IO.Pipes.NamedPipeClientStream]::new('.','NeExitLag-activate-'+$owner+'-'+$backgroundResumed[0].SessionId,[IO.Pipes.PipeDirection]::Out)
- try{$backgroundClose.Connect(5000);$backgroundClose.WriteByte(2)}finally{$backgroundClose.Dispose()}
- try{$p=[Diagnostics.Process]::GetProcessById([int]$backgroundResumed[0].ProcessId);try{if(!$p.WaitForExit(15000)){throw 'BACKGROUND_FIXTURE_GUI_CLOSE_TIMEOUT'}}finally{$p.Dispose()}}catch [ArgumentException]{}
+ # Exercise the actual uninstall handoff with the real auto-started GUI still
+ # running. Do not mask an installer bug by closing the fixture before removal.
  $uninstaller=Join-Path $app 'unins000.exe'
- if(!(Test-Path -LiteralPath $uninstaller)){throw 'REAL_UNINSTALLER_REQUIRED'}
+ $arp='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{E18D91DB-2E64-4405-A05E-AB15A4192318}_is1'
+ $registered=(Get-ItemProperty -LiteralPath $arp).UninstallString
+ if(!(Test-Path -LiteralPath $uninstaller) -or $registered -ine ('"'+$uninstaller+'"')){throw 'REAL_SETTINGS_UNINSTALLER_REQUIRED'}
  Invoke-OwnedInstaller $uninstaller 'uninstall'
+ $remainingOwnedGui=@(Get-CimInstance Win32_Process -Filter "Name='VELIQ.exe'"|Where-Object {$_.ExecutablePath -ieq $backgroundGuiPath})
+ if($remainingOwnedGui.Count -ne 0){throw 'GUI_REMAINED_AFTER_UNINSTALL'}
+ if(Test-Path -LiteralPath $arp){throw 'SETTINGS_ENTRY_REMAINED_AFTER_UNINSTALL'}
+ Write-Output 'BETA_UNINSTALL_ACTIVE_GUI_PASS from=registered_binary automation=explicit_norestart interactive_confirmation=not_tested'
  if((Get-OwnedServiceState) -ne 'ABSENT'){throw 'SERVICE_REMAINED_AFTER_UNINSTALL'}
  foreach($name in @('VELIQ.exe','installer/install-package.ps1','unins000.exe')){if(Test-Path -LiteralPath (Join-Path $app $name)){throw 'UNINSTALL_LEFT_PACKAGE_FILES'}}
  $uninstalled=$true

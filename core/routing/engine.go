@@ -42,15 +42,17 @@ type FleetRelay interface {
 	OpenDatagram(context.Context, Flow) (Datagram, string, error)
 }
 type Policy struct {
-	Route          Route
-	BlockOnFailure bool
-	Auto           bool
-	Block          bool
-	Backups        []Route
-	ExactRelay     bool // This route was measured against a specific physical relay.
-	RelayAddress   string
-	ImplicitRelay  bool
-	fleet          FleetRelay
+	Route                 Route
+	BlockOnFailure        bool
+	Auto                  bool
+	Block                 bool
+	Backups               []Route
+	ExactBackupAddresses  map[string]string // Address-bound backups for TCP; unlisted backups keep their configured provider.
+	LegacyBalanceFallback string            // Keep selector-managed TCP in the legacy/fleet admission handoff.
+	ExactRelay            bool              // This route was measured against a specific physical relay.
+	RelayAddress          string
+	ImplicitRelay         bool
+	fleet                 FleetRelay
 }
 type Key struct {
 	Protocol            string
@@ -148,7 +150,14 @@ func (e *Engine) reserve(f Flow) (Key, Policy, Relay, error) {
 	if p.Block {
 		return k, p, nil, errors.New("application blocked by policy")
 	}
-	implicit := p.ImplicitRelay && !p.ExactRelay && !p.Route.Direct() && f.Destination.Port() != 53 && !LocalDestination(f.Destination.Addr())
+	if p.LegacyBalanceFallback != "" && e.fleet != nil && e.fleet.Enabled() {
+		// The admission mode can change after the browser calculated its pool.
+		// Revert the speculative legacy ordering, not the policy's relay floor.
+		p.Route = Route{RelayID: p.LegacyBalanceFallback}
+		p.ExactRelay, p.RelayAddress = false, ""
+		p.Backups, p.ExactBackupAddresses = nil, nil
+	}
+	implicit := p.ImplicitRelay && (!p.ExactRelay || p.LegacyBalanceFallback != "") && !p.Route.Direct() && f.Destination.Port() != 53 && !LocalDestination(f.Destination.Addr())
 	managedImplicit := implicit
 	if scoped, ok := e.fleet.(interface{ ManagesFlow(Flow) bool }); ok {
 		managedImplicit = implicit && scoped.ManagesFlow(f)
@@ -386,7 +395,15 @@ func (e *Engine) OpenTCP(ctx context.Context, f Flow) (net.Conn, error) {
 			provider := r
 			if i > 0 {
 				e.mu.Lock()
-				provider = e.relays[route.RelayID]
+				if address, exact := p.ExactBackupAddresses[route.RelayID]; exact {
+					node := e.exactRelays[route.RelayID]
+					provider = nil
+					if address != "" && address == node.address {
+						provider = node.relay
+					}
+				} else {
+					provider = e.relays[route.RelayID]
+				}
 				e.mu.Unlock()
 			}
 			if provider == nil {

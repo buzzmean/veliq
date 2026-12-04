@@ -9,6 +9,10 @@ public sealed class DesktopStartupTests
     [InlineData("--autostart", false, true)]
     [InlineData("--AUTOSTART", false, true)]
     [InlineData("--autostart", true, false)]
+    [InlineData("--club", false, true)]
+    [InlineData("--CLUB", false, true)]
+    [InlineData("--club", true, false)]
+    [InlineData("--club=", false, false)]
     [InlineData("--autostart=0", false, false)]
     [InlineData("", false, false)]
     public void OnlyWindowsAutostartUsesTheTray(string argument, bool freshSetup, bool expected) =>

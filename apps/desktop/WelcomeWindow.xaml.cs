@@ -23,6 +23,7 @@ public partial class WelcomeWindow : Window
     DateTime? activationWaitingSince;
     bool refreshing, busy, codeSelected, transitioned, started, registration, forceSignIn, nativeApproved;
     System.Windows.Forms.NotifyIcon? startupTray;
+    TrayRegistration? startupTrayRegistration;
     System.Drawing.Icon? startupIcon;
     WelcomeAccess access = new("CHECKING", "Проверяем подключение", "Подождите немного…", false);
     public WelcomeWindow(Action connected) : this(new WindowsServiceClient(), connected, true) { }
@@ -61,12 +62,13 @@ public partial class WelcomeWindow : Window
         if (quiet)
         {
             startupIcon = TrayIcons.Load("connecting");
-            startupTray = new() { Icon = startupIcon, Text = "VELIQ: проверяем подключение", Visible = true };
+            startupTray = new() { Icon = startupIcon, Text = "VELIQ: проверяем подключение" };
             var menu = new System.Windows.Forms.ContextMenuStrip();
             menu.Items.Add(Text.Get("OpenApp"), null, (_, _) => Dispatcher.Invoke(ShowFromTray));
             menu.Items.Add(Text.Get("Exit"), null, (_, _) => Dispatcher.Invoke(Exit));
             TrayMenuRenderer.Apply(menu); startupTray.ContextMenuStrip = menu;
             startupTray.MouseClick += (_, args) => { if (args.Button == System.Windows.Forms.MouseButtons.Left) Dispatcher.Invoke(ShowFromTray); };
+            startupTrayRegistration = new(startupTray, Dispatcher);
         }
         await RefreshAsync();
         if (transitioned || lifetime.IsCancellationRequested) return;
@@ -75,6 +77,7 @@ public partial class WelcomeWindow : Window
     }
     void DisposeStartupTray()
     {
+        startupTrayRegistration?.Dispose(); startupTrayRegistration = null;
         if (startupTray is not null) { startupTray.Visible = false; startupTray.ContextMenuStrip?.Dispose(); startupTray.Dispose(); startupTray = null; }
         startupIcon?.Dispose(); startupIcon = null;
     }

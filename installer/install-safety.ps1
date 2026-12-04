@@ -278,13 +278,18 @@ function Assert-VeliqReplaceableFile([string]$Path) {
   $stream.Dispose()
  }catch{Write-VeliqInstallDiagnostic 'FILE_BLOCKED' @{path=$Path;code='INSTALL_FILE_IN_USE_OR_NOT_WRITABLE'};throw 'INSTALL_FILE_IN_USE_OR_NOT_WRITABLE'}
 }
-function Assert-VeliqInstallPreflight([string]$Directory) {
+function Assert-VeliqInstallPreflight([string]$Directory,[switch]$AllowRunningGui) {
  Assert-VeliqNoPendingReboot (Get-VeliqInstallRebootState $Directory)
  if(!$Directory -or ![IO.Path]::IsPathRooted($Directory)){throw 'INSTALL_PREFLIGHT_PATH_INVALID'}
  if(!(Test-Path -LiteralPath $Directory)){return}
  $root=Get-Item -LiteralPath $Directory -Force -ErrorAction Stop
  if(!$root.PSIsContainer -or ($root.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'INSTALL_REPARSE_POINT_REJECTED'}
- Assert-VeliqReplaceableFile (Join-Path $Directory 'VELIQ.exe')
+ $gui=Join-Path $Directory 'VELIQ.exe'
+ if($AllowRunningGui){
+  # The uninstall preflight checks every other object before closing the GUI.
+  # Even in that pass the live GUI's path must not be a reparse point.
+  if((Test-Path -LiteralPath $gui) -and ((Get-Item -LiteralPath $gui -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'INSTALL_REPARSE_POINT_REJECTED'}
+ }else{Assert-VeliqReplaceableFile $gui}
  # Check exactly the directories replaced by Setup [InstallDelete]. Walk one
  # level at a time so a reparse point is rejected before following it.
  $queue=@(foreach($name in @('service','gui','tools','installer','public','driver')){Join-Path $Directory $name})

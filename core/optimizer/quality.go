@@ -337,3 +337,35 @@ func (s *RouteSelector) ReportProbeFailure(id, reason string, at time.Time) {
 	state.goodRounds = 0
 	s.pending = ""
 }
+
+// AuthenticatedRelayScore is a read-only score for one exact relay and network.
+// Unauthenticated, managed, old-network or previous-address proof is not transferable.
+func (s *RouteSelector) AuthenticatedRelayScore(id, address, network string, now time.Time) (float64, bool) {
+	if id == "" || address == "" || network == "" {
+		return 0, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := s.quality[id]
+	m := s.measurements[id]
+	matches := func(v RouteMeasurement) bool {
+		return v.AuthenticatedTarget && !v.FleetProbe && v.RouteAddress == address && v.Network == network &&
+			!v.ObservedAt.IsZero() && !v.ObservedAt.After(now) && now.Sub(v.ObservedAt) <= QualityWindow
+	}
+	if state == nil || state.fault || !matches(m) || !m.Available {
+		return 0, false
+	}
+	rounds := make([]RouteMeasurement, 0, len(state.rounds))
+	for _, v := range state.rounds {
+		if matches(v) && v.Target == m.Target {
+			rounds = append(rounds, v)
+		}
+	}
+	q := aggregate(rounds, now)
+	if q.Rounds < MinimumQualityRounds || q.MedianRTT <= 0 {
+		return 0, false
+	}
+	q.Health = "healthy"
+	score := QualityScore(q, m.Load)
+	return score, !math.IsNaN(score) && !math.IsInf(score, 0)
+}

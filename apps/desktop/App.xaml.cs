@@ -25,13 +25,15 @@ public partial class App : System.Windows.Application
             }
             return;
         }
+        var freshReport = FreshPCSetupArguments(e.Args);
+        bool automatic = DesktopStartup.IsAutomatic(e.Args, freshReport is not null);
         var sid = (WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName) + "-" + System.Diagnostics.Process.GetCurrentProcess().SessionId;
         activationPipe = "NeExitLag-activate-" + sid;
         instance = new Mutex(true, "Local\\NeExitLag-" + sid, out ownsMutex);
         if (!ownsMutex)
         {
             // A duplicate login launch must not surface the already running UI.
-            if (e.Args.Contains("--autostart", StringComparer.OrdinalIgnoreCase)) { Shutdown(); return; }
+            if (automatic) { Shutdown(); return; }
             try
             {
                 using var pipe = new NamedPipeClientStream(".", activationPipe, PipeDirection.Out, PipeOptions.Asynchronous);
@@ -46,13 +48,13 @@ public partial class App : System.Windows.Application
         LocalPreferences.MigrateLegacyUserData();
         if (ClubWindow.IsClubInstallation())
         {
-            MainWindow = new ClubWindow(); // Starts in tray, no end-user prompts.
+            var club = new ClubWindow();
+            MainWindow = club;
+            if (!automatic) club.ShowFromTray();
             _ = ListenForActivation(lifetime.Token);
             return;
         }
-        var freshReport = FreshPCSetupArguments(e.Args);
         var preferences = LocalPreferences.Load();
-        bool automatic = DesktopStartup.IsAutomatic(e.Args, freshReport is not null);
         WelcomeWindow? welcome = null;
         welcome = new WelcomeWindow(() => {
             var window = new MainWindow(preferences, freshReport is null, true);

@@ -12,6 +12,7 @@ namespace Veliq.Desktop;
 public sealed class ClubWindow : Window
 {
     readonly System.Windows.Forms.NotifyIcon tray=new();
+    readonly TrayRegistration trayRegistration;
     readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromSeconds(5)};
     readonly TextBlock title=new(){Text="Подготовка",FontSize=52,FontWeight=FontWeights.ExtraBold,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,12)};
     readonly TextBlock status=new(){Text="Подготавливаем VELIQ…",FontSize=16,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,22)};
@@ -29,11 +30,12 @@ public sealed class ClubWindow : Window
         if(icon is not null)Icon=System.Windows.Media.Imaging.BitmapFrame.Create(icon.Stream);
         Content=Layout();
         SetTray("connecting");
-        tray.Text="VELIQ · клуб";tray.Visible=true;
+        tray.Text="VELIQ · клуб";
         var menu=new System.Windows.Forms.ContextMenuStrip();menu.Items.Add("Состояние VELIQ",null,(_,_)=>Dispatcher.Invoke(ShowFromTray));menu.Items.Add("Аварийно отключить VELIQ…",null,(_,_)=>Dispatcher.Invoke(EmergencyExit));
         menu.Items.Add("Настроить пароль отключения…",null,(_,_)=>Dispatcher.Invoke(()=>{try{EmergencyPasswordStore.OpenSetup();}catch(System.ComponentModel.Win32Exception){}}));
         TrayMenuRenderer.Apply(menu);tray.ContextMenuStrip=menu;
         tray.MouseClick+=(_,args)=>{if(args.Button==System.Windows.Forms.MouseButtons.Left)Dispatcher.Invoke(ShowFromTray);};
+        trayRegistration = new(tray, Dispatcher);
         Closing+=(_,e)=>{if(!exiting){e.Cancel=true;Hide();}};
         timer.Tick+=async(_,_)=>await Poll();timer.Start();_=Poll();
     }
@@ -112,7 +114,7 @@ public sealed class ClubWindow : Window
     }
     public void ShowFromTray(){Show();WindowState=WindowState.Normal;Activate();}
     // Same-owner installer activation pipe only; never disables service or browsers.
-    public void Exit(){exiting=true;timer.Stop();tray.Visible=false;tray.Dispose();trayIcon?.Dispose();Close();System.Windows.Application.Current.Shutdown();}
+    public void Exit(){exiting=true;timer.Stop();trayRegistration.Dispose();tray.Visible=false;tray.ContextMenuStrip?.Dispose();tray.Dispose();trayIcon?.Dispose();Close();System.Windows.Application.Current.Shutdown();}
     public static bool IsClubInstallation()
     {
         try{return ClubPresentation.Enabled(File.ReadAllText(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),"VELIQ","club-mode.json")));}

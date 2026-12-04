@@ -10,6 +10,7 @@ public partial class MainWindow : Window
     readonly IServiceClient service;
     readonly DesktopViewModel model; readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(2) }; readonly CancellationTokenSource lifetime = new();
     readonly LocalPreferences preferences; readonly bool shutdownOnClose; readonly string? preferencesPath; readonly System.Windows.Forms.NotifyIcon tray; readonly System.Drawing.Icon trayImage; bool exiting, settingsLoaded, startupApplied;
+    readonly TrayRegistration trayRegistration;
     public MainWindow() : this(LocalPreferences.Load(), true, true) { }
     // The native test host uses the same BAML, event handlers and NotifyIcon,
     // without starting IPC timers or shutting down the host Application.
@@ -42,8 +43,7 @@ public partial class MainWindow : Window
         tray = new()
         {
             Icon = trayImage,
-            Text = "VELIQ",
-            Visible = true
+            Text = "VELIQ"
         };
         var menu = new System.Windows.Forms.ContextMenuStrip();
         menu.Items.Add(Text.Get("OpenApp"), null, (_, _) => Dispatcher.Invoke(ShowFromTray));
@@ -59,6 +59,7 @@ public partial class MainWindow : Window
         tray.MouseClick += (_, args) => { if (args.Button == System.Windows.Forms.MouseButtons.Left) Dispatcher.Invoke(ShowFromTray); };
         model.PropertyChanged += (_, _) => UpdateTrayState();
         UpdateTrayState();
+        trayRegistration = new(tray, Dispatcher);
         WindowTheme.UseDarkCaption(this);
         AboutVersion.Text = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "";
         Loaded += async (_, _) => { ApplyStartupState(); if (background) await Refresh(); };
@@ -66,7 +67,7 @@ public partial class MainWindow : Window
         if (background) timer.Start();
         Closing += OnClosing;
         StateChanged += (_, _) => { if (WindowState == WindowState.Minimized && preferences.MinimizeToTray) Hide(); };
-        Closed += (_, _) => { timer.Stop(); lifetime.Cancel(); chromeRecovery.Dispose(); tray.Visible = false; tray.ContextMenuStrip?.Dispose(); tray.Dispose(); trayImage.Dispose(); stateIcon?.Dispose(); if (shutdownOnClose) System.Windows.Application.Current.Shutdown(); };
+        Closed += (_, _) => { timer.Stop(); lifetime.Cancel(); chromeRecovery.Dispose(); trayRegistration.Dispose(); tray.Visible = false; tray.ContextMenuStrip?.Dispose(); tray.Dispose(); trayImage.Dispose(); stateIcon?.Dispose(); if (shutdownOnClose) System.Windows.Application.Current.Shutdown(); };
     }
     internal bool TrayVisible => tray.Visible;
     internal void Start(bool quiet, bool minimized = false)

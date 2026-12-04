@@ -64,7 +64,7 @@ func authorityServerAddress(server string) string {
 	address := server
 	if strings.HasPrefix(server, "http=") {
 		parts := strings.Split(server, ";")
-		if len(parts) != 2 || strings.TrimPrefix(parts[0], "http=") != strings.TrimPrefix(parts[1], "https=") {
+		if len(parts) != 2 || !strings.HasPrefix(parts[1], "https=") || strings.TrimPrefix(parts[0], "http=") != strings.TrimPrefix(parts[1], "https=") {
 			return ""
 		}
 		address = strings.TrimPrefix(parts[0], "http=")
@@ -155,6 +155,29 @@ func acquireOwnerProxyState(ctx context.Context, path, owner string, desired wp.
 	}
 	return nil
 }
+
+// Windows can serialize the same fixed loopback proxy as both a bare
+// address and an explicit, symmetric HTTP/HTTPS mapping. Only those two
+// spellings are interchangeable. Never infer ownership from a loopback port
+// by itself, or normalize flags, bypass, PAC or additional protocols.
+func matchesLeaseProxyOnRelease(current, recorded wp.OwnerProxyState) bool {
+	if current == recorded {
+		return true
+	}
+	fixedAddress := func(s wp.OwnerProxyState) string {
+		if s.Flags != 3 || s.PAC != "" || s.Bypass != "" {
+			return ""
+		}
+		address := authorityServerAddress(s.Server)
+		if address == "" || (s.Server != address && s != authorityFixedState(address)) {
+			return ""
+		}
+		return address
+	}
+	address := fixedAddress(recorded)
+	return address != "" && fixedAddress(current) == address
+}
+
 func releaseOwnerProxy(ctx context.Context, path, owner string, exchange ownerProxyExchange) error {
 	lease, err := readOwnerProxyLease(path, owner)
 	if err != nil || lease == nil {
@@ -165,7 +188,8 @@ func releaseOwnerProxy(ctx context.Context, path, owner string, exchange ownerPr
 		return err
 	}
 	if current != lease.Original {
-		if current != lease.Installed && (lease.Previous == nil || current != *lease.Previous) {
+		if !matchesLeaseProxyOnRelease(current, lease.Installed) &&
+			(lease.Previous == nil || !matchesLeaseProxyOnRelease(current, *lease.Previous)) {
 			return errOwnerProxyForeign
 		}
 		actual, err := exchange(ctx, wp.OwnerProxyCommand{Owner: owner, Expected: &current, Desired: &lease.Original})

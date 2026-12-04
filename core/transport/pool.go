@@ -855,3 +855,25 @@ func (p *Pool) OpenFleetProbeDatagram(ctx context.Context, dst netip.AddrPort) (
 	}
 	return &poolProbe{Datagram: d, pool: p, session: d.(*pooledDatagram).session}, nil
 }
+
+// SelectionPressure is a lightweight snapshot of local application OPEN capacity.
+// Probe reservation, admission fences and draining sessions are never counted.
+func (p *Pool) SelectionPressure(now time.Time) (float64, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return 0, false
+	}
+	capacity, used := 0, 0
+	for _, s := range p.sessions {
+		if s.draining || p.fencedLocked(s) || now.Before(s.blockedUntil) || s.client.conn.Context().Err() != nil || !alive(s.client) {
+			continue
+		}
+		capacity += p.cfg.SessionFlows - p.cfg.ProbeReserve
+		used += s.active
+	}
+	if capacity <= used {
+		return 0, false
+	}
+	return min(1, float64(used+p.waiters)/float64(capacity)), true
+}

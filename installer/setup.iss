@@ -39,8 +39,8 @@ SetupMutex=Global\VELIQ-Install-Transaction
 UninstallRestartComputer=no
 ; Собственные окна закрываются штатно; чужая блокировка остаётся отказом.
 ; Замена никогда не переносится на следующую загрузку Windows.
-; Interactive Setup selects and locks "do not restart" itself. Automation and
-; uninstall retain /NORESTART because they do not use the wizard's choice.
+; The interactive Windows Settings entry passes no switches. Silent callers
+; must still supply /NORESTART; do not broaden automated restart permissions.
 CloseApplications=no
 RestartApplications=no
 UninstallDisplayName=VELIQ
@@ -442,29 +442,31 @@ begin
  DeleteFile(ExpandConstant('{app}\install-success.json'));
 end;
 function InitializeUninstall(): Boolean;
+begin
+ { Inno calls this BEFORE asking for confirmation. Do not change anything here. }
+ Result := SafeSessionArguments(UninstallSilent);
+ if not Result and not UninstallSilent then
+   MsgBox('Удаление остановлено: параметры закрытия или перезапуска приложений запрещены. Используйте «Установленные приложения» Windows.', mbError, MB_OK);
+end;
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var Code: Integer;
 begin
- Result := SafeSessionArguments(True);
- if not Result then begin
-   if not UninstallSilent then
-     MsgBox('Удаление остановлено: требуется запуск с /NORESTART. ПК не будет перезагружен.', mbError, MB_OK);
-   Exit;
+ { Inno calls usUninstall after confirmation and before irreversible file deletion. }
+ if CurUninstallStep<>usUninstall then Exit;
+ if not BeginGuiUpdateBarrier() then
+   RaiseException('Не удалось подготовить удаление VELIQ. Код: UNINSTALL_GUI_BARRIER_FAILED');
+ if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+   '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+   ExpandConstant('{app}\installer\install-package.ps1') + '" -Remove', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+   RaiseException('Не удалось запустить удаление VELIQ. Код: UNINSTALL_PROCESS_FAILED');
+ if Code<>0 then begin
+   Log('VELIQ_UNINSTALL_FAILED; package files not removed; check install-result.json');
+   RaiseException('VELIQ: удаление остановлено. Код и этап записаны в install-result.json.');
  end;
- Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-  '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$ErrorActionPreference=' + #39 + 'Stop' + #39 + '; & ' + #39 + ExpandConstant('{app}\installer\install-safety.ps1') + #39 + ' -Preflight -AppDirectory ' + #39 + ExpandConstant('{app}') + #39 + '; exit $LASTEXITCODE"', '', SW_HIDE, ewWaitUntilTerminated, Code);
- Result := Result and (Code=0);
- if not Result then begin
-   Log('VELIQ_UNINSTALL_PREFLIGHT_FAILED; no service/file changes performed');
-   Exit;
- end;
- Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-  '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& ' + #39 + ExpandConstant('{app}\installer\install-package.ps1') + #39 + ' -Remove"', '', SW_HIDE, ewWaitUntilTerminated, Code);
- Result := Result and (Code=0);
- if not Result then begin
-   Log('VELIQ_UNINSTALL_FAILED; existing state preserved; check install-result.json');
-   if not UninstallSilent then
-     MsgBox('VELIQ: удаление остановлено. Данные сохранены; проверьте install-result.json.', mbError, MB_OK);
- end;
+end;
+procedure DeinitializeUninstall;
+begin
+ EndGuiUpdateBarrier;
 end;
 procedure CheckInstall;
 begin

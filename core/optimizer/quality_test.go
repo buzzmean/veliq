@@ -2,6 +2,7 @@ package optimizer
 
 import (
 	"math"
+	"net/netip"
 	"testing"
 	"time"
 )
@@ -234,5 +235,41 @@ func TestRequiredLossAndJitterTradeoffs(t *testing.T) {
 	}
 	if QualityScore(quality(80, 12, .015), 0) <= QualityScore(quality(58, 3, .001), 0) {
 		t.Fatal("better relay did not win")
+	}
+}
+
+func TestAuthenticatedRelayScoreIsBoundToCurrentNetworkAndEndpoint(t *testing.T) {
+	now := time.Unix(1000, 0)
+	address, network := "192.0.2.1:4433", "current"
+	mk := func(i int) RouteMeasurement {
+		m := packets("VPS-FI", now.Add(time.Duration(i-4)*time.Second), 25*time.Millisecond, nil, nil)
+		m.AuthenticatedTarget, m.RouteAddress, m.Network = true, address, network
+		m.Target = netip.MustParseAddrPort("192.0.2.2:40000")
+		return m
+	}
+	s := New(DefaultParameters())
+	for i := 0; i < 2; i++ {
+		s.Observe(mk(i))
+	}
+	if _, ok := s.AuthenticatedRelayScore("VPS-FI", address, network, now); ok {
+		t.Fatal("two rounds admitted")
+	}
+	s.Observe(mk(2))
+	if score, ok := s.AuthenticatedRelayScore("VPS-FI", address, network, now); !ok || score < 25 {
+		t.Fatal(score, ok)
+	}
+	for _, v := range [][2]string{{"192.0.2.9:4433", network}, {address, "old"}, {address, ""}} {
+		if _, ok := s.AuthenticatedRelayScore("VPS-FI", v[0], v[1], now); ok {
+			t.Fatal("evidence transferred", v)
+		}
+	}
+	if _, ok := s.AuthenticatedRelayScore("VPS-FI", address, network, now.Add(time.Minute)); ok {
+		t.Fatal("stale score admitted")
+	}
+	m := mk(3)
+	m.AuthenticatedTarget = false
+	s.Observe(m)
+	if _, ok := s.AuthenticatedRelayScore("VPS-FI", address, network, now); ok {
+		t.Fatal("unauthenticated latest sample admitted")
 	}
 }
