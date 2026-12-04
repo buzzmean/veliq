@@ -67,3 +67,21 @@ func TestClubBypassAndOffIPC(t *testing.T) {
 	}
 	command("after-off", "status", "{}")
 }
+
+func TestClubBypassKeepsNativeBrowserProtection(t *testing.T) {
+	c, p, _ := nativeEdgeFixture(t)
+	c.enabled = true
+	if _, err := edgeCall(c, "browser.native.enable", map[string]string{"profile_id": p.ID}); err != nil {
+		t.Fatal(err)
+	}
+	p = findNativeEdge(c)
+	id := wp.ProcessIdentity{PID: 42, CreationTime: 5, Path: p.Executables[0]}
+	for _, proto := range []string{"udp", "tcp"} {
+		x := policyTuple(proto, 443)
+		x.Destination = netip.MustParseAddrPort("192.168.10.1:443")
+		d := c.Classify(id, x)
+		if !d.Block || !d.Route.Direct() || d.Deferred || d.Local != nil || d.GameUDP != nil {
+			t.Fatal(proto, d.Policy)
+		}
+	}
+}
