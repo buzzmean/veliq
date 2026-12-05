@@ -23,6 +23,7 @@ type clubPeerState struct {
 	peerID, linkID  string
 	owner           wp.ProcessIdentity
 	lastEstablished time.Time
+	firstMissing    time.Time
 	missing         int
 	lost            bool
 }
@@ -33,6 +34,7 @@ type clubLinkFact struct {
 }
 
 type clubLinkTracker struct {
+	minAbsent  time.Duration
 	peers      map[clubPeerKey]*clubPeerState
 	lastSample time.Time
 }
@@ -115,8 +117,11 @@ func (t *clubLinkTracker) observe(snapshot wp.ClubLinkSnapshot, sampleErr error,
 			peer.missing = 0
 			continue
 		}
+		if peer.missing == 0 {
+			peer.firstMissing = at
+		}
 		peer.missing++
-		if peer.missing < 2 {
+		if peer.missing < 2 || at.Sub(peer.firstMissing) < t.minAbsent {
 			continue
 		}
 		id, err := security.NewID()
@@ -134,6 +139,9 @@ func (d *persistentDiagnostics) observeClubLinks(ctx context.Context) {
 	ticker := time.NewTicker(clubLinkInterval)
 	defer ticker.Stop()
 	var tracker clubLinkTracker
+	if d.smart != nil {
+		tracker.minAbsent = 30 * time.Second
+	}
 	for {
 		snapshot, err := wp.PassiveClubLinks()
 		at := time.Now().UTC()

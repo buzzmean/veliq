@@ -89,6 +89,9 @@ def run(config_path):
     if os.geteuid() != 0:
         raise SourceUnavailable("PROJECTOR_ROOT_REQUIRED")
     config = read_json(config_path, 16384, trusted=True)
+    smart = config.pop("enable_smart_telemetry_v1", False) if isinstance(config, dict) else False
+    if type(smart) is not bool:
+        raise SourceUnavailable("SOURCE_CONFIG_SCHEMA")
     required = {"schema", "owner_account_id", "expected_hostname", "request_file", "snapshot_file", "snapshot_group"}
     if not isinstance(config, dict) or set(config) != required or type(config["schema"]) is not int or config["schema"] != 1:
         raise SourceUnavailable("SOURCE_CONFIG_SCHEMA")
@@ -102,7 +105,7 @@ def run(config_path):
         raise SourceUnavailable("SOURCE_GROUP_REQUIRED")
     group = grp.getgrnam(config["snapshot_group"]).gr_gid
     cursor = read_request(config["request_file"])
-    snapshot = CPSource(config["owner_account_id"], config["expected_hostname"]).poll(cursor)
+    snapshot = CPSource(config["owner_account_id"], config["expected_hostname"], smart=smart).poll(cursor)
     write_snapshot(config["snapshot_file"], snapshot, group)
     return {"ok": True, "incidents": len(snapshot["incidents"]), "baseline": snapshot["baseline"],
             "truncated": snapshot["truncated"], "skipped_unsafe": snapshot["skipped_unsafe"]}

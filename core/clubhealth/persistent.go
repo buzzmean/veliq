@@ -24,35 +24,39 @@ var symbol = regexp.MustCompile(`^[A-Z0-9_]{1,64}$`)
 // Diagnostic is a metadata allowlist, never an error message, URL, certificate,
 // account name, command line or packet. Attribution is deliberately not inferred.
 type Diagnostic struct {
-	ID              string    `json:"id"`
-	At              time.Time `json:"at"`
-	PC              string    `json:"pc"`
-	Version         string    `json:"version"`
-	Source          string    `json:"source"`
-	Session         string    `json:"session"`
-	ServicePID      uint32    `json:"service_pid"`
-	Observer        string    `json:"observer"`
-	Component       string    `json:"component"`
-	State           string    `json:"state"`
-	Incident        string    `json:"incident,omitempty"`
-	Code            string    `json:"code"`
-	NativeCode      uint32    `json:"native_code,omitempty"`
-	ProviderState   uint32    `json:"provider_state,omitempty"`
-	Operation       string    `json:"operation,omitempty"`
-	EventID         uint32    `json:"event_id,omitempty"`
-	RecordID        uint64    `json:"record_id,omitempty"`
-	PID             uint32    `json:"pid,omitempty"`
-	Birth           uint64    `json:"birth,omitempty"`
-	App             string    `json:"app,omitempty"`
-	ProcessVerified bool      `json:"process_verified,omitempty"`
-	Port            uint16    `json:"port,omitempty"`
-	Lost            uint64    `json:"lost,omitempty"`
-	Occurrences     uint64    `json:"occurrences,omitempty"`
-	LastAt          time.Time `json:"last_at,omitzero"`
-	ClubLink        ClubLink  `json:"club_link,omitzero"`
+	Resources       ResourceMetrics `json:"resources,omitzero"`
+	ID              string          `json:"id"`
+	At              time.Time       `json:"at"`
+	PC              string          `json:"pc"`
+	Version         string          `json:"version"`
+	Source          string          `json:"source"`
+	Session         string          `json:"session"`
+	ServicePID      uint32          `json:"service_pid"`
+	Observer        string          `json:"observer"`
+	Component       string          `json:"component"`
+	State           string          `json:"state"`
+	Incident        string          `json:"incident,omitempty"`
+	Code            string          `json:"code"`
+	NativeCode      uint32          `json:"native_code,omitempty"`
+	ProviderState   uint32          `json:"provider_state,omitempty"`
+	Operation       string          `json:"operation,omitempty"`
+	EventID         uint32          `json:"event_id,omitempty"`
+	RecordID        uint64          `json:"record_id,omitempty"`
+	PID             uint32          `json:"pid,omitempty"`
+	Birth           uint64          `json:"birth,omitempty"`
+	App             string          `json:"app,omitempty"`
+	ProcessVerified bool            `json:"process_verified,omitempty"`
+	Port            uint16          `json:"port,omitempty"`
+	Lost            uint64          `json:"lost,omitempty"`
+	Occurrences     uint64          `json:"occurrences,omitempty"`
+	LastAt          time.Time       `json:"last_at,omitzero"`
+	ClubLink        ClubLink        `json:"club_link,omitzero"`
 }
 
 func (e Diagnostic) Valid(now time.Time) bool {
+	if !e.Resources.valid(e) {
+		return false
+	}
 	if e.Occurrences > 1<<63-1 || (e.Occurrences == 0) != e.LastAt.IsZero() ||
 		e.Occurrences > 0 && (e.LastAt.Before(e.At) || e.LastAt.After(now.Add(time.Minute)) || e.Occurrences == 1 && !e.LastAt.Equal(e.At)) {
 		return false

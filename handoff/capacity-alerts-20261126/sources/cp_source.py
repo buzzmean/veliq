@@ -138,7 +138,7 @@ def run_local_postgres(sql):
         process.stderr.close()
 
 
-def sql_projection(owner, cursor, now=None):
+def sql_projection(owner, cursor, now=None, *, smart=False):
     if not isinstance(owner, str) or not HEX32.fullmatch(owner):
         raise SourceUnavailable("CONFIRMED_OWNER_SCOPE_REQUIRED")
     validate_cursor(cursor, now)
@@ -154,6 +154,34 @@ def sql_projection(owner, cursor, now=None):
     order = "DESC" if baseline else "ASC"
     context_hint = """CASE WHEN COALESCE(c.summary->>'last_at','') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?Z$'
  THEN left(c.summary->>'last_at',19) ELSE to_char(c.observed_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS') END"""
+    context_sql = f"""COALESCE((SELECT jsonb_agg(x.value) FROM(SELECT jsonb_build_object(
+ 'component',left(c.summary->>'component',32),'observer',left(c.summary->>'observer',32),
+ 'state',left(c.summary->>'state',16),'code',left(c.summary->>'code',64),
+ 'at',left(c.summary->>'at',40),'last_at',left(c.summary->>'last_at',40),
+ 'occurrences',left(c.summary->>'occurrences',24),
+ 'native_code',left(c.summary->>'native_code',16),'event_number',left(c.summary->>'event_id',16)) value
+ FROM club_health_persistent_events c WHERE c.device_id=e.device_id AND c.account_id='{owner}'
+ AND c.summary->>'session'=e.summary->>'session'
+ AND ({context_hint}) BETWEEN to_char((e.observed_at-interval '31 seconds') AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS')
+ AND to_char(e.observed_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS')
+ AND c.summary->>'component' IN ('CAPTURE','INTERNET','WINDOWS','SERVICE','STORAGE_ISCSI','NETWORK','OWNER_PROXY','JOURNAL','RELAY','CONTROL_PLANE')
+ ORDER BY ({context_hint}) DESC,c.received_at DESC,c.event_id DESC LIMIT 12)x),'[]')"""
+    extra_filter = ""
+    extra_fields = ""
+    if smart:
+        context_sql = "'[]'::jsonb"
+        extra_filter = """ OR (e.summary->>'code' IN ('VELIQ_PANIC','VELIQ_CRASH','HIGH_CPU_SUSTAINED',
+ 'HIGH_RAM_SUSTAINED','DRIVER_STOP_UNCONFIRMED','UPDATE_ROLLBACK'))
+ OR (e.summary->>'component' IN ('NETWORK','INTERNET','CONTROL_PLANE','RELAY') AND e.summary->>'state'='failed')
+ OR (e.summary->>'component'='NETWORK' AND e.summary->>'code'='NETWORK_ERROR')
+ OR (e.summary->>'component'='CAPTURE' AND e.summary->>'code'='CAPTURE_FAILED' AND e.summary->>'state'='failed')"""
+        extra_fields = """'cpu',left(e.summary #>> '{resources,cpu_basis_points}',6),
+ 'ram',left(e.summary #>> '{resources,working_set_bytes}',20),
+ 'boot_noise',CASE WHEN e.summary->>'component' IN ('LANGAME','CLUB_LINK') OR e.summary->>'code'='VELIQ_CRASH'
+ THEN EXISTS(SELECT 1 FROM club_health_persistent_events c
+ WHERE c.device_id=e.device_id AND c.account_id=e.account_id
+ AND c.observed_at BETWEEN e.observed_at-interval '60 seconds' AND e.observed_at+interval '60 seconds'
+ AND (c.summary->>'code'='SHUTDOWN_REQUESTED' OR c.summary->>'component'='STORAGE_ISCSI')) ELSE false END,"""
     return f"""BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL statement_timeout='3s'; SET LOCAL lock_timeout='500ms';
 WITH bounds AS (SELECT now() AS observed_at,{until} AS scan_until,{since} AS scan_since),
@@ -173,7 +201,7 @@ owned AS (
  WHERE e.account_id='{owner}' AND e.received_at>=b.scan_since AND e.received_at<=b.scan_until AND {after}
  AND ((e.summary->>'component'='CLUB_LINK' AND e.summary->>'code' IN ('CONNECTION_LOST','CONNECTION_RESTORED'))
  OR (e.summary->>'component'='LANGAME' AND ((e.summary->>'observer'='SCM_QUERY' AND e.summary->>'state' IN ('failed','recovered'))
- OR (e.summary->>'observer'='WINDOWS_EVENT_LOG' AND e.summary->>'code' IN ('LANGAME_CRASH','LANGAME_START_FAILED','LANGAME_ERROR')))))
+ OR (e.summary->>'observer'='WINDOWS_EVENT_LOG' AND e.summary->>'code' IN ('LANGAME_CRASH','LANGAME_START_FAILED','LANGAME_ERROR')))){extra_filter})
  ORDER BY e.received_at {order},md5(e.device_id) {order},e.event_id {order} LIMIT 257
 ), projected AS (
  SELECT jsonb_build_object('device_key',md5(e.device_id),'event_id',e.event_id,
@@ -194,18 +222,7 @@ owned AS (
  'event',left(e.summary #>> '{{club_link,event}}',32),'previous',left(e.summary #>> '{{club_link,previous}}',16),
  'current',left(e.summary #>> '{{club_link,current}}',16),
  'last_established_at',left(e.summary #>> '{{club_link,last_established_at}}',40)) ELSE NULL END,
- 'context',COALESCE((SELECT jsonb_agg(x.value) FROM(SELECT jsonb_build_object(
- 'component',left(c.summary->>'component',32),'observer',left(c.summary->>'observer',32),
- 'state',left(c.summary->>'state',16),'code',left(c.summary->>'code',64),
- 'at',left(c.summary->>'at',40),'last_at',left(c.summary->>'last_at',40),
- 'occurrences',left(c.summary->>'occurrences',24),
- 'native_code',left(c.summary->>'native_code',16),'event_number',left(c.summary->>'event_id',16)) value
- FROM club_health_persistent_events c WHERE c.device_id=e.device_id AND c.account_id='{owner}'
- AND c.summary->>'session'=e.summary->>'session'
- AND ({context_hint}) BETWEEN to_char((e.observed_at-interval '31 seconds') AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS')
- AND to_char(e.observed_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS')
- AND c.summary->>'component' IN ('CAPTURE','INTERNET','WINDOWS','SERVICE','STORAGE_ISCSI','NETWORK','OWNER_PROXY','JOURNAL','RELAY','CONTROL_PLANE')
- ORDER BY ({context_hint}) DESC,c.received_at DESC,c.event_id DESC LIMIT 12)x),'[]')) AS value,
+ {extra_fields}'context',{context_sql}) AS value,
  e.received_at,md5(e.device_id) AS device_key,e.event_id
  FROM page e
 )
@@ -379,12 +396,54 @@ def normalize(row, observed_at):
             "cause_verdict": "UNKNOWN", "evidence": evidence(row, context), "context": context}
 
 
+def smart_record(row, observed):
+    device, event = row["device_key"], row["event_id"]
+    if not HEX32.fullmatch(device) or not HEX32.fullmatch(event):
+        raise ValueError("INVALID_EVENT_ID")
+    component, code = row["component"], row["code"]
+    if row.get("boot_noise") and (component in ("LANGAME", "CLUB_LINK") or code=="VELIQ_CRASH"):
+        return None
+    if component in ("LANGAME", "CLUB_LINK"):
+        fact = normalize(row, observed)
+        if fact is None:
+            return None
+        incident = fact["id"]
+    else:
+        network = (component in ("NETWORK", "INTERNET", "CONTROL_PLANE", "RELAY") and row["state"] == "failed"
+                   or component == "NETWORK" and code == "NETWORK_ERROR" and row["observer"] == "WINDOWS_EVENT_LOG")
+        allowed = {"CAPTURE_FAILED":"CAPTURE", "VELIQ_PANIC":"SERVICE", "VELIQ_CRASH":"SERVICE", "HIGH_CPU_SUSTAINED":"SERVICE",
+                   "HIGH_RAM_SUSTAINED":"SERVICE", "DRIVER_STOP_UNCONFIRMED":"WINDIVERT", "UPDATE_ROLLBACK":"UPDATER"}
+        if code == "CAPTURE_FAILED" and (row["observer"] != "CAPTURE_BACKEND" or row["state"] != "failed"):
+            return None
+        if code in allowed and allowed[code] != component:
+            return None
+        if allowed.get(code) != component and not network:
+            return None
+        if not re.fullmatch(r"[A-Z0-9_]{1,64}", code):
+            return None
+        if network and code not in CONTEXT_CODES:
+            code = "NETWORK_ERROR"
+        incident = hashlib.sha256((device+":"+event).encode()).hexdigest()
+    cpu = number(row.get("cpu"), maximum=10000)
+    ram = number(row.get("ram"), maximum=1 << 60)
+    if code in ("HIGH_CPU_SUSTAINED", "HIGH_RAM_SUSTAINED") and (
+            row.get("observer") != "RESOURCE_WATCHDOG" or row["state"] != "failed"
+            or (code == "HIGH_CPU_SUSTAINED" and not cpu) or (code == "HIGH_RAM_SUSTAINED" and not ram)):
+        return None
+    pc = row.get("pc") or ""
+    version = row.get("version") or ""
+    return {"device":device, "id":incident, "pc":pc.upper() if re.fullmatch(r"(?i)PC[0-9]{1,6}",pc) else "DEVICE",
+            "version": version if re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,8}){1,3}",version) else "UNKNOWN",
+            "component":component, "code":code, "cpu":cpu, "ram":ram}
+
+
 class CPSource:
-    def __init__(self, owner_account_id, expected_hostname, runner=run_local_postgres, clock=time.time):
+    def __init__(self, owner_account_id, expected_hostname, runner=run_local_postgres, clock=time.time, *, smart=False):
         if not isinstance(owner_account_id, str) or not HEX32.fullmatch(owner_account_id):
             raise SourceUnavailable("CONFIRMED_OWNER_SCOPE_REQUIRED")
         if not isinstance(expected_hostname, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,252}", expected_hostname):
             raise SourceUnavailable("HOSTNAME_REQUIRED")
+        self.smart = smart
         self.owner = owner_account_id
         self.expected_hostname = expected_hostname
         self.runner, self.clock = runner, clock
@@ -394,7 +453,7 @@ class CPSource:
             raise SourceUnavailable("WRONG_HOST")
         validate_cursor(cursor, self.clock())
         try:
-            raw = self.runner(sql_projection(self.owner, cursor, self.clock()))
+            raw = self.runner(sql_projection(self.owner, cursor, self.clock(), smart=self.smart))
             if not isinstance(raw, bytes) or len(raw) > MAX_BYTES:
                 raise SourceUnavailable("DB_RESPONSE_LIMIT")
             result = json.loads(raw)
@@ -424,11 +483,13 @@ class CPSource:
                 if key_at > end or not HEX32.fullmatch(key[1]) or not HEX32.fullmatch(key[2]):
                     raise ValueError("INVALID_ROW_CURSOR")
                 keys.append(key)
-                item = normalize(row, observed)
+                item = smart_record(row, observed) if self.smart else normalize(row, observed)
                 if item is None:
                     audit_only += 1
                     continue
                 incidents.append(item)
+                if self.smart:
+                    continue
                 contexts = row.get("context", [])
                 if not isinstance(contexts, list) or len(contexts) > len(item["context"]) or any(entry["code"] == "OTHER_CODE" or entry["observer"] == "UNKNOWN_OBSERVER" for entry in item["context"]):
                     context_incomplete += 1
@@ -449,7 +510,7 @@ class CPSource:
         else:
             next_cursor = {"baseline_at": cursor["baseline_at"], "watermark": until}
         validate_cursor(next_cursor, observed)
-        return {"schema": 1, "source": "cp_schema13_langame", "source_ok": True, "observed_at": observed,
+        return {"schema": 1, "source": "cp_schema13_smart_v1" if self.smart else "cp_schema13_langame", "source_ok": True, "observed_at": observed,
                 "scope": hashlib.sha256(("club-alert-scope:v1:"+self.owner).encode()).hexdigest(),
                 "input_cursor": json.loads(json.dumps(cursor)),
                 "baseline": baseline, "incidents": incidents, "cursor": next_cursor,

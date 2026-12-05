@@ -104,6 +104,8 @@ class Config:
     state_directory: Path
     snapshot_file: Path
     snapshot_max_age: int = 20
+    enable_smart_telemetry_v1: bool = False
+    smart_telemetry_window_seconds: int = 300
 
     @property
     def request_file(self):
@@ -112,6 +114,10 @@ class Config:
 
 def load_config(path, *, trusted_uid=0):
     value = read_json(path, 16384, trusted_uid=trusted_uid, group_read=True)
+    smart = value.pop("enable_smart_telemetry_v1", False) if isinstance(value, dict) else False
+    window = value.pop("smart_telemetry_window_seconds", 300) if isinstance(value, dict) else 300
+    if type(smart) is not bool or type(window) is not int or not 1 <= window <= 3600:
+        raise WorkerError("CONFIG_INVALID")
     required = {"schema", "expected_username", "allowed_users", "allowed_chats", "source_scope",
                 "state_directory", "snapshot_file", "snapshot_max_age"}
     try:
@@ -144,7 +150,7 @@ def load_config(path, *, trusted_uid=0):
         age = value["snapshot_max_age"]
         if type(age) is not int or not 10 <= age <= 60:
             raise ValueError()
-        return Config(tuple(chats), scope, paths[0], paths[1], age)
+        return Config(tuple(chats), scope, paths[0], paths[1], age, smart, window)
     except (KeyError, ValueError, TypeError, AttributeError, OSError):
         raise WorkerError("CONFIG_INVALID") from None
 
@@ -158,7 +164,7 @@ def bind_scope(config, bot_id):
         if read_json(path, 4096, trusted_uid=os.geteuid()) != binding:
             raise WorkerError("RECIPIENT_SCOPE_CHANGED")
     else:
-        if any((config.state_directory / name).exists() for name in ("state.json", "delivery.json")):
+        if any((config.state_directory / name).exists() for name in ("state.json", "delivery.json", "smart-state.json", "smart-delivery.json")):
             raise WorkerError("UNBOUND_PREVIOUS_STATE")
         atomic_json(path, binding)
 
@@ -208,7 +214,8 @@ class Dispatcher:
     def __init__(self, config, engine, api, *, trusted_uid=0):
         self.config, self.engine, self.api = config, engine, api
         self.trusted_uid = trusted_uid
-        self.delivery = Delivery(config.state_directory / "delivery.json", config.allowed_chats)
+        delivery_file = "smart-delivery.json" if config.enable_smart_telemetry_v1 else "delivery.json"
+        self.delivery = Delivery(config.state_directory / delivery_file, config.allowed_chats)
         self.last_source_code = "NOT_READ"
 
     def request(self):
@@ -225,7 +232,7 @@ class Dispatcher:
         snapshot = read_json(self.config.snapshot_file, MAX_JSON,
                              trusted_uid=self.trusted_uid, group_read=True)
         if (not isinstance(snapshot, dict) or type(snapshot.get("schema")) is not int or snapshot.get("schema") != 1
-                or snapshot.get("source") != "cp_schema13_langame"
+                or snapshot.get("source") != ("cp_schema13_smart_v1" if self.config.enable_smart_telemetry_v1 else "cp_schema13_langame")
                 or snapshot.get("source_ok") is not True
                 or snapshot.get("scope") != self.config.source_scope):
             raise WorkerError("SOURCE_SCOPE_OR_SCHEMA")
@@ -292,6 +299,11 @@ def run(config, api, stop, *, test_requested=None):
     bind_scope(config, bot_id)
     last_status, backoff, last_test_at = None, 1, -60.0
     with AlertEngine(config.state_directory / "state.json", identity=config.source_scope) as engine:
+        if config.enable_smart_telemetry_v1:
+            from smart_telemetry import SmartAggregator
+            path = config.state_directory / "smart-state.json"
+            state = read_json(path, 16 << 20, trusted_uid=os.geteuid()) if path.exists() or path.is_symlink() else None
+            engine = SmartAggregator(config.smart_telemetry_window_seconds, state, lambda value: atomic_json(path, value))
         dispatcher = Dispatcher(config, engine, api)
         while not stop.is_set():
             try:

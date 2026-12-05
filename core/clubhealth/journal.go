@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -13,11 +14,12 @@ type JournalRow struct {
 	Acked bool       `json:"acked,omitempty"`
 }
 type Journal struct {
-	Open        bool         `json:"open"`
-	Transitions Transitions  `json:"transitions"`
-	Format      int          `json:"format"`
-	Device      string       `json:"device"`
-	Rows        []JournalRow `json:"rows"`
+	SmartRecent map[string]time.Time `json:"smart_recent,omitempty"`
+	Open        bool                 `json:"open"`
+	Transitions Transitions          `json:"transitions"`
+	Format      int                  `json:"format"`
+	Device      string               `json:"device"`
+	Rows        []JournalRow         `json:"rows"`
 	// Сохранённый backlog прежней версии; общий файл по-прежнему не более4MiB.
 	History []JournalRow `json:"history,omitempty"`
 	Lost    uint64       `json:"lost"`
@@ -46,6 +48,17 @@ func LoadJournal(path, device string, now time.Time) Journal {
 		return j
 	}
 	j.Lost, j.Open = old.Lost, old.Open
+	if len(old.SmartRecent) <= 512 {
+		for key, at := range old.SmartRecent {
+			a, b, ok := strings.Cut(key, ":")
+			if ok && symbol.MatchString(a) && symbol.MatchString(b) && at.After(now.Add(-time.Hour)) && !at.After(now.Add(time.Minute)) {
+				if j.SmartRecent == nil {
+					j.SmartRecent = map[string]time.Time{}
+				}
+				j.SmartRecent[key] = at
+			}
+		}
+	}
 	if len(old.Transitions.Active) <= 64 && len(old.Transitions.Previous) <= 64 {
 		j.Transitions = old.Transitions
 	}

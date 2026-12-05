@@ -59,3 +59,31 @@ func TestManifestReadRejectsUnknownAndRelativePaths(t *testing.T) {
 		}
 	}
 }
+
+func TestSmartTelemetryManifest(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "service.json")
+	m := Manifest{StateDirectory: dir, TokenFile: filepath.Join(dir, "token")}
+	load := func() (Manifest, error) {
+		t.Helper()
+		raw, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path)
+	}
+	if loaded, err := load(); err != nil || loaded.SmartTelemetryV1 {
+		t.Fatal(loaded.SmartTelemetryV1, err)
+	}
+	m.SmartTelemetryV1, m.SmartCPUPercent, m.SmartCPUSeconds, m.SmartRAMMiB = true, 8, 90, 200
+	if loaded, err := load(); err != nil || loaded.SmartCPUPercent != 8 || loaded.SmartCPUSeconds != 90 || loaded.SmartRAMMiB != 200 {
+		t.Fatal(loaded, err)
+	}
+	m.SmartCPUPercent = 101
+	if _, err := load(); err == nil {
+		t.Fatal("принят порог CPU выше 100%")
+	}
+}

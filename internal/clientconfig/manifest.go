@@ -13,6 +13,10 @@ import (
 )
 
 type Manifest struct {
+	SmartTelemetryV1         bool                        `json:"enable_smart_telemetry_v1,omitempty"`
+	SmartCPUPercent          float64                     `json:"smart_telemetry_cpu_percent,omitempty"`
+	SmartCPUSeconds          int                         `json:"smart_telemetry_cpu_seconds,omitempty"`
+	SmartRAMMiB              int                         `json:"smart_telemetry_ram_mib,omitempty"`
 	SilentAutoUpdaterV1      bool                        `json:"enable_silent_auto_updater_v1,omitempty"`
 	SilentUpdateReleaseURL   string                      `json:"silent_update_release_url,omitempty"`
 	UniversalGameAutopilotV1 bool                        `json:"enable_universal_game_autopilot_v1,omitempty"`
@@ -77,6 +81,9 @@ func Load(path string) (Manifest, error) {
 	}
 	if !filepath.IsAbs(m.TokenFile) || !filepath.IsAbs(m.StateDirectory) {
 		return m, errors.New("absolute token and state paths required")
+	}
+	if m.SmartTelemetryV1 && (m.SmartCPUPercent < 0 || m.SmartCPUPercent > 100 || m.SmartCPUSeconds < 0 || m.SmartCPUSeconds > 86400 || m.SmartRAMMiB < 0 || m.SmartRAMMiB > 1<<20) {
+		return m, errors.New("недопустимый порог ресурсного мониторинга")
 	}
 	if m.SilentAutoUpdaterV1 && m.SilentUpdateReleaseURL != "" {
 		source, err := url.Parse(m.SilentUpdateReleaseURL)

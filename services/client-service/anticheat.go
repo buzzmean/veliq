@@ -115,6 +115,9 @@ func (a *antiCheat) observe(c *Controller, now time.Time, names []string, scanEr
 			state.Error = "CAPTURE_STOP_FAILED"
 		} else if err := a.unload(c.ctx); err != nil {
 			state.Error = "DRIVER_STOP_UNCONFIRMED"
+			if d := c.diagnostics.Load(); d != nil && d.smart != nil {
+				d.note("WINDIVERT", "DRIVER_STATE", "failed", state.Error, 0, "")
+			}
 		} else {
 			state.Mode = "driver_unloaded"
 			state.Unloaded = true

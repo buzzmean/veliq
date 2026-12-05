@@ -83,6 +83,7 @@ type diagnosticStatus struct {
 	Events        []clubhealth.Diagnostic `json:"events"`
 }
 type persistentDiagnostics struct {
+	smart      *smartClientFilter
 	flight     atomic.Pointer[flightRecorderRuntime]
 	repeatMu   sync.Mutex
 	repeats    map[clubhealth.Diagnostic]diagnosticRepeat
@@ -133,6 +134,9 @@ func (c *Controller) ConfigurePersistentDiagnostics(m Manifest) {
 	d := &persistentDiagnostics{done: make(chan struct{}), input: make(chan diagnosticInput, clubhealth.InputEvents), uploads: make(chan diagnosticUpload, 1),
 		clubInputs: make(chan diagnosticInput, 2*clubLinkPeers), uploadWake: make(chan struct{}, 1),
 		base: clubhealth.Diagnostic{PC: pc, Version: "0.3." + BuildSequence, Source: source, Session: session, ServicePID: uint32(os.Getpid())}}
+	if m.SmartTelemetryV1 {
+		d.smart = newSmartClientFilter(time.Now(), windowsUptime())
+	}
 	if !c.diagnostics.CompareAndSwap(nil, d) {
 		return
 	}
@@ -140,6 +144,9 @@ func (c *Controller) ConfigurePersistentDiagnostics(m Manifest) {
 	c.ConfigureFlightRecorder(m)
 	go d.run(c.ctx, filepath.Join(m.StateDirectory, "club-health-journal.json"), deviceID)
 	go d.upload(c.ctx)
+	if d.smart != nil {
+		go c.runResourceWatchdog(c.ctx, d, m, wp.NewResourceSampler(0))
+	}
 	go c.observeDiagnosticLocal(c.ctx, d)
 	go c.observeDiagnosticWindows(c.ctx, d)
 	go d.observeInternet(c.ctx)
@@ -152,8 +159,17 @@ func (d *persistentDiagnostics) run(ctx context.Context, path, device string) {
 		defer close(d.done)
 	}
 	j := clubhealth.LoadJournal(path, device, time.Now())
+	if d.smart != nil {
+		d.smart.restore(&j, time.Now())
+	}
 	add := func(e clubhealth.Diagnostic, now time.Time) bool {
+		if d.smart != nil && !d.smart.allow(e, now) {
+			return false
+		}
 		if j.Add(e, now) {
+			if d.smart != nil && rateLimited(e) {
+				d.smart.recent[e.Component+":"+e.Code] = now
+			}
 			d.recordFlightFact(e)
 			return true
 		}
@@ -242,6 +258,9 @@ func (d *persistentDiagnostics) run(ctx context.Context, path, device string) {
 	observe := func(in diagnosticInput) {
 		e := in.event
 		if in.key != "" {
+			if d.smart != nil && d.smart.rebootNoise(e, time.Now()) {
+				return
+			}
 			var changed bool
 			e, changed = transitions.Observe(in.key, e)
 			if !changed {
@@ -250,7 +269,7 @@ func (d *persistentDiagnostics) run(ctx context.Context, path, device string) {
 		}
 		if add(e, time.Now()) {
 			dirty = true
-			urgentPending = urgentPending || !e.ClubLink.IsZero()
+			urgentPending = urgentPending || !e.ClubLink.IsZero() || d.smart != nil && clubhealth.CriticalAlert(e.Code)
 		}
 	}
 	for {
@@ -275,6 +294,9 @@ func (d *persistentDiagnostics) run(ctx context.Context, path, device string) {
 			return
 		case in := <-d.input:
 			observe(in)
+			if d.smart != nil && urgentPending {
+				flush(true)
+			}
 		case in := <-d.clubInputs:
 			observe(in)
 			for n := 1; n < 2*clubLinkPeers; n++ {
@@ -285,7 +307,9 @@ func (d *persistentDiagnostics) run(ctx context.Context, path, device string) {
 					n = 2 * clubLinkPeers
 				}
 			}
-			flush(true)
+			if d.smart == nil || dirty {
+				flush(true)
+			}
 		case request := <-d.uploads:
 			collectRepeats()
 			if request.device != "" && j.Device == "" {
@@ -305,6 +329,10 @@ func (d *persistentDiagnostics) run(ctx context.Context, path, device string) {
 					}
 				}
 				j = clubhealth.Journal{Format: 1, Device: request.device, Lost: lost, Open: true}
+				if d.smart != nil {
+					d.smart.recent = make(map[string]time.Time)
+					j.SmartRecent = d.smart.recent
+				}
 				durable = clubhealth.Journal{}
 				storage = "PENDING"
 				d.resetRepeats()
@@ -317,6 +345,9 @@ func (d *persistentDiagnostics) run(ctx context.Context, path, device string) {
 			if request.reply != nil {
 				if flush(false) {
 					b := clubLinkDiagnosticBatch(durable)
+					if d.smart != nil {
+						b = prioritizeSmartAlerts(durable, b)
+					}
 					b.Reporter = &clubhealth.Reporter{PC: d.base.PC, Version: d.base.Version, Source: d.base.Source, Session: d.base.Session, ServicePID: d.base.ServicePID}
 					request.reply <- b
 				} else {
@@ -501,6 +532,9 @@ func (c *Controller) observeDiagnosticWindows(ctx context.Context, d *persistent
 	for {
 		started := time.Now()
 		rows, err := wp.DiagnosticWindowsEvents(since)
+		if d.smart != nil {
+			d.smart.remember(rows)
+		}
 		service := wp.DiagnosticLanGameState()
 		base := d.event(service.Component, service.Observer, service.State, service.Code)
 		service.ID, service.At = base.ID, base.At
