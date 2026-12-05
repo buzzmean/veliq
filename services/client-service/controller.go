@@ -57,6 +57,7 @@ type Settings struct {
 	YouTubeViaRelay bool `json:"youtube_via_relay,omitempty"`
 }
 type Snapshot struct {
+	*FailoverStatus
 	LocalQoS             *routing.QoSStatus               `json:"local_qos,omitempty"`
 	CaptureActive        bool                             `json:"capture_active"`
 	CapturePermitted     bool                             `json:"capture_permitted"`
@@ -90,6 +91,7 @@ type Snapshot struct {
 	ActiveAppExecutables map[string]string             `json:"active_app_executables,omitempty"`
 }
 type Controller struct {
+	failover          *instantFailover
 	qosLAN            atomic.Pointer[[]netip.Prefix]
 	gameAntiLoss      bool
 	gameSelector      *optimizer.RouteSelector
@@ -192,6 +194,9 @@ func NewForManifest(ctx context.Context, manifest Manifest) *Controller {
 		}
 		k, err := c.localKey(m.Application, m.Destination.String(), m.Protocol)
 		return err != nil || !c.Learned.Quarantined(k, m.StrategyID, time.Now())
+	}
+	if manifest.InstantFailoverV1 {
+		c.failover = c.newInstantFailover(manifest.InstantFailoverSilenceMS)
 	}
 	if manifest.LocalGameQoSV1 {
 		c.Engine.GameQoS = routing.NewLocalQoS(manifest.LocalGameQoSMbps)
@@ -724,6 +729,9 @@ func (c *Controller) Snapshot() Snapshot {
 		tx += btx
 	}
 	snapshot := Snapshot{CaptureActive: backend.Ready, CapturePermitted: c.activationNetworkAllowed(), HotAttach: c.hotAttachStatus(), Version: "0.3.0-dev", Build: buildStamp(), Connected: (c.Demo || backend.Ready) && (controlPlaneURL == "" || c.relayConnected()), Optimizing: enabled && (c.Demo || backend.Ready), Demo: c.Demo, Backend: backend, Primary: selection.Primary, Secondary: selection.Secondary, Tertiary: selection.Tertiary, Routes: views, Profiles: c.Profiles.List(), RXBytes: rx, TXBytes: tx, History: history, Flows: flows, Settings: settings, ControlPlane: controlPlaneURL, ActiveApps: apps}
+	if f := c.failover; f != nil {
+		snapshot.FailoverStatus = f.status.Load()
+	}
 	if q := c.Engine.GameQoS; q != nil {
 		status := q.Status()
 		snapshot.LocalQoS = &status

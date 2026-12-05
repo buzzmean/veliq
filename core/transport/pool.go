@@ -58,6 +58,7 @@ func FailureReason(err error) string {
 
 type SessionFactory func(context.Context) (*Client, error)
 type PoolConfig struct {
+	Failover                                *FailoverConfig
 	BeginPassiveRead                        func() func(int64, time.Duration, time.Time)
 	FleetBudget                             *FleetBudget
 	MaxSessions, SessionFlows, MaxWaiters   int
@@ -128,6 +129,7 @@ type PoolSnapshot struct {
 	RecentOpens                []PoolOpenEvent   `json:"recent_opens"`
 }
 type poolSession struct {
+	path                         pathSample
 	failed                       bool
 	releaseSlot                  func()
 	client                       *Client
@@ -144,6 +146,7 @@ type poolSession struct {
 // or setup on a dead session can retry before returning an application handle;
 // established stream contents and sent application datagrams are never replayed.
 type Pool struct {
+	outage           pathOutage
 	burstAllowed     atomic.Bool
 	mu               sync.Mutex
 	ctx              context.Context
@@ -174,6 +177,9 @@ type Pool struct {
 }
 
 func NewPool(ctx context.Context, cfg PoolConfig, factory SessionFactory) (*Pool, error) {
+	if cfg.Failover != nil && (cfg.Failover.Changed == nil || cfg.Failover.Restored == nil || cfg.Failover.Offline == nil) {
+		return nil, errors.New("incomplete failover configuration")
+	}
 	if factory == nil || cfg.MaxSessions < 1 || cfg.MaxSessions > PoolMaxSessions || cfg.SessionFlows < 1 || cfg.SessionFlows > PoolSessionFlows || cfg.ProbeReserve < 0 || cfg.ProbeReserve > 1 || cfg.ProbeReserve >= cfg.SessionFlows || cfg.MaxWaiters < 1 || cfg.MaxWaiters > 256 || cfg.CreateTimeout <= 0 || cfg.CreateTimeout > 3*time.Second || cfg.RotateAfter <= 0 || cfg.RotateAfter > 25*time.Minute || cfg.IdleTimeout <= 0 {
 		return nil, errors.New("invalid bounded relay pool configuration")
 	}
@@ -286,7 +292,11 @@ func (p *Pool) reapLocked(now time.Time) {
 }
 func (p *Pool) maintain() {
 	defer p.wg.Done()
-	t := time.NewTicker(time.Second)
+	interval := time.Second
+	if p.cfg.Failover != nil {
+		interval = pathInterval
+	}
+	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
 		select {
@@ -295,7 +305,15 @@ func (p *Pool) maintain() {
 		case now := <-t.C:
 			p.mu.Lock()
 			p.reapLocked(now)
+			changed := p.checkPathsLocked(now)
 			p.mu.Unlock()
+			if changed {
+				p.cfg.Failover.Changed(now)
+				p.mu.Lock()
+				p.reapLocked(time.Now())
+				p.retryPathLocked(time.Now())
+				p.mu.Unlock()
+			}
 		}
 	}
 }
@@ -303,13 +321,33 @@ func (p *Pool) create(reason string, factory SessionFactory, epoch, token, polic
 	defer p.wg.Done()
 	start := time.Now()
 	p.mu.Lock()
-	p.creation.begin(start, reason)
+
 	deadline := start.Add(p.cfg.CreateTimeout)
 	if (fleet || p.fleetCreation.allCreates) && p.fleetCreation.configured && p.fleetCreation.until.Before(deadline) {
 		deadline = p.fleetCreation.until
 	}
 	ctx, cancel := context.WithDeadline(p.ctx, deadline)
 	p.createCancel = cancel
+	outage := p.outage
+	recovered := false
+	if p.outage.port != 0 {
+		if !p.cfg.Failover.start(start) {
+			cancel()
+			p.createCancel = nil
+			p.creating = false
+			releaseSlot()
+			p.createError = ErrCapacity
+			p.retryAfter = start.Add(pathInterval)
+			p.signalLocked()
+			p.mu.Unlock()
+			return
+		}
+		defer func() { p.cfg.Failover.finish(recovered) }()
+	}
+	if p.cfg.Failover != nil {
+		ctx = context.WithValue(ctx, pathOptionsKey{}, pathOptions{oldPort: p.outage.port})
+	}
+	p.creation.begin(start, reason)
 	guard := p.admissionGuard
 	permitted := (token == 0 || p.cfg.FleetBudget.priorityValid(token)) && p.fleetCreationCurrentLocked(fleet, policyEpoch)
 	p.mu.Unlock()
@@ -325,7 +363,7 @@ func (p *Pool) create(reason string, factory SessionFactory, epoch, token, polic
 	p.createCancel = nil
 	p.creating = false
 	p.creation.finish(time.Now(), start, reason, c, err)
-	if p.closed || p.ctx.Err() != nil || p.draining || epoch != p.admissionEpoch || !permitted || !p.fleetCreationCurrentLocked(fleet, policyEpoch) || token != 0 && !p.cfg.FleetBudget.priorityValid(token) {
+	if p.closed || p.ctx.Err() != nil || p.draining || p.cfg.Failover != nil && p.cfg.Failover.Offline() || epoch != p.admissionEpoch || !permitted || !p.fleetCreationCurrentLocked(fleet, policyEpoch) || token != 0 && !p.cfg.FleetBudget.priorityValid(token) {
 		if c != nil {
 			c.Close()
 		}
@@ -345,6 +383,10 @@ func (p *Pool) create(reason string, factory SessionFactory, epoch, token, polic
 		p.stats.CreationFailures++
 		p.createError = err
 		p.retryAfter = time.Now().Add(time.Second)
+		if p.outage.port != 0 {
+			p.outage.failures++
+			p.retryAfter = time.Now().Add(p.outage.delay())
+		}
 		p.signalLocked()
 		fn := p.onFailure
 		none := len(p.sessions) == 0
@@ -354,6 +396,10 @@ func (p *Pool) create(reason string, factory SessionFactory, epoch, token, polic
 		}
 		return
 	}
+	recovered = true
+	if outage.port != 0 {
+		p.outage = pathOutage{}
+	}
 	p.nextID++
 	s := &poolSession{client: c, id: p.nextID, born: time.Now(), lastUsed: time.Now(), reason: reason, releaseSlot: releaseSlot}
 	p.sessions = append(p.sessions, s)
@@ -362,6 +408,9 @@ func (p *Pool) create(reason string, factory SessionFactory, epoch, token, polic
 	p.signalLocked()
 	p.wg.Add(1)
 	p.mu.Unlock()
+	if outage.port != 0 {
+		p.cfg.Failover.Restored(time.Since(outage.since))
+	}
 	go func() {
 		defer p.wg.Done()
 		select {
@@ -453,6 +502,10 @@ func (p *Pool) acquireScoped(ctx context.Context, probe bool, token uint64, flee
 			best.lastUsed = now
 			p.mu.Unlock()
 			return best, nil
+		}
+		if p.cfg.Failover != nil && p.cfg.Failover.Offline() {
+			p.mu.Unlock()
+			return nil, ErrClosed
 		}
 		if !p.fleetCreationAllowedLocked(fleet) {
 			p.mu.Unlock()
@@ -706,6 +759,7 @@ func (p *Pool) SetDraining(draining bool) {
 	p.draining = draining
 	p.admissionEpoch++
 	if draining {
+		p.outage = pathOutage{}
 		for _, session := range p.sessions {
 			session.draining = true
 		}
@@ -823,6 +877,7 @@ func (p *Pool) UpdateFactory(factory SessionFactory, drain bool) {
 	defer p.mu.Unlock()
 	p.factory = factory
 	if drain {
+		p.outage = pathOutage{}
 		p.admissionEpoch++
 		if p.createCancel != nil {
 			p.createCancel()

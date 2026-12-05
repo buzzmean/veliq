@@ -16,7 +16,10 @@ import (
 )
 
 func (c *Controller) refreshNetworkContext(ctx context.Context) {
-	if c.clubDampingV1 || c.autopilot != nil || c.games.ping != nil || c.Selector != nil && c.Selector.Passive != nil {
+	if f := c.failover; f != nil {
+		f.inspect.Lock()
+		defer f.inspect.Unlock()
+	} else if c.clubDampingV1 || c.autopilot != nil || c.games.ping != nil || c.Selector != nil && c.Selector.Passive != nil {
 		c.refreshNetworkMu.Lock()
 		defer c.refreshNetworkMu.Unlock()
 	}
@@ -31,18 +34,31 @@ func (c *Controller) refreshNetworkContext(ctx context.Context) {
 	if n.Error != "" {
 		slog.Warn("network inspection failed; AUTO waits for a fresh fingerprint", "error", n.Error)
 	}
+	if f := c.failover; f != nil {
+		c.refreshNetworkMu.Lock()
+		defer c.refreshNetworkMu.Unlock()
+		f.base = n.Fingerprint
+		n.Fingerprint = f.fingerprint()
+	}
 	c.mergeConflicts(&n)
-	c.network.Store(&n)
 	if c.Engine != nil && c.Engine.GameQoS != nil {
 		c.refreshQoSLAN()
 	}
+	c.publishNetwork(n)
+	c.Local.Suspend(len(n.Conflicts) > 0)
+	c.Learned.Cleanup(time.Now())
+	c.fleet.networkChanged()
+}
+
+func (c *Controller) publishNetwork(n windowsplatform.NetworkContext) {
+	c.network.Store(&n)
 	if c.Selector != nil && c.Selector.Passive != nil {
 		c.Selector.Passive.Network(c.gameMeasurementNetwork())
 	}
 	if c.games.ping != nil && n.Error == "" {
 		c.games.ping.Network(n.Fingerprint)
 	}
-	if (c.clubDampingV1 || c.autopilot != nil) && n.Error == "" && n.Fingerprint != "" {
+	if (c.failover != nil || c.clubDampingV1 || c.autopilot != nil) && n.Error == "" && n.Fingerprint != "" {
 		if old := c.confirmedNetwork; old != "" && old != n.Fingerprint {
 			c.browser.directTimeouts.InvalidateNetwork(old)
 			if c.autopilot != nil {
@@ -51,9 +67,6 @@ func (c *Controller) refreshNetworkContext(ctx context.Context) {
 		}
 		c.confirmedNetwork = n.Fingerprint
 	}
-	c.Local.Suspend(len(n.Conflicts) > 0)
-	c.Learned.Cleanup(time.Now())
-	c.fleet.networkChanged()
 }
 
 func (c *Controller) watchNetwork() {

@@ -12,6 +12,9 @@ import (
 )
 
 func DialWithTicket(ctx context.Context, addr string, t *tls.Config, ticket []byte) (*Client, error) {
+	if opt, ok := ctx.Value(pathOptionsKey{}).(pathOptions); ok {
+		return dialBoundTicket(ctx, addr, t, ticket, opt.oldPort)
+	}
 	c, err := dialWithTicket(ctx, addr, t, ticket, nil)
 	if err == nil {
 		go c.receive()
@@ -23,6 +26,10 @@ func DialWithTicket(ctx context.Context, addr string, t *tls.Config, ticket []by
 // local path validation. Non-zero QUIC connection IDs must be negotiated on
 // the initial handshake so the peer's path responses can reach a second socket.
 func DialWithTicketPathMigration(ctx context.Context, addr string, t *tls.Config, ticket []byte) (*Client, error) {
+	return dialBoundTicket(ctx, addr, t, ticket, 0)
+}
+
+func dialBoundTicket(ctx context.Context, addr string, t *tls.Config, ticket []byte, oldPort uint16) (*Client, error) {
 	peer, err := net.ResolveUDPAddr("udp", addr)
 	if err != nil {
 		return nil, err
@@ -31,12 +38,21 @@ func DialWithTicketPathMigration(ctx context.Context, addr string, t *tls.Config
 	if err != nil {
 		return nil, err
 	}
+	if oldPort != 0 && socket.LocalAddr().(*net.UDPAddr).AddrPort().Port() == oldPort {
+		// Удерживаем прежний номер занятым, пока ОС выбирает другой.
+		other, e := net.ListenUDP("udp", nil)
+		socket.Close()
+		if e != nil {
+			return nil, e
+		}
+		socket = other
+	}
 	tr := &quic.Transport{Conn: socket}
 	c, err := dialWithTicket(ctx, addr, t, ticket, func(ctx context.Context, cfg *tls.Config) (*quic.Conn, error) {
 		if cfg.ServerName == "" {
 			cfg.ServerName, _, _ = net.SplitHostPort(addr)
 		}
-		return tr.Dial(ctx, peer, cfg, ClientQUICConfig())
+		return tr.Dial(ctx, peer, cfg, pathQUICConfig(ctx))
 	})
 	if err != nil {
 		_ = tr.Close()
@@ -66,11 +82,14 @@ func dialWithTicket(ctx context.Context, addr string, t *tls.Config, ticket []by
 	if protocol.GameDatagram(ctx) {
 		cfg.NextProtos = protocol.BurstALPNs(cfg.NextProtos)
 	}
+	if _, ok := ctx.Value(pathOptionsKey{}).(pathOptions); ok {
+		cfg.NextProtos = protocol.FailoverALPNs(cfg.NextProtos)
+	}
 	start := time.Now()
 	var conn *quic.Conn
 	var e error
 	if pathDial == nil {
-		conn, e = quic.DialAddr(ctx, addr, cfg, ClientQUICConfig())
+		conn, e = quic.DialAddr(ctx, addr, cfg, pathQUICConfig(ctx))
 	} else {
 		conn, e = pathDial(ctx, cfg)
 	}

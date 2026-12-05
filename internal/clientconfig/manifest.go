@@ -13,6 +13,8 @@ import (
 )
 
 type Manifest struct {
+	InstantFailoverV1        bool                        `json:"enable_instant_failover_v1,omitempty"`
+	InstantFailoverSilenceMS int                         `json:"instant_failover_silence_ms,omitempty"`
 	LocalGameQoSV1           bool                        `json:"enable_local_game_qos_v1,omitempty"`
 	LocalGameQoSMbps         int                         `json:"local_game_qos_bulk_mbps,omitempty"`
 	AdaptiveAntiPacketLossV1 bool                        `json:"enable_adaptive_anti_packet_loss_v1,omitempty"`

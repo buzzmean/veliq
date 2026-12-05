@@ -70,6 +70,9 @@ func clubSpreadSeed(deviceID, hostname string, adapters []net.Interface) (uint64
 // SetConfirmedWANOffline принимает только подтверждённое общее состояние WAN.
 // Ошибки отдельных HTTPS-проб, игровых серверов и инспекции сюда не поступают.
 func (c *Controller) SetConfirmedWANOffline(offline bool) {
+	if f := c.failover; f != nil {
+		f.offline.Store(offline)
+	}
 	if c.Engine != nil && c.Engine.GameQoS != nil {
 		c.Engine.GameQoS.Hold(offline)
 	}

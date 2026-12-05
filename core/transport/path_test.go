@@ -24,6 +24,9 @@ import (
 // the first path alive during validation and silently blackhole it afterwards.
 // The existing authenticated relay still opens and owns both origin sockets.
 type pathBridge struct {
+	moveIP                     atomic.Bool
+	lostReplies                atomic.Int32
+	dropAll                    atomic.Bool
 	dropReplyEvery, replyCount atomic.Uint32
 	dropEvery                  atomic.Uint32
 	sent                       atomic.Uint32
@@ -65,15 +68,23 @@ func newPathBridge(t *testing.T, dst *net.UDPAddr) *pathBridge {
 				return
 			}
 			b.first.CompareAndSwap(0, uint32(src.Port()))
-			if uint32(src.Port()) == b.blocked.Load() || b.blackhole.Load() && uint32(src.Port()) == b.first.Load() {
+			if b.dropAll.Load() || uint32(src.Port()) == b.blocked.Load() || b.blackhole.Load() && uint32(src.Port()) == b.first.Load() {
 				continue
 			}
 			if every := b.dropEvery.Load(); every > 0 && dropInBlock(b.sent.Add(1)-1, every, 11) {
 				continue
 			}
 			upstream := upstreams[src.Port()]
+			var bind *net.UDPAddr
+			if b.moveIP.Load() {
+				bind = &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2)}
+				if upstream != nil && !upstream.LocalAddr().(*net.UDPAddr).IP.Equal(bind.IP) {
+					upstream.Close()
+					upstream = nil
+				}
+			}
 			if upstream == nil {
-				upstream, err = net.DialUDP("udp4", nil, dst)
+				upstream, err = net.DialUDP("udp4", bind, dst)
 				if err != nil {
 					t.Error(err)
 					return
@@ -100,6 +111,9 @@ func (b *pathBridge) reply(upstream *net.UDPConn, src netip.AddrPort) {
 		case <-b.stop:
 			return
 		default:
+		}
+		if left := b.lostReplies.Load(); left > 0 && b.lostReplies.CompareAndSwap(left, left-1) {
+			continue
 		}
 		if !b.blackhole.Load() || uint32(src.Port()) != b.first.Load() {
 			if uint32(src.Port()) == b.first.Load() {

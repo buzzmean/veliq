@@ -23,6 +23,8 @@ var ErrRelayRejected = errors.New("relay rejected flow")
 type sessionEnd struct{ reason string }
 
 type Client struct {
+	peerIP           atomic.Pointer[netip.Addr]
+	observesPath     bool
 	handshakeMS      float64
 	endReason        atomic.Pointer[sessionEnd]
 	controlReplies   chan []byte
@@ -75,7 +77,7 @@ func Dial(ctx context.Context, addr string, t *tls.Config) (*Client, error) {
 }
 
 func newClient(conn *quic.Conn, handshakeMS float64) *Client {
-	return &Client{handshakeMS: handshakeMS, conn: conn, localAddr: conn.LocalAddr(), relayAddr: conn.RemoteAddr(), flows: make(map[uint32]*UDPFlow), done: make(chan struct{})}
+	return &Client{observesPath: protocol.FailoverNegotiated(conn.ConnectionState().TLS.NegotiatedProtocol), handshakeMS: handshakeMS, conn: conn, localAddr: conn.LocalAddr(), relayAddr: conn.RemoteAddr(), flows: make(map[uint32]*UDPFlow), done: make(chan struct{})}
 }
 
 func (c *Client) Close() error          { return c.conn.CloseWithError(0, "shutdown") }
@@ -224,6 +226,7 @@ func (c *Client) OpenTCP(ctx context.Context, dst netip.AddrPort) (net.Conn, err
 	return &streamConn{Stream: s, local: c.localAddr, remote: c.relayAddr}, nil
 }
 func (c *Client) receive() {
+	var candidate netip.Addr
 	defer func() {
 		if reason := c.SessionEndReason(); reason != "" {
 			c.leaseMu.Lock()
@@ -251,6 +254,16 @@ func (c *Client) receive() {
 				c.rememberEndReason("session_transport_closed")
 			}
 			return
+		}
+		if c.observesPath && len(b) > 0 && b[0] == protocol.PathAddress {
+			if ip, ok := netip.AddrFromSlice(b[1:]); ok {
+				ip = ip.Unmap()
+				if prev := c.peerIP.Load(); prev == nil || candidate == ip && *prev != ip {
+					c.peerIP.Store(&ip)
+				}
+				candidate = ip
+			}
+			continue
 		}
 		if c.controlReplies != nil && len(b) > 0 && b[0] == protocol.LeaseAckDatagram {
 			if _, err := protocol.ParseLeaseAckFrame(b); err == nil {

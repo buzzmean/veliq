@@ -142,6 +142,9 @@ func Listen(addr string, c Config) (*Server, error) {
 		c.TLS = c.TLS.Clone()
 		c.TLS.NextProtos = protocol.BurstALPNs(c.TLS.NextProtos)
 	}
+	if c.TicketVerifier != nil {
+		c.TLS.NextProtos = protocol.FailoverALPNs(c.TLS.NextProtos)
+	}
 	l, e := quic.ListenAddr(addr, c.TLS, q)
 	if e != nil {
 		return nil, e
@@ -545,10 +548,25 @@ func (x *session) readUDP(id uint32, f *flow) {
 	}
 }
 func (x *session) datagrams() {
+	observes := protocol.FailoverNegotiated(x.conn.ConnectionState().TLS.NegotiatedProtocol)
+	var lastReport time.Time
 	for {
 		b, e := x.conn.ReceiveDatagram(context.Background())
 		if e != nil {
 			return
+		}
+		if observes && len(b) == 1 && b[0] == protocol.PathQuery {
+			now := time.Now()
+			if now.Sub(lastReport) >= 250*time.Millisecond {
+				if peer, ok := x.conn.RemoteAddr().(*net.UDPAddr); ok {
+					addr := peer.AddrPort().Addr().Unmap()
+					if addr.IsValid() {
+						_ = x.conn.SendDatagram(append([]byte{protocol.PathAddress}, addr.AsSlice()...))
+						lastReport = now
+					}
+				}
+			}
+			continue
 		}
 		if x.control != nil && len(b) >= 12 && len(b) <= 1035 && b[0] == protocol.LeaseRequestDatagram {
 			// Independent bounded control inbox; application flow saturation cannot

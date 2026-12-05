@@ -20,8 +20,12 @@ func BurstALPNs(base []string) []string {
 	}
 	return out
 }
-func BurstNegotiated(name string) bool { return strings.HasSuffix(name, burstSuffix) }
-func BaseALPN(name string) string      { return strings.TrimSuffix(name, burstSuffix) }
+func BurstNegotiated(name string) bool {
+	return strings.HasSuffix(strings.TrimSuffix(name, failoverSuffix), burstSuffix)
+}
+func BaseALPN(name string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(name, failoverSuffix), burstSuffix)
+}
 
 const ProtectedAck byte = 0xa1
 const burstOriginal byte = 0x31
