@@ -59,6 +59,8 @@ type Key struct {
 	PID                 uint32
 }
 type Engine struct {
+	GameQoS        *LocalQoS
+	BulkDownload   func(Flow) bool
 	healthMu       sync.Mutex
 	health         map[udpHealthKey]udpHealth
 	mu             sync.Mutex
@@ -378,7 +380,7 @@ func (e *Engine) OpenTCP(ctx context.Context, f Flow) (net.Conn, error) {
 			return nil, fmt.Errorf("%w: %w", ErrFleetPolicy, err)
 		}
 		e.pinRoute(k, Route{RelayID: id})
-		return &trackedTCP{Conn: conn, e: e, k: k, fleetBound: true}, nil
+		return e.download(f, &trackedTCP{Conn: conn, e: e, k: k, fleetBound: true}), nil
 	}
 	var c net.Conn
 	if !p.Route.Direct() {
@@ -419,7 +421,7 @@ func (e *Engine) OpenTCP(ctx context.Context, f Flow) (net.Conn, error) {
 		e.remove(k)
 		return nil, err
 	}
-	return &trackedTCP{Conn: c, e: e, k: k}, nil
+	return e.download(f, &trackedTCP{Conn: c, e: e, k: k}), nil
 }
 
 type trackedUDP struct {

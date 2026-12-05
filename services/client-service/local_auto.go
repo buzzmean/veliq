@@ -33,6 +33,9 @@ func (c *Controller) refreshNetworkContext(ctx context.Context) {
 	}
 	c.mergeConflicts(&n)
 	c.network.Store(&n)
+	if c.Engine != nil && c.Engine.GameQoS != nil {
+		c.refreshQoSLAN()
+	}
 	if c.Selector != nil && c.Selector.Passive != nil {
 		c.Selector.Passive.Network(c.gameMeasurementNetwork())
 	}

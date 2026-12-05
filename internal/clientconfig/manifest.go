@@ -13,6 +13,8 @@ import (
 )
 
 type Manifest struct {
+	LocalGameQoSV1           bool                        `json:"enable_local_game_qos_v1,omitempty"`
+	LocalGameQoSMbps         int                         `json:"local_game_qos_bulk_mbps,omitempty"`
 	AdaptiveAntiPacketLossV1 bool                        `json:"enable_adaptive_anti_packet_loss_v1,omitempty"`
 	RelayQualityScoringV1    bool                        `json:"enable_relay_quality_scoring_v1,omitempty"`
 	GamePingRegions          map[string]string           `json:"game_ping_regions,omitempty"`

@@ -10,6 +10,9 @@ func (c *Controller) newGameLadder(_ string) *gameudp.Engine {
 		newLadder = gameudp.NewLadderWithExpandedLearning
 	}
 	e := newLadder(c.games.budget)
+	if c.Engine != nil && c.Engine.GameQoS != nil {
+		e.OnGameActivity = c.Engine.GameQoS.GameActivity
+	}
 	e.SetEndpointScoped()
 	return e
 }

@@ -178,6 +178,7 @@ type Snapshot struct {
 	Lost          uint64        `json:"lost"`
 }
 type Engine struct {
+	OnGameActivity             func(time.Time) // Настраивается до регистрации движка.
 	stunAuto                   bool
 	cs2Auto                    bool
 	cs2Endpoints               map[string]CS2Endpoint
@@ -505,6 +506,13 @@ func (e *Engine) Tick(now time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, f := range e.flows {
+		if e.OnGameActivity != nil && e.liveGameFlow(f, now) {
+			latest := f.e.LastReply
+			if f.e.LastOutgoing.After(latest) {
+				latest = f.e.LastOutgoing
+			}
+			e.OnGameActivity(latest)
+		}
 		e.health(f, now)
 	}
 	e.cleanup(now)
@@ -526,16 +534,7 @@ func (e *Engine) health(f *Flow, now time.Time) {
 	if f.cs2Auto || f.failed || f.generation != e.generation || !e.enabled || e.reason != "" || f.e.Outgoing < 6 || now.Sub(f.e.LastOutgoing) > 2*time.Second {
 		return
 	}
-	replies, outgoing, buckets := uint64(0), uint64(0), 0
-	for _, b := range f.cadence {
-		if now.Unix()-b.second >= 0 && now.Unix()-b.second < 6 {
-			replies += b.replies
-			outgoing += b.outgoing
-			if b.replies > 0 {
-				buckets++
-			}
-		}
-	}
+	replies, outgoing, buckets := f.recentCadence(now)
 	if outgoing < 6 {
 		return
 	}
@@ -896,4 +895,32 @@ func (e *Engine) SetNetwork(network string) {
 		e.network = network
 		e.generation++
 	}
+}
+
+func (f *Flow) recentCadence(now time.Time) (uint64, uint64, int) {
+	replies, outgoing, buckets := uint64(0), uint64(0), 0
+	for _, b := range f.cadence {
+		if now.Unix()-b.second >= 0 && now.Unix()-b.second < 6 {
+			replies += b.replies
+			outgoing += b.outgoing
+			if b.replies > 0 {
+				buckets++
+			}
+		}
+	}
+	return replies, outgoing, buckets
+}
+
+func (e *Engine) liveGameFlow(f *Flow, now time.Time) bool {
+	if !e.enabled || e.reason != "" || f.generation != e.generation || f.failed {
+		return false
+	}
+	if f.cs2Auto && f.e.JoinOutcome != "" && f.e.JoinOutcome != "JOINED" {
+		return false
+	}
+	if now.Sub(f.e.LastReply) >= 2*time.Second || now.Sub(f.e.LastOutgoing) >= 2*time.Second || f.e.LastReply.Sub(f.e.FirstReply) < ConfirmationSpan {
+		return false
+	}
+	replies, outgoing, buckets := f.recentCadence(now)
+	return replies >= 6 && outgoing >= 6 && buckets >= 3
 }
