@@ -170,6 +170,33 @@ func TestYouTubeConnectUsesClassifiedLadderWithAutopilot(t *testing.T) {
 	}
 }
 
+func TestDomesticBrowserPolicyNeverEscalates(t *testing.T) {
+	c, cur, q, _ := browserAutoLocalFixture(t)
+	c.autopilot = newDomainRoutes()
+	c.BrowserResolver = continuityResolver(t, [4]byte{93, 184, 215, 14})
+	for _, host := range []string{"ozon.ru", "www.ozon.ru", "samokat.ru", "пример.рф", "xn--e1afmkfd.xn--p1ai", "WWW.OZON.RU."} {
+		q.Host = host
+		p, err := c.browserPlan(context.Background(), q)
+		if err != nil || p.Policy.Action != flowpolicy.Direct || p.Policy.Source != "domestic_direct" || !p.FirstFlightManaged {
+			t.Fatal(host, p, err)
+		}
+		calls := 0
+		_, _, err = c.openBrowserPlan(context.Background(), cur, q, p, func(_ context.Context, _ browserproxy.Request, p browserproxy.Plan) (net.Conn, error) {
+			calls++
+			if p.Policy.Action != flowpolicy.Direct {
+				t.Fatal(host, p.Policy)
+			}
+			return nil, context.DeadlineExceeded
+		})
+		if calls != 1 || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(calls, err)
+		}
+	}
+	if domesticBrowserHost("ozon.ru.example.com") {
+		t.Fatal("suffix boundary")
+	}
+}
+
 func TestBrowserAutoLocalBusyDoesNotAuthorizeRelay(t *testing.T) {
 	c, cur, q, p := browserAutoLocalFixture(t)
 	r := c.browser.youtube

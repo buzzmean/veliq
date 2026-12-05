@@ -40,17 +40,20 @@ type authorityListenerView struct {
 	Requests          []authorityRequestView `json:"requests"`
 }
 type authorityRequestView struct {
-	PID      uint32    `json:"pid"`
-	Birth    uint64    `json:"creation_time"`
-	Exe      string    `json:"exe"`
-	Profile  string    `json:"profile_id"`
-	Domain   string    `json:"domain"`
-	Port     uint16    `json:"port"`
-	Started  time.Time `json:"started_at"`
-	Active   bool      `json:"active"`
-	Result   string    `json:"result"`
-	Sent     uint64    `json:"sent_bytes"`
-	Received uint64    `json:"received_bytes"`
+	Action       string    `json:"action,omitempty"`
+	PolicySource string    `json:"policy_source,omitempty"`
+	Destination  string    `json:"destination,omitempty"`
+	PID          uint32    `json:"pid"`
+	Birth        uint64    `json:"creation_time"`
+	Exe          string    `json:"exe"`
+	Profile      string    `json:"profile_id"`
+	Domain       string    `json:"domain"`
+	Port         uint16    `json:"port"`
+	Started      time.Time `json:"started_at"`
+	Active       bool      `json:"active"`
+	Result       string    `json:"result"`
+	Sent         uint64    `json:"sent_bytes"`
+	Received     uint64    `json:"received_bytes"`
 }
 
 func authorityListenerSnapshot(p authorityListenerPublished) (authorityListenerView, []browserproxy.Record) {
@@ -68,7 +71,7 @@ func authorityListenerSnapshot(p authorityListenerPublished) (authorityListenerV
 	}
 	for _, r := range records {
 		exe := r.Owner.Exe[strings.LastIndexAny(r.Owner.Exe, `/\`)+1:]
-		v.Requests = append(v.Requests, authorityRequestView{PID: r.Owner.PID, Birth: r.Owner.Birth, Exe: exe, Profile: r.Owner.Profile, Domain: r.Domain, Port: r.Port, Started: r.Started, Active: r.Active, Result: r.Result, Sent: r.Sent, Received: r.Received})
+		v.Requests = append(v.Requests, authorityRequestView{Action: string(r.Plan.Policy.Action), PolicySource: r.Plan.Policy.Source, Destination: r.Plan.Destination.String(), PID: r.Owner.PID, Birth: r.Owner.Birth, Exe: exe, Profile: r.Owner.Profile, Domain: r.Domain, Port: r.Port, Started: r.Started, Active: r.Active, Result: r.Result, Sent: r.Sent, Received: r.Received})
 	}
 	return v, s.Records
 }

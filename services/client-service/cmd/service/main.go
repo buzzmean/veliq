@@ -11,20 +11,37 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 )
 
 func run(ctx context.Context, path string) error { return runReady(ctx, path, nil) }
 func runReady(ctx context.Context, path string, ready func()) error {
+	manifest, err := clientservice.LoadManifest(path)
+	if err != nil { return err }
+	return withOwnerProxyCleanup(func() error { return clientservice.ResetStaleOwnerProxy(manifest) }, func() error {
+		return runService(ctx, manifest, ready)
+	})
+}
+
+func withOwnerProxyCleanup(reset func() error, run func() error) (err error) {
+	defer func() {
+		if fault := recover(); fault != nil {
+			slog.Error("service lifecycle panic", "stack", string(debug.Stack()))
+			err = errors.New("service lifecycle panic")
+		}
+		err = errors.Join(err, reset())
+	}()
+	if err = reset(); err != nil { return err }
+	return run()
+}
+
+func runService(ctx context.Context, manifest clientservice.Manifest, ready func()) error {
 	ctx,cancelHost:=context.WithCancel(ctx)
 	defer cancelHost()
 	initCtx,cancelInit:=context.WithCancel(ctx)
 	defer cancelInit()
-	manifest, e := clientservice.LoadManifest(path)
-	if e != nil {
-		return e
-	}
 	token, e := os.ReadFile(manifest.TokenFile)
 	if e != nil {
 		return e

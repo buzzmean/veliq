@@ -25,6 +25,11 @@ import (
 
 const autopilotSource = "browser_autopilot_v1"
 
+func domesticBrowserHost(host string) bool {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	return strings.HasSuffix(host, ".ru") || strings.HasSuffix(host, ".xn--p1ai") || strings.HasSuffix(host, ".рф")
+}
+
 var errAutopilotTransformUnavailable = errors.New("browser autopilot local transform unavailable")
 
 func autopilotDirect() flowpolicy.Result {
@@ -117,7 +122,10 @@ func (c *Controller) openAutopilot(ctx context.Context, cur profilesResult, q br
 		stop()
 		return nil, p, err
 	}
-	if !f.leader && stage == stageDirect {
+	if !f.leader {
+		// A cached escalation is a fallback. A new connection can use a
+		// restored provider route immediately, even before cache expiry.
+		stage = stageDirect
 		// Только адрес из свежего DNS-ответа; после отказа остаются все остальные кандидаты.
 		for i, addr := range p.DirectCandidates {
 			if i > 0 && addr == f.record.destination {
@@ -246,6 +254,12 @@ func (f *autopilotFlow) next(ctx context.Context, stage browserStage, slot int, 
 		return nil, f.base, errors.New("browser autopilot relay failed")
 	}
 	if !lead {
+		if stage == stageDirect && r.stage != stageDirect {
+			if next == stageDirect {
+				return f.attempt(ctx, next, slot, deadline)
+			}
+			return f.attempt(ctx, r.stage, 0, deadline)
+		}
 		if stage != stageDirect {
 			next = stageDirect
 			slot = 0

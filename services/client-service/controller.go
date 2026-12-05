@@ -97,6 +97,7 @@ type Snapshot struct {
 	ActiveAppExecutables map[string]string             `json:"active_app_executables,omitempty"`
 }
 type Controller struct {
+	optimizeMu sync.Mutex
 	gameAuto          *gameAutopilot
 	silentHistory     *silentUpdateManager
 	lastSilentGame    atomic.Int64
@@ -745,6 +746,10 @@ func (c *Controller) Snapshot() Snapshot {
 		}
 	}
 	apps := []string{}
+	if !enabled {
+		clear(active)
+		clear(executables)
+	}
 	for id := range active {
 		apps = append(apps, id)
 	}

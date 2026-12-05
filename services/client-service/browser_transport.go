@@ -248,6 +248,9 @@ func (c *Controller) openBrowser(ctx context.Context, q browserproxy.Request, pl
 	if current.network != plan.Network || current.enabled != plan.Enabled {
 		return nil, errors.New("browser policy changed before upstream open")
 	}
+	if plan.Policy.Source == "domestic_direct" && domesticBrowserHost(q.Host) && !q.HintOnly && !q.OriginAmbiguous && plan.Policy.Action == flowpolicy.Direct {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", plan.Destination.String())
+	}
 	if protectedBrowserDomain(q.Host) && plan.Policy.Action != flowpolicy.RelayRequired {
 		return nil, errors.New("protected origin cannot downgrade")
 	}
@@ -371,8 +374,13 @@ func (c *Controller) browserPlan(ctx context.Context, q browserproxy.Request) (b
 	if generation := c.youtubeLocalBetaOriginScope(q); generation != 0 {
 		return c.planYouTubeLocalBeta(ctx, current, q, generation)
 	}
+	if domesticBrowserHost(q.Host) {
+		q.Host, err = browserproxy.CanonicalHost(q.Host)
+		if err != nil { return browserproxy.Plan{}, err }
+	}
+	domestic := domesticBrowserHost(q.Host) && !q.HintOnly && !q.OriginAmbiguous
 	auto := c.autopilotOrigin(current, q)
-	if !auto {
+	if !auto && !domestic {
 		if cached, ok := c.browserDNSCachedPlan(q, current); ok {
 			return cached, nil
 		}
@@ -386,7 +394,7 @@ func (c *Controller) browserPlan(ctx context.Context, q browserproxy.Request) (b
 	stop()
 	if err != nil || len(addresses) == 0 {
 		base := browserproxy.Plan{Network: current.network, Enabled: current.enabled, Policy: browserDNSPolicy(current)}
-		if auto {
+		if auto || domestic {
 			return base, browserproxy.ErrOriginDNS
 		}
 		recovered, ok := c.recoverBrowserDNS(ctx, q, current, base)
@@ -434,6 +442,11 @@ func (c *Controller) browserPlan(ctx context.Context, q browserproxy.Request) (b
 		result = flowpolicy.Result{Action: flowpolicy.Direct, Fallback: flowpolicy.FailOpen, Source: "profile_direct", Reason: "ordinary origin in DIRECT profile"}
 	}
 	plan := browserproxy.Plan{DirectCandidates: candidates, RelayCandidates: relayCandidates, Network: current.network, Enabled: current.enabled, Policy: result, Destination: dest, Probe: "NOT_PROBED"}
+	if domestic && result.Action != flowpolicy.Block {
+		plan.Policy = flowpolicy.Result{Action: flowpolicy.Direct, Source: "domestic_direct", Fallback: flowpolicy.FailBlock}
+		plan.FirstFlightManaged = true
+		return plan, nil
+	}
 	if auto && c.autopilotPlanAllowed(current, q, plan) {
 		plan.Policy = autopilotDirect()
 		plan.Probe = autopilotSource

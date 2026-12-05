@@ -116,8 +116,11 @@ func CompareSetOwnerSystemProxy(sid string, expected, desired OwnerProxyState) e
 	}
 	// The supported WinINET notifications also refresh Chromium's registry-backed
 	// system proxy provider. No Chrome page/restart, command line or user dialog.
-	api.Call(0, 39, 0, 0)
-	api.Call(0, 37, 0, 0)
+	for _, option := range []uintptr{39, 37} { // SETTINGS_CHANGED, REFRESH
+		if ok, _, e := api.Call(0, option, 0, 0); ok == 0 {
+			return fmt.Errorf("OWNER_PROXY_NOTIFY_%d: %w", option, e)
+		}
+	}
 	actual, err := ReadOwnerSystemProxy(sid)
 	if err != nil {
 		return err

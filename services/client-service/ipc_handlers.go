@@ -176,6 +176,8 @@ func (c *Controller) handleProfileDelete(ctx context.Context, raw json.RawMessag
 }
 
 func (c *Controller) handleProfileSet(ctx context.Context, raw json.RawMessage) (any, error) {
+	c.optimizeMu.Lock()
+	defer c.optimizeMu.Unlock()
 	activationStarted := time.Now()
 	c.pruneTrials(time.Now())
 	var p profiles.Profile
@@ -365,14 +367,10 @@ func (c *Controller) handleOptimize(ctx context.Context, raw json.RawMessage) (a
 	wasEnabled := c.enabled
 	c.enabled = v.Enabled
 	c.mu.Unlock()
+	var cleanupErr error
 	if !v.Enabled {
-		if err := c.publishBrowserGuard(false); err != nil {
-			return nil, err
-		}
-		if err := c.releaseBrowserAuthority(); err != nil {
-			return nil, err
-		}
-		_ = c.cleanupBrowserPoliciesForMutation()
+		cleanupErr = errors.Join(c.publishBrowserGuard(false), c.releaseBrowserAuthority(), c.cleanupBrowserPoliciesForMutation())
+		c.stopBrowserProxyListeners()
 	}
 	c.nativeBrowserActivation(v.Enabled, wasEnabled, activationStarted)
 	if c.Backend != nil {
@@ -388,24 +386,21 @@ func (c *Controller) handleOptimize(ctx context.Context, raw json.RawMessage) (a
 				}
 			}
 		} else {
-			if e := c.stopCapture(); e != nil {
-				return nil, e
-			}
+			cleanupErr = errors.Join(cleanupErr, c.stopCapture())
 		}
 	}
 	c.mu.Lock()
 	c.enabled = v.Enabled
 	c.captureStartError = ""
 	c.mu.Unlock()
-	// Existing proxy TCP stays pinned; stopping capture must not close a newly
-	// admitted DIRECT compatibility socket or replay its application bytes.
+	c.Measurements.Active.Store(v.Enabled)
+	if cleanupErr != nil { return nil, cleanupErr }
 
 	if v.Enabled && !wasEnabled {
 		if b, ok := c.Backend.(interface{ RequestHotAttach(string) }); ok {
 			b.RequestHotAttach("optimize_enabled")
 		}
 	}
-	c.Measurements.Active.Store(v.Enabled)
 	if v.Enabled {
 		c.retryBrowserAuthority(true)
 	}

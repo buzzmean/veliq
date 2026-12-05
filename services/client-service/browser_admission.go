@@ -77,6 +77,21 @@ func (c *Controller) browserOpenPlan(ctx context.Context, q browserproxy.Request
 	return c.openBrowserPlan(ctx, cur, q, p, c.browserOpen)
 }
 func (c *Controller) openBrowserPlan(ctx context.Context, current profilesResult, q browserproxy.Request, p browserproxy.Plan, open func(context.Context, browserproxy.Request, browserproxy.Plan) (net.Conn, error)) (net.Conn, browserproxy.Plan, error) {
+	if p.Policy.Source == "domestic_direct" {
+		var err error
+		for _, addr := range p.DirectCandidates {
+			if ctx.Err() != nil {
+				return nil, p, ctx.Err()
+			}
+			p.Destination = addr
+			var conn net.Conn
+			conn, err = open(ctx, q, p)
+			if err == nil {
+				return conn, p, nil
+			}
+		}
+		return nil, p, err
+	}
 	if generation := c.youtubeLocalBetaOriginScope(q); generation != p.YouTubeLocalGeneration {
 		return nil, p, errYouTubeLocalScopeChanged
 	}

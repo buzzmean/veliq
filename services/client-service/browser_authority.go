@@ -440,3 +440,31 @@ func (c *Controller) releaseBrowserAuthority() error {
 // RestoreOwnerBrowserProxy is the explicit installer/uninstaller cleanup path.
 // It conditionally restores only the persisted installation owner's own lease.
 func (c *Controller) RestoreOwnerBrowserProxy() error { return c.releaseBrowserAuthority() }
+
+// Detach before waiting for handlers. A handler can itself request a
+// browser snapshot and must never wait for the lock held by its closer.
+func (c *Controller) stopBrowserProxyListeners() {
+	var servers []*browserproxy.Server
+	a := &c.browser.authority
+	a.mu.Lock()
+	servers = append(servers, a.server)
+	for _, s := range a.compatibility {
+		servers = append(servers, s)
+	}
+	a.server, a.compatibility, a.endpoints = nil, nil, nil
+	a.publish()
+	a.mu.Unlock()
+	c.browser.mu.Lock()
+	servers = append(servers, c.browser.server)
+	c.browser.server = nil
+	if e := c.browser.edge; e != nil {
+		servers = append(servers, e.server)
+		e.server = nil
+	}
+	c.browser.mu.Unlock()
+	for _, s := range servers {
+		if s != nil {
+			s.Close()
+		}
+	}
+}

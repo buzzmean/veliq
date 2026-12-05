@@ -8,12 +8,15 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 )
 
 type ownerProxyExchange func(context.Context, wp.OwnerProxyCommand) (wp.OwnerProxyState, error)
 
 var errOwnerProxyForeign = errors.New("OWNER_PROXY_FOREIGN_PRESERVED")
+var errOwnerSessionUnavailable = errors.New("OWNER_PROXY_NO_OWNER_SESSION")
 
 type ownerProxyLease struct {
 	Version   int                 `json:"version"`
@@ -157,8 +160,11 @@ func acquireOwnerProxyState(ctx context.Context, path, owner string, desired wp.
 }
 func releaseOwnerProxy(ctx context.Context, path, owner string, exchange ownerProxyExchange) error {
 	lease, err := readOwnerProxyLease(path, owner)
-	if err != nil || lease == nil {
+	if err != nil {
 		return err
+	}
+	if lease == nil {
+		return clearSavedOwnerEndpoint(ctx, filepath.Dir(path), owner, exchange)
 	}
 	current, err := exchange(ctx, wp.OwnerProxyCommand{Owner: owner})
 	if err != nil {
@@ -166,7 +172,12 @@ func releaseOwnerProxy(ctx context.Context, path, owner string, exchange ownerPr
 	}
 	if current != lease.Original {
 		if current != lease.Installed && (lease.Previous == nil || current != *lease.Previous) {
-			return errOwnerProxyForeign
+			// Windows can disable our fixed proxy while retaining the same server.
+			disabled := lease.Installed
+			disabled.Flags &^= 2
+			if current != disabled || authorityServerAddress(disabled.Server) == "" {
+				return errOwnerProxyForeign
+			}
 		}
 		actual, err := exchange(ctx, wp.OwnerProxyCommand{Owner: owner, Expected: &current, Desired: &lease.Original})
 		if err != nil {
@@ -180,4 +191,41 @@ func releaseOwnerProxy(ctx context.Context, path, owner string, exchange ownerPr
 		return errors.New("OWNER_PROXY_JOURNAL_REMOVE_FAILED")
 	}
 	return nil
+}
+
+// The endpoints file survives a lost lease. A generic localhost proxy is
+// insufficient evidence of ownership: match the installation owner and port.
+func clearSavedOwnerEndpoint(ctx context.Context, dir, owner string, exchange ownerProxyExchange) error {
+	ep, err := readAuthorityEndpoints(dir, owner)
+	if err != nil || ep == nil {
+		return err
+	}
+	current, err := exchange(ctx, wp.OwnerProxyCommand{Owner: owner})
+	if err != nil {
+		return err
+	}
+	address := authorityServerAddress(current.Server)
+	if address == "" || current.PAC != "" || (address != ep.Primary && !slices.Contains(ep.Compatibility, address)) {
+		return nil
+	}
+	desired := current
+	desired.Flags = (desired.Flags &^ 2) | 1
+	desired.Server = ""
+	actual, err := exchange(ctx, wp.OwnerProxyCommand{Owner: owner, Expected: &current, Desired: &desired})
+	if err == nil && actual != desired {
+		return errors.New("OWNER_PROXY_RESTORE_READBACK_MISMATCH")
+	}
+	return err
+}
+
+func ResetStaleOwnerProxy(m Manifest) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	err := releaseOwnerProxy(ctx, filepath.Join(m.StateDirectory, "browser-owner-proxy.json"), m.OwnerSID, exchangeOwnerProxy)
+	// Before interactive logon there is no owner WinINet session. Leave the
+	// journal in place for reconciliation when the owner session is available.
+	if errors.Is(err, errOwnerProxyForeign) || errors.Is(err, errOwnerSessionUnavailable) {
+		return nil
+	}
+	return err
 }

@@ -45,6 +45,9 @@ func recoverPolicyWatchdog(m Manifest, path string, r *policyWatchdogRecovery) e
 	if err != nil {
 		return err
 	}
+	if state.State == svc.Stopped {
+		return ResetStaleOwnerProxy(m)
+	}
 	now := time.Now()
 	if !r.mayRecover(state.ProcessId, state.State == svc.Running, now) {
 		return nil

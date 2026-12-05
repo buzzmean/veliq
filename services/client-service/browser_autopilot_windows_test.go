@@ -50,7 +50,7 @@ func pilotFixture(t *testing.T, host string) *autopilotFixture {
 		t.Fatal(err)
 	}
 	p, err := c.browserPlan(context.Background(), q)
-	if err != nil || p.Probe != autopilotSource {
+	if err != nil || (p.Probe != autopilotSource && !(domesticBrowserHost(host) && p.Policy.Source == "domestic_direct")) {
 		t.Fatal("planner", p.Probe, err)
 	}
 	server, roots := youtubeTLSHTTPFixture(t, host, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -173,7 +173,7 @@ func TestAutopilotSplitAndPartialHello(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := f.totals(); got != [4]int32{1, 2, 0, 0} {
+	if got := f.totals(); got != [4]int32{2, 2, 0, 0} {
 		t.Fatal(got)
 	}
 }
@@ -194,16 +194,31 @@ func TestAutopilotBestRelayConcurrent(t *testing.T) {
 	}
 	close(start)
 	wg.Wait()
-	if got := f.totals(); got != [4]int32{1, 1, 1, 20} {
+	if got := f.totals(); got != [4]int32{20, 1, 1, 20} {
 		t.Fatal(got)
 	}
 	if err := f.request(context.Background(), "/", f.open); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.totals(); got != [4]int32{1, 1, 1, 21} {
+	if got := f.totals(); got != [4]int32{21, 1, 1, 21} {
 		t.Fatal(got)
 	}
 }
+func TestRestoredDirectPrecedesCachedRelay(t *testing.T) {
+	f := pilotFixture(t, "restore.origin.net")
+	f.succeeds.Store(uint32(stageRelay))
+	if err := f.request(context.Background(), "/", f.open); err != nil {
+		t.Fatal(err)
+	}
+	f.succeeds.Store(uint32(stageDirect))
+	if err := f.request(context.Background(), "/", f.open); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.totals(); got != [4]int32{2, 1, 1, 1} {
+		t.Fatal(got)
+	}
+}
+
 func TestAutopilotReturnAndNetwork(t *testing.T) {
 	f := pilotFixture(t, "restore.origin.net")
 	f.c.autopilot.ttl = func() time.Duration { return time.Millisecond }
@@ -399,7 +414,7 @@ func TestAutopilotSilentDirectAndDisorder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := f.totals(); got != [4]int32{1, 1, 2, 0} {
+	if got := f.totals(); got != [4]int32{2, 1, 2, 0} {
 		t.Fatal(got)
 	}
 }

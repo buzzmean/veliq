@@ -65,7 +65,7 @@ func ownerProxySessionToken(sid string) (windows.Token, error) {
 	var sessions *windows.WTS_SESSION_INFO
 	var count uint32
 	if windows.WTSEnumerateSessions(0, 0, 1, &sessions, &count) != nil {
-		return 0, errors.New("OWNER_PROXY_NO_OWNER_SESSION")
+		return 0, errOwnerSessionUnavailable
 	}
 	defer windows.WTSFreeMemory(uintptr(unsafe.Pointer(sessions)))
 	if count > 256 || (sessions == nil && count != 0) {
@@ -84,5 +84,5 @@ func ownerProxySessionToken(sid string) (windows.Token, error) {
 		}
 		token.Close()
 	}
-	return 0, errors.New("OWNER_PROXY_NO_OWNER_SESSION")
+	return 0, errOwnerSessionUnavailable
 }

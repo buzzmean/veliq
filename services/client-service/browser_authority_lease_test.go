@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func authorityLeaseFixture(t *testing.T) (string, string, *wp.OwnerProxyState, ownerProxyExchange) {
@@ -29,6 +30,53 @@ func authorityLeaseFixture(t *testing.T) (string, string, *wp.OwnerProxyState, o
 		return *state, nil
 	}
 	return filepath.Join(t.TempDir(), "lease.json"), pac, state, exchange
+}
+
+func TestOptimizeOffReleasesOwnerProxyAndApps(t *testing.T) {
+	c, backend, _ := safeFixture(t, false)
+	path, _, state, exchange := authorityLeaseFixture(t)
+	c.customPath = filepath.Join(filepath.Dir(path), "profiles.json")
+	c.BrowserOwnerSID = "S-1-5-32-544"
+	c.browser.authority.exchange = func(ctx context.Context, cmd wp.OwnerProxyCommand) (wp.OwnerProxyState, error) {
+		if cmd.Owner != c.BrowserOwnerSID {
+			t.Fatal(cmd.Owner)
+		}
+		cmd.Owner = "owner"
+		return exchange(ctx, cmd)
+	}
+	original := *state
+	if err := acquireOwnerProxyState(context.Background(), c.authorityLeasePath(), c.BrowserOwnerSID, authorityFixedState("127.0.0.1:23456"), c.browser.authority.exchange); err != nil {
+		t.Fatal(err)
+	}
+	c.recentApps["chrome"] = time.Now()
+	if len(c.Snapshot().ActiveApps) == 0 {
+		t.Fatal("missing active fixture")
+	}
+	_, err := c.handleOptimize(context.Background(), []byte(`{"enabled":false}`))
+	if err != nil || *state != original || backend.ready.Load() || len(c.Snapshot().ActiveApps) != 0 {
+		t.Fatal(err, *state, c.Snapshot().ActiveApps)
+	}
+}
+
+func TestStaleOwnerProxyWithoutLease(t *testing.T) {
+	path, _, state, exchange := authorityLeaseFixture(t)
+	dir := filepath.Dir(path)
+	ep := ownerAuthorityEndpoints{Version: 1, Owner: "owner", Primary: "127.0.0.1:23456"}
+	if err := writeAuthorityEndpoints(dir, ep); err != nil {
+		t.Fatal(err)
+	}
+	for _, flags := range []uint32{1, 3} {
+		*state = authorityFixedState(ep.Primary)
+		state.Flags = flags
+		if err := releaseOwnerProxy(context.Background(), path, "owner", exchange); err != nil || state.Flags != 1 || state.Server != "" {
+			t.Fatal(state, err)
+		}
+	}
+	foreign := authorityFixedState("127.0.0.1:23457")
+	*state = foreign
+	if err := releaseOwnerProxy(context.Background(), path, "owner", exchange); err != nil || *state != foreign {
+		t.Fatal(state, err)
+	}
 }
 func TestAuthorityLeaseRestoresFullOriginalAndPreservesForeign(t *testing.T) {
 	for _, foreign := range []bool{false, true} {
