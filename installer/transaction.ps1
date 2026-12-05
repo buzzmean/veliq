@@ -2,7 +2,7 @@
 param([ValidateSet('Prepare','ReplaceGui','Rollback','Commit','ResumeCommit','ResumeRollback')][string]$Action,
  [string]$AppDirectory,[string]$TransactionDirectory,[string]$DiagnosticFile,[string]$ErrorFile='',
  [string]$IncomingService='',[string]$OwnerProxyHelper='',
- [string]$IncomingGui='',[string]$IncomingGuiSha256='',[switch]$DeferGuiResume,[switch]$ResumeGuiInTray)
+ [string]$IncomingGui='',[string]$IncomingGuiSha256='',[switch]$DeferGuiResume,[switch]$ResumeGuiInTray,[string]$SilentVersion='')
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 if($PSVersionTable.PSEdition -eq 'Desktop'){
  $env:PSModulePath=[IO.Path]::Combine($PSHOME,'Modules')+';'+[Environment]::GetEnvironmentVariable('PSModulePath','Machine')
@@ -15,7 +15,9 @@ $recordPath=Join-Path $transaction 'transaction.json'
 $names=@('VELIQ.exe','package.json','service','gui','tools','installer','public','driver','unins000.exe','unins000.dat','unins000.msg')
 $uninstallKey='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{E18D91DB-2E64-4405-A05E-AB15A4192318}_is1'
 $regKey='HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{E18D91DB-2E64-4405-A05E-AB15A4192318}_is1'
-$shortcuts=@((Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'VELIQ.lnk'),(Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'VELIQ.lnk'))
+if($Action -in @('Prepare','Rollback')){
+ $shortcuts=@((Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'VELIQ.lnk'),(Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'VELIQ.lnk'))
+}
 function Assert-TransactionParents([string]$Path) {
  $current=$Path
  while($current){
@@ -88,6 +90,11 @@ function Replace-OwnedGui {
  $target=Join-Path $app 'VELIQ.exe'
  Assert-TransactionTree $target
  [void][IO.Directory]::CreateDirectory($app)
+ if($SilentVersion){
+  $null=Stop-OwnedGui
+  Install-VeliqVerifiedFile $IncomingGui $target $IncomingGuiSha256
+  return
+ }
  $source=[IO.File]::Open($IncomingGui,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
  $destination=$null;$sha=[Security.Cryptography.SHA256]::Create()
  try{
@@ -162,7 +169,32 @@ try{
  Assert-TransactionParents $transaction
  Assert-TransactionParents $app
  Assert-TransactionParents $serviceRoot
+ if($SilentVersion){
+  if($SilentVersion -cnotmatch '^0\.3\.([1-9][0-9]*)$'){throw 'UPDATE_VERSION_INVALID'}
+  $build=$Matches[1]
+  . (Join-Path $PSScriptRoot 'silent-common.ps1')
+  $updates=Join-Path $serviceRoot 'updates'
+  $backupRoot=Join-Path $updates 'backup'
+  if([IO.Path]::GetDirectoryName($transaction) -ine $backupRoot){throw 'INSTALL_TRANSACTION_TARGET_MISMATCH'}
+ }
  if($Action -eq 'Prepare'){
+  if($SilentVersion){
+   $claim=Join-Path $updates ("auto-install-$build.attempt")
+   if(!(Test-Path -LiteralPath $claim -PathType Leaf)){throw 'UPDATE_AUTO_ATTEMPT_MISSING'}
+   $safe=$false
+   try{$safe=(Invoke-ServiceIPCOnce 'update.safe_window' @{version=$SilentVersion} (Join-Path $serviceRoot 'ipc.token')) -eq $true}catch{}
+   if(!$safe){
+    Remove-Item -LiteralPath $claim -ErrorAction Stop
+    throw 'UPDATE_WAITING_SAFE_WINDOW'
+   }
+   if(Test-Path -LiteralPath $backupRoot){
+    foreach($previous in (Get-ChildItem -LiteralPath $backupRoot -Directory)){
+     if($previous.Name -notmatch '^silent-0\.3\.\d+-\d{8}-\d{6}-\d+$'){continue}
+     Assert-TransactionTree $previous.FullName
+     if(!(Test-Path -LiteralPath (Join-Path $previous.FullName 'finished'))){throw 'UPDATE_PREVIOUS_TRANSACTION_INCOMPLETE'}
+    }
+   }
+  }
   Assert-VeliqNoPendingReboot (Get-VeliqInstallRebootState $app)
   foreach($name in $names){Assert-TransactionTree (Join-Path $app $name)}
   $scm=Get-OwnedService
@@ -242,6 +274,11 @@ try{
     $path=Join-Path $app $name
     if(!$path.StartsWith($app+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'INSTALL_TRANSACTION_TARGET_MISMATCH'}
     Assert-TransactionTree $path
+    if($SilentVersion -and $name -eq 'VELIQ.exe' -and [IO.File]::Exists($path)){
+     $old=Join-Path (Join-Path $transaction 'payload') $name
+     Install-VeliqVerifiedFile $old $path (Get-FileHash -LiteralPath $old).Hash
+     continue
+    }
     if(Test-Path -LiteralPath $path){Remove-Item -LiteralPath $path -Recurse -Force}
     $old=Join-Path (Join-Path $transaction 'payload') $name
     if(Test-Path -LiteralPath $old){Copy-Item -LiteralPath $old -Destination $app -Recurse -Force}
@@ -263,7 +300,10 @@ try{
     }
    }
    if($record.service_existed){
-    $binary=Join-Path $serviceRoot 'veliq-service.exe';Copy-Item -LiteralPath (Join-Path $transaction 'service.exe') -Destination $binary -Force
+    $binary=Join-Path $serviceRoot 'veliq-service.exe'
+    $savedService=Join-Path $transaction 'service.exe'
+    if($SilentVersion){Install-VeliqVerifiedFile $savedService $binary (Get-FileHash -LiteralPath $savedService).Hash}
+    else{Copy-Item -LiteralPath $savedService -Destination $binary -Force}
     $acl=[Security.AccessControl.FileSecurity]::new();$acl.SetSecurityDescriptorSddlForm([IO.File]::ReadAllText((Join-Path $transaction 'service.sddl')).Trim());Set-Acl -LiteralPath $binary -AclObject $acl
     $proxySnapshotPath=Join-Path $transaction 'owner-proxy-snapshot.json'
     if(Test-Path -LiteralPath $proxySnapshotPath){
@@ -314,6 +354,29 @@ try{
   if($Action -eq 'ResumeCommit'){
    $record.phase='COMMITTED';$record|ConvertTo-Json -Depth 5|Set-Content -LiteralPath $recordPath -Encoding UTF8
    Write-VeliqInstallDiagnostic 'TRANSACTION_COMMITTED' @{result='COMPLETED'}
+  }
+  if($SilentVersion){
+   if($Action -eq 'ResumeRollback' -and $record.phase -eq 'PREPARING'){
+    Assert-TransactionTree $transaction
+    if([IO.Path]::GetDirectoryName($transaction) -ine $backupRoot){throw 'INSTALL_TRANSACTION_TARGET_MISMATCH'}
+    Remove-Item -LiteralPath $transaction -Force -Recurse
+    exit 0
+   }
+   if($Action -eq 'ResumeRollback' -and $record.phase -eq 'PREPARED'){
+    $reason='UPDATE_TRANSACTION_ROLLED_BACK'
+    $details=Join-Path $transaction 'failure.reason'
+    if(Test-Path -LiteralPath $details){$reason=[IO.File]::ReadAllText($details)}
+    [IO.File]::WriteAllText((Join-Path $updates "rollback-$build.reason"),$reason)
+   }
+   [IO.File]::WriteAllText((Join-Path $transaction 'finished'),$Action)
+   foreach($previous in (Get-ChildItem -LiteralPath $backupRoot -Directory)){
+    $old=[IO.Path]::GetFullPath($previous.FullName)
+    if([IO.Path]::GetDirectoryName($old) -ine $backupRoot -or $old -ieq $transaction -or $previous.Name -notmatch '^silent-0\.3\.\d+-\d{8}-\d{6}-\d+$'){continue}
+    if(Test-Path -LiteralPath (Join-Path $old 'finished')){
+     try{Assert-TransactionTree $old;Remove-Item -LiteralPath $old -Force -Recurse -ErrorAction Stop}
+     catch{Write-VeliqInstallDiagnostic 'UPDATE_BACKUP_CLEANUP_PENDING' @{}}
+    }
+   }
   }
  }
  exit 0

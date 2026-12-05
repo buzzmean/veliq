@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$ClubCodeFile='',[switch]$ClubImage,[switch]$Remove,[switch]$Update,[string]$DiagnosticFile='',[string]$TransactionDirectory='')
+param([string]$ClubCodeFile='',[switch]$ClubImage,[switch]$Remove,[switch]$Update,[string]$SilentVersion='',[string]$DiagnosticFile='',[string]$TransactionDirectory='')
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 $root=Split-Path $PSScriptRoot -Parent
 $result=Join-Path $root 'install-result.json';$success=Join-Path $root 'install-success.json'
@@ -79,6 +79,7 @@ try{
     $tx=Get-Content -Raw -LiteralPath (Join-Path $TransactionDirectory 'transaction.json')|ConvertFrom-Json
     if($tx.phase -cne 'PREPARED' -or [string]$tx.app -ine $root){throw 'JOURNAL_TRANSACTION_TARGET_INVALID'}
     $journalArgs.JournalBackupDirectory=$TransactionDirectory
+    if($SilentVersion){$journalArgs.SilentVersion=$SilentVersion}
    }
    & (Join-Path $scripts 'update-service.ps1') -ServiceExecutable (Join-Path $root 'service\veliq-service.exe') -InstallDirectory $installed @journalArgs
   }else{

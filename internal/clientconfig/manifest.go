@@ -13,6 +13,8 @@ import (
 )
 
 type Manifest struct {
+	SilentAutoUpdaterV1      bool                        `json:"enable_silent_auto_updater_v1,omitempty"`
+	SilentUpdateReleaseURL   string                      `json:"silent_update_release_url,omitempty"`
 	UniversalGameAutopilotV1 bool                        `json:"enable_universal_game_autopilot_v1,omitempty"`
 	GameAutopilotMaxRTTMS    int                         `json:"game_autopilot_max_rtt_ms,omitempty"`
 	GameAutopilotMaxLoss     *float64                    `json:"game_autopilot_max_loss,omitempty"`
@@ -75,6 +77,12 @@ func Load(path string) (Manifest, error) {
 	}
 	if !filepath.IsAbs(m.TokenFile) || !filepath.IsAbs(m.StateDirectory) {
 		return m, errors.New("absolute token and state paths required")
+	}
+	if m.SilentAutoUpdaterV1 && m.SilentUpdateReleaseURL != "" {
+		source, err := url.Parse(m.SilentUpdateReleaseURL)
+		if err != nil || source.Scheme != "https" || source.Hostname() == "" || source.User != nil || source.Fragment != "" {
+			return m, errors.New("требуется HTTPS URL метаданных релиза")
+		}
 	}
 	if m.UniversalGameAutopilotV1 && (m.GameAutopilotMaxRTTMS < 0 || m.GameAutopilotMaxRTTMS > 60000 || m.GameAutopilotMaxLoss != nil && (*m.GameAutopilotMaxLoss < 0 || *m.GameAutopilotMaxLoss > 1)) {
 		return m, errors.New("недопустимые пороги качества игрового релея")

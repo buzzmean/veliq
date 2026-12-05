@@ -57,8 +57,9 @@ type Settings struct {
 	YouTubeViaRelay bool `json:"youtube_via_relay,omitempty"`
 }
 type Snapshot struct {
-	GameAutopilot *gameAutoStatus  `json:"game_autopilot,omitempty"`
-	AntiCheat     *AntiCheatStatus `json:"anticheat_safe_mode,omitempty"`
+	AutoUpdater   silentUpdateStatus `json:"auto_updater"`
+	GameAutopilot *gameAutoStatus    `json:"game_autopilot,omitempty"`
+	AntiCheat     *AntiCheatStatus   `json:"anticheat_safe_mode,omitempty"`
 	*FailoverStatus
 	VoicePacketsRecovered *uint64                          `json:"voice_packets_recovered,omitempty"`
 	UDPSessionsResumed    *uint64                          `json:"udp_sessions_resumed,omitempty"`
@@ -96,6 +97,9 @@ type Snapshot struct {
 }
 type Controller struct {
 	gameAuto          *gameAutopilot
+	silentHistory     *silentUpdateManager
+	lastSilentGame    atomic.Int64
+	silentEnabled     bool
 	antiCheat         *antiCheat
 	failover          *instantFailover
 	qosLAN            atomic.Pointer[[]netip.Prefix]
@@ -214,6 +218,10 @@ func NewForManifest(ctx context.Context, manifest Manifest) *Controller {
 		c.refreshQoSLAN()
 	}
 	c.gameAuto = newGameAutopilot(manifest)
+	c.silentEnabled = manifest.SilentAutoUpdaterV1
+	if c.silentEnabled && filepath.IsAbs(manifest.StateDirectory) {
+		c.silentHistory = &silentUpdateManager{dir: filepath.Dir(manifest.StateDirectory), safe: c.silentWindow}
+	}
 	c.antiCheat = newAntiCheat(manifest)
 	c.voiceProtected = manifest.VoiceAntiRobotingV1
 	c.udpResume = manifest.UDPSessionResumptionV1
@@ -755,6 +763,12 @@ func (c *Controller) Snapshot() Snapshot {
 		tx += btx
 	}
 	snapshot := Snapshot{CaptureActive: backend.Ready, CapturePermitted: c.activationNetworkAllowed(), HotAttach: c.hotAttachStatus(), Version: "0.3.0-dev", Build: buildStamp(), Connected: (c.Demo || backend.Ready) && (controlPlaneURL == "" || c.relayConnected()), Optimizing: enabled && (c.Demo || backend.Ready), Demo: c.Demo, Backend: backend, Primary: selection.Primary, Secondary: selection.Secondary, Tertiary: selection.Tertiary, Routes: views, Profiles: c.Profiles.List(), RXBytes: rx, TXBytes: tx, History: history, Flows: flows, Settings: settings, ControlPlane: controlPlaneURL, ActiveApps: apps}
+	snapshot.AutoUpdater = silentUpdateStatus{Enabled: c.silentEnabled, State: "idle", CurrentVersion: "0.3." + BuildSequence}
+	if u := c.updater.Load(); u != nil && u.silent != nil {
+		snapshot.AutoUpdater = u.silentStatus()
+	} else if c.silentHistory != nil {
+		snapshot.AutoUpdater = c.silentHistory.status(UpdateStatus{Current: BuildSequence})
+	}
 	if c.antiCheat != nil {
 		snapshot.AntiCheat = c.antiCheat.view.Load()
 		if snapshot.AntiCheat.Suspended && snapshot.CapturePermitted {
@@ -950,6 +964,16 @@ func (c *Controller) handleRequest(ctx context.Context, method string, raw json.
 			return u.snapshot(), nil
 		}
 		return nil, errors.New("UPDATE_NOT_STARTED")
+	case "update.safe_window":
+		if u := c.updater.Load(); u != nil && u.silent != nil {
+			managed, reason := u.updateMode()
+			var request struct {
+				Version string `json:"version"`
+			}
+			state := u.snapshot()
+			return security.Parse(raw, &request) == nil && managed && reason == "" && state.State == "INSTALLING" && request.Version == state.Version && u.silent.safe(), nil
+		}
+		return false, nil
 	case "update.status":
 		if u := c.updater.Load(); u != nil {
 			return u.snapshot(), nil

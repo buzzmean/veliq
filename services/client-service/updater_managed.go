@@ -25,9 +25,13 @@ func (u *updater) installManagedLocked() error {
 	if u.readyPath == "" || u.ready.Build <= u.current || u.snapshot().State != "READY" {
 		return errors.New("UPDATE_NOT_READY")
 	}
+	if u.silent != nil && !u.silent.safe() {
+		u.set("WAITING_SAFE_WINDOW", "", &u.ready)
+		return nil
+	}
 	// O_EXCL is shared across updater instances and survives service restart.
 	// One automatic attempt per build; a failed launch/rollback must not loop.
-	path := filepath.Join(u.dir, "updates", fmt.Sprintf("auto-install-%d.attempt", u.ready.Build))
+	path := u.attemptPath(u.ready.Build)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		code := "UPDATE_AUTO_ATTEMPT_UNAVAILABLE"
@@ -59,6 +63,10 @@ func (u *updater) installManagedLocked() error {
 		return errors.New("UPDATE_POLICY_WITHDRAWN")
 	}
 	return u.launchReadyLocked(true)
+}
+
+func (u *updater) attemptPath(build uint64) string {
+	return filepath.Join(u.dir, "updates", fmt.Sprintf("auto-install-%d.attempt", build))
 }
 
 // Background downloads are capped at 2 MiB/s with a 64 KiB initial burst. The

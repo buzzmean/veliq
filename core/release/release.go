@@ -10,6 +10,8 @@ import (
 )
 
 const Domain = "release"
+const SilentDomain = "release-silent-v1"
+const SilentManifestAsset = "veliq-release-silent-v1.json"
 
 // ManifestAsset and SetupAsset are the GitHub release asset names.
 const ManifestAsset = "veliq-release.json"

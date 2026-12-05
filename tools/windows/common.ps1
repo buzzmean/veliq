@@ -24,15 +24,18 @@ function Read-Exact([IO.Stream]$Stream,[int]$Count,[DateTime]$Deadline) {
  }
  return ,$bytes
 }
-function Invoke-ServiceIPCOnce([string]$Method,$Payload=$null,[string]$TokenFile="$env:ProgramData\VELIQ\ipc.token") {
+function Invoke-ServiceIPCOnce([string]$Method,$Payload=$null,[string]$TokenFile="$env:ProgramData\VELIQ\ipc.token",[DateTime]$Deadline=[DateTime]::MaxValue) {
  $id=[Guid]::NewGuid().ToString('N')
  $request=@{version=1;id=$id;sent_at=[DateTimeOffset]::UtcNow.ToString('o');token=[IO.File]::ReadAllText($TokenFile).Trim();method=$Method;payload=$Payload}|ConvertTo-Json -Depth 8 -Compress
  $bytes=[Text.Encoding]::UTF8.GetBytes($request)
  if($bytes.Length -gt 65536){throw 'IPC request too large'}
  $pipe=[IO.Pipes.NamedPipeClientStream]::new('.','neexitlag-v1',[IO.Pipes.PipeDirection]::InOut,[IO.Pipes.PipeOptions]::Asynchronous)
  try {
-  $pipe.Connect(3000)
-  $deadline=[DateTime]::UtcNow.AddSeconds(6)
+  $remaining=($Deadline-[DateTime]::UtcNow).TotalMilliseconds
+  if($remaining -le 0){throw 'IPC timeout'}
+  $pipe.Connect([int][Math]::Min(3000,$remaining))
+  $ioDeadline=[DateTime]::UtcNow.AddSeconds(6)
+  if($ioDeadline -lt $Deadline){$Deadline=$ioDeadline}
   $header=[BitConverter]::GetBytes([uint32]$bytes.Length);[Array]::Reverse($header)
   foreach($part in @($header,$bytes)){$pending=$pipe.BeginWrite($part,0,$part.Length,$null,$null);if(!$pending.AsyncWaitHandle.WaitOne([int][Math]::Max(1,($deadline-[DateTime]::UtcNow).TotalMilliseconds))){throw 'IPC write timeout'};$pipe.EndWrite($pending)}
   $lengthBytes=Read-Exact $pipe 4 $deadline;[Array]::Reverse($lengthBytes);$length=[BitConverter]::ToUInt32($lengthBytes,0)
@@ -42,6 +45,32 @@ function Invoke-ServiceIPCOnce([string]$Method,$Payload=$null,[string]$TokenFile
   if(!$response.ok){throw $response.error}
   return $response.data
  } finally {$pipe.Dispose()}
+}
+# Единый дедлайн от запроса SCM до ответа рабочей версии по IPC.
+function Start-VeliqVerifiedUpdate($Service,[string]$TokenFile,[string]$Version,[TimeSpan]$Timeout=([TimeSpan]::FromSeconds(15))) {
+ $deadline=[DateTime]::UtcNow.Add($Timeout)
+ $Service.Start()
+ while([DateTime]::UtcNow -lt $deadline){
+  try{
+   $reply=Invoke-ServiceIPCOnce 'status' $null $TokenFile $deadline
+   $backendError=$reply.backend.PSObject.Properties['error']
+   $unhealthy=$reply.capture_permitted -and $backendError -and [string]$backendError.Value
+   if(!$unhealthy -and $reply.auto_updater.current_version -ceq $Version -and $reply.auto_updater.enabled -eq $true -and $null -ne $reply.backend -and [DateTime]::UtcNow -le $deadline){return}
+  }catch{}
+  $remaining=($deadline-[DateTime]::UtcNow).TotalMilliseconds
+  if($remaining -gt 0){Start-Sleep -Milliseconds ([int][Math]::Min(150,$remaining))}
+ }
+ throw 'UPDATE_READINESS_TIMEOUT'
+}
+# Временный файл создаётся рядом с назначением. Текущий EXE остаётся целым
+# до успешной проверки полной копии и атомарной замены в той же ФС.
+function Install-VeliqVerifiedFile([string]$Source,[string]$Target,[string]$Sha256) {
+ $pending=[IO.Path]::Combine([IO.Path]::GetDirectoryName($Target),('.silent-'+[Guid]::NewGuid().ToString('N')+'.tmp'))
+ try{
+  [IO.File]::Copy($Source,$pending)
+  if((Get-FileHash -LiteralPath $pending -Algorithm SHA256).Hash -ine $Sha256){throw 'UPDATE_COPY_HASH_MISMATCH'}
+  [IO.File]::Replace($pending,$Target,[NullString]::Value)
+ }finally{if([IO.File]::Exists($pending)){[IO.File]::Delete($pending)}}
 }
 # The service opens its pipe before slow initialization and answers "service is
 # starting" until it finishes; wait for that state instead of failing the caller.

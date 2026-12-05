@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/buzzmean/veliq/core/release"
 	"github.com/buzzmean/veliq/core/security"
 )
@@ -43,6 +45,7 @@ type UpdateStatus struct {
 }
 
 type updater struct {
+	silent        *silentUpdateManager
 	op            sync.Mutex // Serializes checks and owner-authorized installation.
 	ready         release.Manifest
 	readyPath     string
@@ -116,7 +119,11 @@ func (u *updater) updateMode() (managed bool, disabled string) {
 
 func (u *updater) run(ctx context.Context) {
 	// Stagger club boot storms; no new network worker or recurring process.
-	timer := time.NewTimer(time.Minute + time.Duration(rand.IntN(30000))*time.Millisecond)
+	delay := time.Minute + time.Duration(rand.IntN(30000))*time.Millisecond
+	if u.silent != nil {
+		delay = silentInterval()
+	}
+	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	for {
 		select {
@@ -132,7 +139,15 @@ func (u *updater) run(ctx context.Context) {
 		} else if s.State == "DOWNLOAD_FAILED" || s.State == "CHECK_FAILED" {
 			timer.Reset(downloadRetry)
 		} else {
-			timer.Reset(updateInterval)
+			if u.silent != nil {
+				if s.State == "WAITING_SAFE_WINDOW" || s.State == "INSTALLING" {
+					timer.Reset(15 * time.Second)
+				} else {
+					timer.Reset(silentInterval())
+				}
+			} else {
+				timer.Reset(updateInterval)
+			}
 		}
 	}
 }
@@ -170,14 +185,40 @@ func (u *updater) check(ctx context.Context) {
 		u.set("DISABLED", reason, nil)
 		return
 	}
+	if u.silent != nil {
+		if !managed {
+			u.set("DISABLED", "UPDATE_POLICY_REQUIRED", nil)
+			return
+		}
+		if u.snapshot().State == "WAITING_SAFE_WINDOW" && u.readyPath != "" && u.silent.recentCheck() {
+			u.set("READY", "", &u.ready)
+			if ctx.Err() == nil {
+				_ = u.installManagedLocked()
+			}
+			return
+		}
+		u.silent.checked()
+	}
 	m, setupURL, e := u.latest(ctx)
 	if e != nil {
 		u.set("CHECK_FAILED", e.Error(), nil)
 		return
 	}
-	if m.Build <= u.current {
+	if u.silent != nil && (!semver.IsValid("v"+m.Version) || m.Version != fmt.Sprintf("0.3.%d", m.Build)) {
+		u.set("CHECK_FAILED", "UPDATE_BUILD_VERSION_MISMATCH", &m)
+		return
+	}
+	if m.Build <= u.current || u.silent != nil && semver.Compare("v"+m.Version, "v0.3."+u.status.Current) <= 0 {
 		u.set("UP_TO_DATE", "", &m)
 		return
+	}
+	if u.silent != nil {
+		attempt := u.attemptPath(m.Build)
+		rollback := filepath.Join(u.dir, "updates", fmt.Sprintf("rollback-%d.reason", m.Build))
+		if claimedOrUnreadable(attempt) || claimedOrUnreadable(rollback) {
+			u.set("INSTALL_FAILED", "UPDATE_AUTO_ATTEMPT_RECORDED", &m)
+			return
+		}
 	}
 	u.readyPath = ""
 	u.progress(0, m.SetupSize)
@@ -208,6 +249,9 @@ func (u *updater) install(build uint64) error {
 	defer u.op.Unlock()
 	// Even when the administrator enables background installation, club users
 	// cannot trigger SYSTEM Setup through the personal owner IPC path.
+	if u.silent != nil {
+		return errors.New("CLUB_ADMIN_MANAGED")
+	}
 	if u.clubInstallation() {
 		return errors.New("CLUB_IMAGE_MANAGED")
 	}
@@ -229,6 +273,11 @@ func (u *updater) install(build uint64) error {
 func (u *updater) launchReadyLocked(managed bool) error {
 	// Recheck the verified manifest's size/hash immediately before launch.
 	if ok, _ := fileMatches(u.readyPath, u.ready); !ok {
+		if managed && u.silent != nil {
+			if err := os.Remove(u.readyPath); err == nil || errors.Is(err, os.ErrNotExist) {
+				_ = os.Remove(u.attemptPath(u.ready.Build))
+			}
+		}
 		u.readyPath = ""
 		u.set("DOWNLOAD_FAILED", "UPDATE_DOWNLOAD_MISMATCH", &u.ready)
 		return errors.New("UPDATE_DOWNLOAD_MISMATCH")
@@ -303,9 +352,13 @@ func (u *updater) latest(ctx context.Context) (release.Manifest, string, error) 
 		return m, "", errors.New("UPDATE_RELEASE_INVALID")
 	}
 	manifestURL, setupURL := "", ""
+	asset, domain := release.ManifestAsset, release.Domain
+	if u.silent != nil {
+		asset, domain = release.SilentManifestAsset, release.SilentDomain
+	}
 	for _, a := range r.Assets {
 		switch a.Name {
-		case release.ManifestAsset:
+		case asset:
 			manifestURL = a.URL
 		case release.SetupAsset:
 			setupURL = a.URL
@@ -318,7 +371,7 @@ func (u *updater) latest(ctx context.Context) (release.Manifest, string, error) 
 	if e != nil {
 		return m, "", e
 	}
-	if security.Verify(release.Domain, u.keys, signed, &m) != nil || m.Validate() != nil {
+	if security.Verify(domain, u.keys, signed, &m) != nil || m.Validate() != nil {
 		return m, "", errors.New("UPDATE_SIGNATURE_INVALID")
 	}
 	return m, setupURL, nil
@@ -326,12 +379,25 @@ func (u *updater) latest(ctx context.Context) (release.Manifest, string, error) 
 
 func (u *updater) download(ctx context.Context, url string, m release.Manifest, managed bool) (string, error) {
 	dir := filepath.Join(u.dir, "updates")
+	if u.silent != nil {
+		dir = filepath.Join(dir, "staging")
+	}
 	if e := os.MkdirAll(dir, 0o700); e != nil {
 		return "", e
 	}
 	path := filepath.Join(dir, fmt.Sprintf("VELIQ-Setup-%d.exe", m.Build))
+	if u.silent != nil {
+		if err := pruneStaging(dir, filepath.Base(path)); err != nil {
+			return "", err
+		}
+	}
 	if ok, _ := fileMatches(path, m); ok {
 		return path, nil
+	}
+	if u.silent != nil {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
 	}
 	// Resume a partial download: hash what is already on disk, request the rest.
 	tmp := path + ".part"
@@ -341,7 +407,13 @@ func (u *updater) download(ctx context.Context, url string, m release.Manifest, 
 		have, _ = io.Copy(h, f)
 		f.Close()
 	}
-	if have > m.SetupSize {
+	if u.silent != nil && have == m.SetupSize && hex.EncodeToString(h.Sum(nil)) == m.SetupSHA256 {
+		if err := os.Rename(tmp, path); err != nil {
+			return "", err
+		}
+		return path, nil
+	}
+	if have > m.SetupSize || u.silent != nil && have == m.SetupSize {
 		os.Remove(tmp)
 		h.Reset()
 		have = 0

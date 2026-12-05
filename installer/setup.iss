@@ -72,6 +72,7 @@ Type: filesandordirs; Name: "{app}\driver"
 [Tasks]
 Name: "desktopicon"; Description: "Создать ярлык на рабочем столе"; GroupDescription: "Ярлыки:"; Check: NotClubImage
 [Files]
+Source: "{#StageRoot}\payload\tools\windows\common.ps1"; DestName: "silent-common.ps1"; Flags: dontcopy
 Source: "{#StageRoot}\payload\installer\transaction.ps1"; Flags: dontcopy
 Source: "{#StageRoot}\payload\installer\install-safety.ps1"; Flags: dontcopy
 Source: "{#StageRoot}\payload\installer\install-scope.ps1"; Flags: dontcopy
@@ -151,6 +152,7 @@ begin
   '" -Action ' + Action + ' -AppDirectory "' + ExpandConstant('{app}') + '" -TransactionDirectory "' +
   TransactionPath + '" -DiagnosticFile "' + DiagnosticPath + '" -ErrorFile "' +
   TransactionPath + '.' + Action + '.error"';
+ if ExpandConstant('{param:SILENTUPDATEV1|0}')='1' then Command := Command + ' -SilentVersion "{#AppVersion}"';
  if Action='Prepare' then Command := Command + ' -IncomingService "' + ExpandConstant('{tmp}\veliq-owner-endpoints.exe') +
   '" -OwnerProxyHelper "' + ExpandConstant('{tmp}\owner-proxy-endpoints.ps1') + '"';
  if Action='ReplaceGui' then Command := Command + ' -IncomingGui "' + ExpandConstant('{tmp}\veliq-incoming-gui.exe') +
@@ -354,6 +356,7 @@ begin
  Result := '';
  if (ExpandConstant('{param:UPDATE|0}')='1') or
     (ExistingManifest and ((SelectedOperation='UPDATE') or (SelectedOperation='REINSTALL'))) then Result := '-Update';
+ if ExpandConstant('{param:SILENTUPDATEV1|0}')='1' then Result := Result + ' -SilentVersion ''{#AppVersion}''';
 end;
 
 function TransactionErrorCode(Action: String): String;
@@ -392,10 +395,18 @@ begin
  Log('VELIQ_OPERATION=' + SelectedOperation + '; installed=' + InstalledVersion + '; target={#AppVersion}');
  TransactionAttempt := TransactionAttempt + 1;
  TransactionPath := ChangeFileExt(DiagnosticPath, '.' + IntToStr(TransactionAttempt) + '.transaction');
+ if ExpandConstant('{param:SILENTUPDATEV1|0}')='1' then
+   TransactionPath := ExpandConstant('{commonappdata}\VELIQ\updates\backup\') + 'silent-{#AppVersion}-' +
+     GetDateTimeString('yyyymmdd-hhnnss', '-', ':') + '-' + IntToStr(TransactionAttempt);
+ if (ExpandConstant('{param:SILENTUPDATEV1|0}')='1') and DirExists(TransactionPath) then begin
+   Result := 'UPDATE_PREVIOUS_TRANSACTION_INCOMPLETE';
+   Exit;
+ end;
  if Pos('''', ExpandConstant('{app}'))>0 then begin
    Result := 'INSTALL_PREFLIGHT_PATH_INVALID';
    Exit;
  end;
+ if ExpandConstant('{param:SILENTUPDATEV1|0}')='1' then ExtractTemporaryFile('silent-common.ps1');
  ExtractTemporaryFile('transaction.ps1');
  ExtractTemporaryFile('install-safety.ps1');
  ExtractTemporaryFile('install-scope.ps1');

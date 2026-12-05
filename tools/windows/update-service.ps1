@@ -3,7 +3,8 @@ param(
  [string]$ServiceExecutable=(Join-Path $PSScriptRoot '..\..\bin\windows-e2e\veliq-service.exe'),
  [string]$InstallDirectory="$env:ProgramData\VELIQ",
  [switch]$NativeTcpFirewall=$true,
- [string]$JournalBackupDirectory=''
+ [string]$JournalBackupDirectory='',
+ [string]$SilentVersion=''
 )
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
@@ -50,6 +51,10 @@ foreach($process in @(Get-Process -Name veliq-service -ErrorAction SilentlyConti
  }
 }
 $backupRoot=Join-Path $root 'backups'
+if($SilentVersion){
+ if(!$JournalBackupDirectory){throw 'INSTALL_TRANSACTION_NOT_PREPARED'}
+ $backupRoot=$JournalBackupDirectory
+}
 if(Test-Path -LiteralPath $backupRoot){if((Get-Item -LiteralPath $backupRoot -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Backup directory is a reparse point'}}else{New-Item -ItemType Directory -Path $backupRoot|Out-Null}
 $backup=Join-Path $backupRoot ('service-'+[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ')+'-'+[Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $backup|Out-Null
@@ -98,6 +103,9 @@ try{
  if((Get-FileHash -LiteralPath $target).Hash -ne (Get-FileHash -LiteralPath $source).Hash){throw 'Installed binary hash mismatch'}
  if($NativeTcpFirewall){$nativeFirewallCreated=Add-NativeTcpFirewallAdmission $target}
  Set-Service VELIQ -StartupType Manual
+ if($SilentVersion){
+  Start-VeliqVerifiedUpdate $service (Join-Path $root 'ipc.token') $SilentVersion
+ }else{
  Start-Service VELIQ
  $service.WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
  $deadline=[DateTime]::UtcNow.AddSeconds(30);$ready=$false
@@ -106,6 +114,7 @@ try{
   if(!$ready -and [DateTime]::UtcNow -lt $deadline){Start-Sleep -Milliseconds 300}
  }while(!$ready -and [DateTime]::UtcNow -lt $deadline)
  if(!$ready){throw 'Updated service IPC readiness failed'}
+ }
  Set-VeliqServiceAutomatic
  Set-VeliqServiceRecovery
  Set-Service -Name VELIQ -DisplayName 'VELIQ Routing Service'
@@ -116,6 +125,10 @@ try{
  Write-Host 'Only service executable ACL changed: owner RX, SYSTEM/admins F. Identity, credentials, driver and state ACLs preserved.'
 }catch{
  $failure=$_.Exception.Message
+ if($SilentVersion){
+  $reason=if($failure -eq 'UPDATE_READINESS_TIMEOUT'){$failure}else{'UPDATE_SERVICE_FAILED'}
+  try{[IO.File]::WriteAllText((Join-Path $JournalBackupDirectory 'failure.reason'),$reason)}catch{Write-Host 'UPDATE_FAILURE_REASON_UNAVAILABLE'}
+ }
  $failureCode='SERVICE_UPDATE_FAILED';if($failure -cmatch '^([A-Z][A-Z0-9_]{3,80})(;|$)'){$failureCode=$Matches[1]}
  if(Get-Command Write-VeliqInstallDiagnostic -ErrorAction SilentlyContinue){
   try{
@@ -136,7 +149,9 @@ try{
   Stop-Service VELIQ -ErrorAction SilentlyContinue
   $service.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
   if($null -ne $failedService -and $failedService.ProcessId -gt 0){try{$failedProcess=[Diagnostics.Process]::GetProcessById([int]$failedService.ProcessId);if(!$failedProcess.WaitForExit(30000)){throw 'Failed service image still running; backup retained'}}catch [ArgumentException]{} }
-  Copy-Item -LiteralPath (Join-Path $backup 'veliq-service.exe') -Destination $target -Force
+  $savedService=Join-Path $backup 'veliq-service.exe'
+  if($SilentVersion){Install-VeliqVerifiedFile $savedService $target (Get-FileHash -LiteralPath $savedService).Hash}
+  else{Copy-Item -LiteralPath $savedService -Destination $target -Force}
   Set-Acl -LiteralPath $target -AclObject $oldAcl
   Restore-VeliqServiceStartup $oldStartMode
   Set-Service -Name VELIQ -DisplayName $oldDisplayName

@@ -21,6 +21,7 @@ import (
 func run() error {
 	keyFile := flag.String("key", "/etc/neexitlag/control/signing.key", "Ed25519 PKCS8 PEM")
 	keyID := flag.String("key-id", "vps-1", "key id clients know from trust.json")
+	silent := flag.Bool("silent-v1", false, "подписать манифест Setup с поддержкой тихой транзакции v1")
 	flag.Parse()
 	raw, e := os.ReadFile(*keyFile)
 	if e != nil {
@@ -49,7 +50,11 @@ func run() error {
 	if e = m.Validate(); e != nil {
 		return e
 	}
-	out, e := security.Sign(release.Domain, *keyID, key, m)
+	domain := release.Domain
+	if *silent {
+		domain = release.SilentDomain
+	}
+	out, e := security.Sign(domain, *keyID, key, m)
 	if e != nil {
 		return e
 	}

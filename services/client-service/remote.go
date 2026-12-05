@@ -144,6 +144,7 @@ func (c *Controller) ConnectRemote(ctx context.Context, m Manifest) error {
 		u := newUpdater(keys, filepath.Dir(m.StateDirectory), nil)
 		u.launch = func(path string) error { return launchUpdateSetupObserved(path, u.installExited) }
 		u.launchManaged = func(path string) error { return launchManagedUpdateSetupObserved(path, u.installExited) }
+		c.configureSilentUpdater(u, m)
 		u.isClub = c.clubMode.Load
 		u.relay = c.relayHTTPClient()
 		c.updater.Store(u)
