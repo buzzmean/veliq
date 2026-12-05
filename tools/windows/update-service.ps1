@@ -73,6 +73,7 @@ function Set-BinaryOwnerReadExecute([string]$Path,[string]$OwnerSid){
  Set-Acl -LiteralPath $Path -AclObject $acl
 }
 $pending=Join-Path $root ('.service-update-'+[Guid]::NewGuid().ToString('N')+'.exe')
+$lastIpcError=$null
 $stopped=$false;$replaced=$false;$nativeFirewallCreated=$false
 try{
  if($watchdogWasRunning){
@@ -110,10 +111,10 @@ try{
  $service.WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
  $deadline=[DateTime]::UtcNow.AddSeconds(30);$ready=$false
  do{
-  try{$status=Invoke-ServiceIPC 'status' $null (Join-Path $root 'ipc.token');$ready=$null -ne $status.PSObject.Properties['backend']}catch{$ready=$false}
+  try{$status=Invoke-ServiceIPC 'status' $null (Join-Path $root 'ipc.token');$ready=$null -ne $status.PSObject.Properties['backend']}catch{$lastIpcError=$_.Exception.Message;$ready=$false}
   if(!$ready -and [DateTime]::UtcNow -lt $deadline){Start-Sleep -Milliseconds 300}
  }while(!$ready -and [DateTime]::UtcNow -lt $deadline)
- if(!$ready){throw 'Updated service IPC readiness failed'}
+ if(!$ready){throw "SERVICE_IPC_READINESS_TIMEOUT; $lastIpcError"}
  }
  Set-VeliqServiceAutomatic
  Set-VeliqServiceRecovery
@@ -133,7 +134,7 @@ try{
  if(Get-Command Write-VeliqInstallDiagnostic -ErrorAction SilentlyContinue){
   try{
    $failedState=Get-CimInstance Win32_Service -Filter "Name='VELIQ'" -OperationTimeoutSec 5
-   Write-VeliqInstallDiagnostic 'SERVICE_UPDATE_ERROR' @{scm_state=[string]$failedState.State;scm_exit_code=[int]$failedState.ExitCode;binary_replaced=$replaced;code=$failureCode}
+   Write-VeliqInstallDiagnostic 'SERVICE_UPDATE_ERROR' @{scm_state=[string]$failedState.State;scm_exit_code=[int]$failedState.ExitCode;binary_replaced=$replaced;code=$failureCode;last_ipc_error=$lastIpcError}
   }catch{Write-Host 'INSTALL_SERVICE_ERROR_DIAGNOSTICS_UNAVAILABLE; rollback continues'}
  }
  try{if($null -eq $ownedWatchdog){Remove-VeliqPolicyWatchdog $InstallDirectory}else{Stop-ScheduledTask -TaskName 'VELIQ-BrowserPolicyWatchdog' -ErrorAction SilentlyContinue}}catch{Write-Host 'WATCHDOG_ROLLBACK_CLEANUP_FAILED; task/backup preserved for review'}
@@ -161,5 +162,5 @@ try{
   $service.WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
  }catch{throw "Windows update failed ($failure); automatic binary rollback failed. Backup retained: $backup"}
  if($firewallRollbackError){throw "Windows update failed; previous binary/ACL restored, but owned native firewall rule cleanup failed. Backup: $backup"}
- throw "Windows update failed; previous binary/ACL restored: $failure. Backup: $backup"
+ throw "$failureCode; Windows update failed; previous binary/ACL restored: $failure. Backup: $backup"
 }finally{if(Test-Path -LiteralPath $pending){Remove-Item -LiteralPath $pending -Force};if($watchdogWasRunning){Enable-ScheduledTask -TaskName 'VELIQ-BrowserPolicyWatchdog'|Out-Null;Start-ScheduledTask -TaskName 'VELIQ-BrowserPolicyWatchdog'}}

@@ -18,26 +18,26 @@ function Read-Exact([IO.Stream]$Stream,[int]$Count,[DateTime]$Deadline) {
  while($offset -lt $Count){
   if([DateTime]::UtcNow -ge $Deadline){throw 'IPC timeout'}
   $pending=$Stream.BeginRead($bytes,$offset,$Count-$offset,$null,$null)
-  if(!$pending.AsyncWaitHandle.WaitOne([int][Math]::Max(1,($Deadline-[DateTime]::UtcNow).TotalMilliseconds))){throw 'IPC timeout'}
+  if(!$pending.AsyncWaitHandle.WaitOne([int][Math]::Max(1.0,($Deadline-[DateTime]::UtcNow).TotalMilliseconds))){throw 'IPC timeout'}
   $n=$Stream.EndRead($pending)
   if($n -eq 0){throw 'IPC stream closed before complete frame'};$offset+=$n
  }
  return ,$bytes
 }
-function Invoke-ServiceIPCOnce([string]$Method,$Payload=$null,[string]$TokenFile="$env:ProgramData\VELIQ\ipc.token",[DateTime]$Deadline=[DateTime]::MaxValue) {
+function Invoke-ServiceIPCOnce([string]$Method,$Payload=$null,[string]$TokenFile="$env:ProgramData\VELIQ\ipc.token",[DateTime]$Deadline=[DateTime]::MaxValue,[string]$PipeName='neexitlag-v1') {
  $id=[Guid]::NewGuid().ToString('N')
  $request=@{version=1;id=$id;sent_at=[DateTimeOffset]::UtcNow.ToString('o');token=[IO.File]::ReadAllText($TokenFile).Trim();method=$Method;payload=$Payload}|ConvertTo-Json -Depth 8 -Compress
  $bytes=[Text.Encoding]::UTF8.GetBytes($request)
  if($bytes.Length -gt 65536){throw 'IPC request too large'}
- $pipe=[IO.Pipes.NamedPipeClientStream]::new('.','neexitlag-v1',[IO.Pipes.PipeDirection]::InOut,[IO.Pipes.PipeOptions]::Asynchronous)
+ $pipe=[IO.Pipes.NamedPipeClientStream]::new('.',$PipeName,[IO.Pipes.PipeDirection]::InOut,[IO.Pipes.PipeOptions]::Asynchronous)
  try {
   $remaining=($Deadline-[DateTime]::UtcNow).TotalMilliseconds
   if($remaining -le 0){throw 'IPC timeout'}
-  $pipe.Connect([int][Math]::Min(3000,$remaining))
+  $pipe.Connect([int][Math]::Min(3000.0,$remaining))
   $ioDeadline=[DateTime]::UtcNow.AddSeconds(6)
   if($ioDeadline -lt $Deadline){$Deadline=$ioDeadline}
   $header=[BitConverter]::GetBytes([uint32]$bytes.Length);[Array]::Reverse($header)
-  foreach($part in @($header,$bytes)){$pending=$pipe.BeginWrite($part,0,$part.Length,$null,$null);if(!$pending.AsyncWaitHandle.WaitOne([int][Math]::Max(1,($deadline-[DateTime]::UtcNow).TotalMilliseconds))){throw 'IPC write timeout'};$pipe.EndWrite($pending)}
+  foreach($part in @($header,$bytes)){$pending=$pipe.BeginWrite($part,0,$part.Length,$null,$null);if(!$pending.AsyncWaitHandle.WaitOne([int][Math]::Max(1.0,($deadline-[DateTime]::UtcNow).TotalMilliseconds))){throw 'IPC write timeout'};$pipe.EndWrite($pending)}
   $lengthBytes=Read-Exact $pipe 4 $deadline;[Array]::Reverse($lengthBytes);$length=[BitConverter]::ToUInt32($lengthBytes,0)
   if($length -lt 1 -or $length -gt 65536){throw 'Invalid IPC response size'}
   $response=[Text.Encoding]::UTF8.GetString((Read-Exact $pipe $length $deadline))|ConvertFrom-Json
