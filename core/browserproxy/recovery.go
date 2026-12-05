@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/buzzmean/veliq/core/flowpolicy"
+	"github.com/buzzmean/veliq/core/originpolicy"
 	"io"
 	"net"
 	"net/http"
@@ -98,6 +99,7 @@ func (r *Recovery) Configure(cfg RecoverySettings) error {
 		return errors.New("invalid recovery configuration")
 	}
 	guards := []string{"chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com", "chat.com", "youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "youtube-nocookie.com", "ggpht.com"}
+	guards = append(guards, originpolicy.ForceRelaySuffixes()...)
 	for _, host := range cfg.Domains {
 		canonical, err := CanonicalHost(host)
 		if err != nil {

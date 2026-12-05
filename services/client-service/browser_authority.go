@@ -98,11 +98,25 @@ func (c *Controller) authorityPlan(ctx context.Context, q browserproxy.Request) 
 
 // The public authority entry authenticates PID, birth and SID before planning.
 func (c *Controller) authorityPlanForOwner(ctx context.Context, id wp.ProcessIdentity, q browserproxy.Request) (browserproxy.Plan, error) {
-	if plan, ok := c.cs2ProxyPlan(id, q); ok {
-		return plan, nil
+	c.mu.Lock()
+	active := c.enabled
+	c.mu.Unlock()
+	override := active && (c.forceRelayHost(q.Host) || domesticBrowserHost(q.Host))
+	if !active && c.authorityGuardPending() && c.forceRelayHost(q.Host) {
+		return browserproxy.Plan{}, errors.New("AUTHORITY_BOOT_PROTECTED_BLOCKED")
 	}
-	if plan, ok := c.applicationProxyDirectPlan(id, q); ok {
-		return plan, nil
+	if !override {
+		// Direct game profiles already use OS DNS, dual-stack fallback and
+		// per-dial owner verification, including for loopback connections.
+		if plan, ok := c.cs2ProxyPlan(id, q); ok {
+			return plan, nil
+		}
+		if plan, ok := c.applicationProxyDirectPlan(id, q); ok {
+			return plan, nil
+		}
+	}
+	if p, matched, err := c.proxyPriorityPlan(ctx, q, active, ""); matched {
+		return p, err
 	}
 	if c.isLanGameProcess(id) {
 		// An owner-wide Windows proxy can receive the real service's requests.
@@ -142,6 +156,9 @@ func (c *Controller) authorityPlanForOwner(ctx context.Context, id wp.ProcessIde
 	}
 	destination := netip.AddrPortFrom(address, q.Port)
 	tuple := wp.Tuple{Protocol: "tcp", Source: q.Source, Destination: destination}
+	if active && routing.LocalDestination(destination.Addr()) {
+		return browserproxy.Plan{Enabled: true, Destination: destination, DirectCandidates: []netip.AddrPort{destination}, FirstFlightManaged: true, Policy: flowpolicy.Result{Action: flowpolicy.Direct, Source: "local_direct", Fallback: flowpolicy.FailBlock}}, nil
+	}
 	d := c.Classify(id, tuple)
 	if d.ResolveDomain != nil {
 		d = d.ResolveDomain(q.Host)
@@ -176,6 +193,15 @@ func (c *Controller) authorityOpen(ctx context.Context, q browserproxy.Request, 
 	id, err := c.authorityCurrent(q)
 	if err != nil {
 		return nil, err
+	}
+	if priorityProxyPlan(plan) {
+		c.mu.Lock()
+		active := c.enabled
+		c.mu.Unlock()
+		if !active {
+			return nil, errors.New("owner proxy disabled")
+		}
+		return c.openPriorityProxy(ctx, q, plan)
 	}
 	if current, ok := c.cs2ProxyPlan(id, q); ok || plan.Policy.Source == cs2ProxySource {
 		if !ok || plan.Enabled || current.Policy != plan.Policy || current.Policy.Action != flowpolicy.Direct {
@@ -251,6 +277,10 @@ func (c *Controller) authorityOpen(ctx context.Context, q browserproxy.Request, 
 	return c.Engine.OpenTCP(ctx, d.Flow)
 }
 func (c *Controller) authorityOpenPlan(ctx context.Context, q browserproxy.Request, plan browserproxy.Plan) (net.Conn, browserproxy.Plan, error) {
+	if priorityProxyPlan(plan) {
+		conn, err := c.authorityOpen(ctx, q, plan)
+		return conn, plan, err
+	}
 	if c.authorityBrowser(q) {
 		if plan.Policy.Source == "owner_authority_boot_guard" {
 			conn, err := c.authorityOpen(ctx, q, plan)

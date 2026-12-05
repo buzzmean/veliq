@@ -24,6 +24,7 @@ func PAC(port uint16) string { return guardedPAC(port, nil, false) }
 // Recovery switches policy explicitly instead of poisoning Chrome proxy cache.
 func guardedPAC(port uint16, extra []string, strict bool) string {
 	guard := []string{"chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com", "chat.com", "youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "youtube-nocookie.com", "ggpht.com"}
+	guard = append(guard, originpolicy.ForceRelaySuffixes()...)
 	guard = append(guard, extra...)
 	raw, _ := json.Marshal(guard)
 	prefix := fmt.Sprintf("var protectedSuffixes=%s; var strictProxy=%t;\n", raw, strict)

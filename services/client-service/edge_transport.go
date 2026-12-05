@@ -17,6 +17,7 @@ import (
 
 	"github.com/buzzmean/veliq/core/browserproxy"
 	"github.com/buzzmean/veliq/core/flowpolicy"
+	"github.com/buzzmean/veliq/core/originpolicy"
 	"github.com/buzzmean/veliq/core/profiles"
 	"github.com/buzzmean/veliq/core/security"
 	wp "github.com/buzzmean/veliq/platform/windows"
@@ -169,7 +170,8 @@ func edgeGuard(p profiles.Profile) ([]string, bool) {
 }
 func edgeClosedPAC(p profiles.Profile) string {
 	domains, strict := edgeGuard(p)
-	domains = append(domains, "chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com", "chat.com", "youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "youtube-nocookie.com", "ggpht.com")
+	domains = append(domains, originpolicy.ForceRelaySuffixes()...)
+	domains = append(domains, "chat.com", "youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "youtube-nocookie.com", "ggpht.com")
 	raw, _ := json.Marshal(domains)
 	script := "var guarded=" + string(raw) + ";var strict="
 	if strict {

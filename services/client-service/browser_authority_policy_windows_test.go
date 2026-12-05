@@ -55,7 +55,7 @@ func TestWindowsUnregisteredOwnerAuthorityHonorsProtectedRelay(t *testing.T) {
 	c.Engine.SetRelay("VPS-01", provider)
 	admission := &authorityAdmissionSpy{}
 	c.Engine.SetFleetRelay(admission)
-	q := browserproxy.Request{Owner: browserproxy.Owner{PID: id.PID, Birth: id.CreationTime, Exe: id.Path, Profile: "owner-system-passthrough"}, Source: netip.MustParseAddrPort("127.0.0.1:55123"), Host: "chatgpt.com", Port: 443, Secure: true}
+	q := browserproxy.Request{Owner: browserproxy.Owner{PID: id.PID, Birth: id.CreationTime, Exe: id.Path, Profile: "owner-system-passthrough"}, Source: netip.MustParseAddrPort("127.0.0.1:55123"), Host: "chat.com", Port: 443, Secure: true}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	plan, err := c.authorityPlan(ctx, q)

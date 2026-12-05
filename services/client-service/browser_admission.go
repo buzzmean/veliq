@@ -77,7 +77,11 @@ func (c *Controller) browserOpenPlan(ctx context.Context, q browserproxy.Request
 	return c.openBrowserPlan(ctx, cur, q, p, c.browserOpen)
 }
 func (c *Controller) openBrowserPlan(ctx context.Context, current profilesResult, q browserproxy.Request, p browserproxy.Plan, open func(context.Context, browserproxy.Request, browserproxy.Plan) (net.Conn, error)) (net.Conn, browserproxy.Plan, error) {
-	if p.Policy.Source == "domestic_direct" {
+	if p.Policy.Source == "force_relay" {
+		conn, err := open(ctx, q, p)
+		return conn, p, err
+	}
+	if p.Policy.Source == "domestic_direct" || p.Policy.Source == "local_direct" {
 		var err error
 		for _, addr := range p.DirectCandidates {
 			if ctx.Err() != nil {

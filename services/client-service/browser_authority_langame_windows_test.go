@@ -73,7 +73,13 @@ func TestWindowsLanGameAuthorityPassthrough(t *testing.T) {
 	if err != nil || plan.Enabled || plan.Policy.Action != flowpolicy.Direct {
 		t.Fatalf("club TLS must bypass the browser stall watcher: %+v, %v", plan.Policy, err)
 	}
+	c.BrowserResolver = continuityResolver(t, [4]byte{192, 0, 2, 88})
 	q.Host = "api.openai.com"
+	plan, err = c.authorityPlan(ctx, q)
+	if err != nil || plan.Policy.Action != flowpolicy.RelayRequired || plan.Policy.RelayID != primaryRelayID {
+		t.Fatal(plan.Policy, err)
+	}
+	q.Host = "chat.com"
 	plan, err = c.authorityPlan(ctx, q)
 	if err != nil || plan.Policy.Action != flowpolicy.Block || plan.Policy.Fallback != flowpolicy.FailBlock {
 		t.Fatalf("protected authority received a direct route: %+v, %v", plan.Policy, err)

@@ -248,8 +248,8 @@ func (c *Controller) openBrowser(ctx context.Context, q browserproxy.Request, pl
 	if current.network != plan.Network || current.enabled != plan.Enabled {
 		return nil, errors.New("browser policy changed before upstream open")
 	}
-	if plan.Policy.Source == "domestic_direct" && domesticBrowserHost(q.Host) && !q.HintOnly && !q.OriginAmbiguous && plan.Policy.Action == flowpolicy.Direct {
-		return (&net.Dialer{}).DialContext(ctx, "tcp", plan.Destination.String())
+	if priorityProxyPlan(plan) {
+		return c.openPriorityProxy(ctx, q, plan)
 	}
 	if protectedBrowserDomain(q.Host) && plan.Policy.Action != flowpolicy.RelayRequired {
 		return nil, errors.New("protected origin cannot downgrade")
@@ -371,6 +371,10 @@ func (c *Controller) browserPlan(ctx context.Context, q browserproxy.Request) (b
 	if err != nil {
 		return browserproxy.Plan{}, err
 	}
+	if p, matched, err := c.proxyPriorityPlan(ctx, q, !current.routingDisabled, current.network); matched {
+		p.Enabled = current.enabled
+		return p, err
+	}
 	if generation := c.youtubeLocalBetaOriginScope(q); generation != 0 {
 		return c.planYouTubeLocalBeta(ctx, current, q, generation)
 	}
@@ -442,6 +446,12 @@ func (c *Controller) browserPlan(ctx context.Context, q browserproxy.Request) (b
 		result = flowpolicy.Result{Action: flowpolicy.Direct, Fallback: flowpolicy.FailOpen, Source: "profile_direct", Reason: "ordinary origin in DIRECT profile"}
 	}
 	plan := browserproxy.Plan{DirectCandidates: candidates, RelayCandidates: relayCandidates, Network: current.network, Enabled: current.enabled, Policy: result, Destination: dest, Probe: "NOT_PROBED"}
+	if !current.routingDisabled && routing.LocalDestination(dest.Addr()) && !q.HintOnly && !q.OriginAmbiguous {
+		plan.Policy = flowpolicy.Result{Action: flowpolicy.Direct, Source: "local_direct", Fallback: flowpolicy.FailBlock}
+		plan.DirectCandidates = []netip.AddrPort{dest}
+		plan.FirstFlightManaged = true
+		return plan, nil
+	}
 	if domestic && result.Action != flowpolicy.Block {
 		plan.Policy = flowpolicy.Result{Action: flowpolicy.Direct, Source: "domestic_direct", Fallback: flowpolicy.FailBlock}
 		plan.FirstFlightManaged = true
