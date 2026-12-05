@@ -31,6 +31,20 @@ func TestPC04CombinedManifestAndOff(t *testing.T) {
 				t.Fatal(err)
 			}
 			fields := map[string]any{"device_identity_file": idFile, "token_file": filepath.Join(dir, "ipc.token"), "state_directory": dir}
+			// Этот тест изолирует два ранних пилотных режима.
+			off, err := json.Marshal(Manifest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var defaults map[string]any
+			if err = json.Unmarshal(off, &defaults); err != nil {
+				t.Fatal(err)
+			}
+			for key := range defaults {
+				if strings.HasPrefix(key, "enable_") {
+					fields[key] = false
+				}
+			}
 			if tc.set {
 				fields["enable_adaptive_split_v1"] = tc.enabled
 				fields["enable_club_damping_v1"] = tc.enabled

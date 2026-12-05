@@ -63,7 +63,7 @@ func TestManifestReadRejectsUnknownAndRelativePaths(t *testing.T) {
 func TestSmartTelemetryManifest(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "service.json")
-	m := Manifest{StateDirectory: dir, TokenFile: filepath.Join(dir, "token")}
+	m := Manifest{SmartTelemetryV1: false, StateDirectory: dir, TokenFile: filepath.Join(dir, "token")}
 	load := func() (Manifest, error) {
 		t.Helper()
 		raw, err := json.Marshal(m)
@@ -85,5 +85,80 @@ func TestSmartTelemetryManifest(t *testing.T) {
 	m.SmartCPUPercent = 101
 	if _, err := load(); err == nil {
 		t.Fatal("принят порог CPU выше 100%")
+	}
+}
+
+func TestReleaseDefaultsAndIndividualKillSwitches(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "service.json")
+	fields := map[string]any{"token_file": filepath.Join(dir, "token"), "state_directory": dir}
+	load := func() map[string]any {
+		t.Helper()
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		m, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err = json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stored map[string]any
+		if err = json.Unmarshal(raw, &stored); err != nil {
+			t.Fatal(err)
+		}
+		return stored
+	}
+	keys := []string{
+		"enable_smart_telemetry_v1",
+		"enable_silent_auto_updater_v1",
+		"enable_universal_game_autopilot_v1",
+		"enable_anticheat_safe_mode_v1",
+		"enable_relay_udp_session_resumption_v1",
+		"enable_instant_failover_v1",
+		"enable_local_game_qos_v1",
+		"enable_adaptive_anti_packet_loss_v1",
+		"enable_voice_anti_roboting_v1",
+		"enable_relay_throughput_jitter_scoring_v1",
+		"enable_game_ping_optimizer_v1",
+		"enable_universal_browser_autopilot_v1",
+	}
+	defaults := load()
+	for _, key := range keys {
+		if defaults[key] != true {
+			t.Fatal(key, defaults[key])
+		}
+		fields[key] = false
+		stored := load()
+		for _, other := range keys {
+			if stored[other] != (other != key) {
+				t.Fatal(key, other, stored[other])
+			}
+		}
+		delete(fields, key)
+	}
+	for old, current := range map[string]string{
+		"enable_browser_autopilot_v1":      "enable_universal_browser_autopilot_v1",
+		"enable_relay_quality_scoring_v1":  "enable_relay_throughput_jitter_scoring_v1",
+		"enable_udp_session_resumption_v1": "enable_relay_udp_session_resumption_v1",
+	} {
+		fields[old] = false
+		fields[current] = true
+		if load()[current] != false {
+			t.Fatal(old)
+		}
+		fields[old] = true
+		fields[current] = false
+		if load()[current] != false {
+			t.Fatal(current)
+		}
+		delete(fields, old)
+		delete(fields, current)
 	}
 }
