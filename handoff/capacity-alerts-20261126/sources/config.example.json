@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "owner_account_id": "REPLACE_LOCALLY_FROM_CONFIRMED_SINGLE_OWNER",
+  "expected_hostname": "REPLACE_FROM_HOSTKEY_INVENTORY",
+  "request_file": "/var/lib/veliq-incident-alerts/cursor-request.json",
+  "snapshot_file": "/var/lib/veliq-incident-export/snapshot.json",
+  "snapshot_group": "REPLACE_WITH_VERIFIED_PUSH_WORKER_GROUP"
+}

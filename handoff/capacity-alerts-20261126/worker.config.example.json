@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "expected_username": "veliq_capacity_bot",
+  "allowed_users": [],
+  "allowed_chats": [],
+  "source_scope": "REPLACE_WITH_SHA256_OF_CONFIRMED_OWNER_SCOPE",
+  "state_directory": "/var/lib/veliq-incident-alerts",
+  "snapshot_file": "/var/lib/veliq-incident-export/snapshot.json",
+  "snapshot_max_age": 20
+}
