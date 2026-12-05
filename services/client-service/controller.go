@@ -97,6 +97,7 @@ type Snapshot struct {
 	ActiveAppExecutables map[string]string             `json:"active_app_executables,omitempty"`
 }
 type Controller struct {
+	warzone *warzoneForwarder
 	optimizeMu sync.Mutex
 	gameAuto          *gameAutopilot
 	silentHistory     *silentUpdateManager
@@ -383,6 +384,7 @@ func (c *Controller) Close() {
 	c.closeOnce.Do(c.closeResources)
 }
 func (c *Controller) closeResources() {
+	if err := c.warzone.set(c.ctx, false); err != nil { c.ObserveDiagnosticError("WARZONE_HOSTS_CLEANUP", err) }
 	if c.Engine != nil && c.Engine.GameQoS != nil {
 		c.Engine.GameQoS.Hold(true)
 	}

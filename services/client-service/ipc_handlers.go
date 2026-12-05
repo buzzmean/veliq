@@ -370,6 +370,7 @@ func (c *Controller) handleOptimize(ctx context.Context, raw json.RawMessage) (a
 	var cleanupErr error
 	if !v.Enabled {
 		cleanupErr = errors.Join(c.publishBrowserGuard(false), c.releaseBrowserAuthority(), c.cleanupBrowserPoliciesForMutation())
+		cleanupErr = errors.Join(cleanupErr, c.warzone.set(c.ctx, false))
 		c.stopBrowserProxyListeners()
 	}
 	c.nativeBrowserActivation(v.Enabled, wasEnabled, activationStarted)
@@ -403,6 +404,7 @@ func (c *Controller) handleOptimize(ctx context.Context, raw json.RawMessage) (a
 	}
 	if v.Enabled {
 		c.retryBrowserAuthority(true)
+		if err := c.warzone.set(c.ctx, true); err != nil { c.ObserveDiagnosticError("WARZONE_FORWARDER_START", err) }
 	}
 	return c.Snapshot(), nil
 }

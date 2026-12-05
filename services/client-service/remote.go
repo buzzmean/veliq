@@ -243,7 +243,7 @@ func (s *remoteState) checkRevocation(cfg security.Config) error {
 			c.activation.status.State = "ACTIVATION_ERROR"
 			c.activation.status.Error = "DEVICE_REVOKED"
 			c.activation.mu.Unlock()
-			cleanupErr := c.CleanupOwnedBrowserPolicies()
+			cleanupErr := errors.Join(c.CleanupOwnedBrowserPolicies(), c.warzone.set(c.ctx, false))
 			c.activation.stopAutomatic.Store(true)
 			c.mu.Lock()
 			c.enabled = false

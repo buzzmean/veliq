@@ -1,0 +1,189 @@
+//go:build windows
+
+package clientservice
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/buzzmean/veliq/core/browserproxy"
+)
+
+func TestWarzoneTLSUsesExactEngineRelay(t *testing.T) {
+	for _, host := range warzoneDomains {
+		t.Run(host, func(t *testing.T) {
+			c := New(context.Background())
+			defer c.Close()
+			origin, roots := youtubeTLSHTTPFixture(t, host, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "update manifest") }))
+			relaySocket, err := net.Dial("tcp", origin.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer relaySocket.Close()
+			c.relayPrimary.primary = "fixture-primary"
+			c.Engine.SetExactRelay(primaryRelayID, "fixture-primary", qosPipeRelay{stream: relaySocket})
+			var calls atomic.Int32
+			lookup := func(_ context.Context, sni string, _ browserproxy.DNSOpen) (browserproxy.DNSAnswer, error) {
+				if sni != host {
+					return browserproxy.DNSAnswer{}, errors.New("wrong SNI")
+				}
+				return browserproxy.DNSAnswer{Addresses: []netip.Addr{netip.MustParseAddr("93.184.215.14")}}, nil
+			}
+			w := warzoneForwarder{open: func(ctx context.Context, _ net.Conn, sni string) (net.Conn, error) {
+				calls.Add(1)
+				return c.openWarzoneOrigin(ctx, netip.MustParseAddrPort("127.0.0.1:56000"), browserproxy.Owner{PID: 7, Exe: "cod.exe"}, sni, lookup)
+			}}
+			inbound, client := net.Pipe()
+			defer client.Close()
+			client.SetDeadline(time.Now().Add(4 * time.Second))
+			go w.forward(context.Background(), inbound, func() {})
+			tlsClient := tls.Client(client, &tls.Config{ServerName: host, RootCAs: roots})
+			if err := tlsClient.Handshake(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(tlsClient, "GET / HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\n\r\n"); err != nil {
+				t.Fatal(err)
+			}
+			got, err := io.ReadAll(tlsClient)
+			if err != nil || !bytes.Contains(got, []byte("update manifest")) || calls.Load() != 1 {
+				t.Fatal(err, string(got), calls.Load())
+			}
+		})
+	}
+}
+
+func TestWarzoneRejectsForeignOrNonTLS(t *testing.T) {
+	for _, host := range []string{"lsg.7500.prod.demonware.net", "rex-gvs.prod.demonware.net.evil.example", "www.youtube.com", ""} {
+		inbound, client := net.Pipe()
+		var calls atomic.Int32
+		w := warzoneForwarder{open: func(context.Context, net.Conn, string) (net.Conn, error) {
+			calls.Add(1)
+			return nil, errors.New("unexpected open")
+		}}
+		done := make(chan struct{})
+		go func() { defer close(done); w.forward(context.Background(), inbound, func() {}) }()
+		client.SetDeadline(time.Now().Add(3 * time.Second))
+		if host == "" {
+			io.WriteString(client, "GET / HTTP/1.1\r\nHost: "+warzoneDomains[0]+"\r\n\r\n")
+		} else {
+			err := tls.Client(client, &tls.Config{ServerName: host}).Handshake()
+			if err == nil {
+				t.Fatal("unexpected TLS success", host)
+			}
+		}
+		client.Close()
+		<-done
+		if calls.Load() != 0 {
+			t.Fatal(host, calls.Load())
+		}
+	}
+}
+
+func TestWarzoneWorkerPanicRestoresHosts(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "hosts")
+	original := []byte("127.0.0.1 localhost\r\n")
+	if err := os.WriteFile(file, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := warzoneForwarder{
+		listen: func() (net.Listener, error) { return ln, nil },
+		hosts:  func(on bool) error { return updateWarzoneHosts(file, on, func() error { return nil }) },
+		open:   func(context.Context, net.Conn, string) (net.Conn, error) { panic("fixture") },
+	}
+	if err := w.set(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	defer w.set(context.Background(), false)
+	raw, err := net.DialTimeout("tcp4", ln.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	raw.SetDeadline(time.Now().Add(4 * time.Second))
+	if err = tls.Client(raw, &tls.Config{ServerName: warzoneDomains[0]}).Handshake(); err == nil {
+		t.Fatal("unexpected success")
+	}
+	select {
+	case <-w.stopped:
+	case <-time.After(4 * time.Second):
+		t.Fatal("forwarder did not stop")
+	}
+	data, err := os.ReadFile(file)
+	if err != nil || !bytes.Equal(data, original) {
+		t.Fatal(err, string(data))
+	}
+}
+
+func TestWarzoneHostsLifecycle(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "hosts")
+	original := []byte("\xef\xbb\xbf# local settings\r\n127.0.0.1 localhost")
+	if err := os.WriteFile(file, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var changes int
+	hosts := func(on bool) error { return updateWarzoneHosts(file, on, func() error { changes++; return nil }) }
+	read := func() []byte {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	w := warzoneForwarder{hosts: hosts, listen: func() (net.Listener, error) { return net.Listen("tcp4", "127.0.0.1:0") }}
+	ctx := context.Background()
+	if err := w.set(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	defer w.set(ctx, false)
+	if err := hosts(true); err != nil {
+		t.Fatal(err)
+	}
+	raw := read()
+	for _, host := range warzoneDomains {
+		if bytes.Count(raw, []byte("127.0.0.2 "+host)) != 1 {
+			t.Fatal(host, string(raw))
+		}
+	}
+	if bytes.Contains(raw, []byte("lsg.")) || changes != 1 {
+		t.Fatal(changes, string(raw))
+	}
+	if err := w.set(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(read(), original) || changes != 2 {
+		t.Fatal("OFF did not restore hosts")
+	}
+	// Simulate the file left behind by a dead process; no in-memory state exists.
+	if err := hosts(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := hosts(false); err != nil {
+		t.Fatal(err)
+	}
+	if err := hosts(false); err != nil || changes != 4 || !bytes.Equal(read(), original) {
+		t.Fatal(err, changes)
+	}
+	for _, bad := range []string{warzoneEnd, warzoneBegin + "\nlocalhost", warzoneBegin + "\n10.0.0.1 foreign\n" + warzoneEnd, "10.0.0.1 " + warzoneDomains[0]} {
+		if err := os.WriteFile(file, []byte(bad), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := hosts(true); err == nil || string(read()) != bad {
+			t.Fatal("unsafe edit", bad, err)
+		}
+	}
+}

@@ -1,0 +1,206 @@
+package clientservice
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/buzzmean/veliq/core/browserproxy"
+	"github.com/buzzmean/veliq/core/routing"
+	wp "github.com/buzzmean/veliq/platform/windows"
+)
+
+var warzoneDomains = []string{"d2cyf1jgpkmugk.cloudfront.net", "rex-gvs.prod.demonware.net", "user-consent.prod.demonware.net"}
+
+type warzoneForwarder struct {
+	mu         sync.Mutex
+	hosts      func(bool) error
+	listen     func() (net.Listener, error)
+	open       func(context.Context, net.Conn, string) (net.Conn, error)
+	cancel     context.CancelFunc
+	stopped    chan struct{}
+	cleanupErr error // published by the listener before stopped is closed
+	wg         sync.WaitGroup
+}
+
+func (w *warzoneForwarder) set(parent context.Context, on bool) error {
+	if w == nil {
+		return nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.cancel != nil {
+		if on {
+			select {
+			case <-w.stopped:
+			default:
+				return nil
+			}
+		}
+		w.cancel()
+		w.wg.Wait()
+		w.cancel = nil
+		if w.cleanupErr != nil {
+			if err := w.hosts(false); err != nil {
+				return errors.Join(w.cleanupErr, err)
+			}
+		}
+		if !on {
+			return nil
+		}
+	} else if !on {
+		return w.hosts(false)
+	}
+	if err := parent.Err(); err != nil {
+		return err
+	}
+	ln, err := w.listen()
+	if err != nil {
+		return err
+	}
+	if err = w.hosts(true); err != nil {
+		ln.Close()
+		return errors.Join(err, w.hosts(false))
+	}
+	ctx, cancel := context.WithCancel(parent)
+	w.cancel = cancel
+	w.stopped = make(chan struct{})
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		defer close(w.stopped)
+		defer func() {
+			if recover() != nil {
+				slog.Error("Warzone listener panicked")
+			}
+			cancel()
+			ln.Close()
+			w.cleanupErr = w.hosts(false)
+			if w.cleanupErr != nil {
+				slog.Error("Warzone hosts cleanup failed", "error", w.cleanupErr)
+			}
+		}()
+		stop := context.AfterFunc(ctx, func() { ln.Close() })
+		defer stop()
+		slots := make(chan struct{}, 32)
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			select {
+			case slots <- struct{}{}:
+				w.wg.Add(1)
+				go func() {
+					defer w.wg.Done()
+					defer func() { <-slots }()
+					defer stopWarzoneOnPanic(cancel)
+					w.forward(ctx, conn, cancel)
+				}()
+			default:
+				conn.Close()
+			}
+		}
+	}()
+	return nil
+}
+
+func stopWarzoneOnPanic(cancel context.CancelFunc) {
+	if recover() != nil {
+		slog.Error("Warzone connection panicked")
+		cancel()
+	}
+}
+
+func (w *warzoneForwarder) forward(ctx context.Context, conn net.Conn, cancelForwarder context.CancelFunc) {
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	hello, host, reason := wp.ReadDeferredHello(conn)
+	host = strings.ToLower(host)
+	if reason != "REASSEMBLY_COMPLETE" || !slices.Contains(warzoneDomains, host) {
+		return
+	}
+	attempt, cancel := context.WithTimeout(ctx, 10*time.Second)
+	upstream, err := w.open(attempt, conn, host)
+	cancel()
+	if err != nil {
+		slog.Debug("Warzone relay open failed", "domain", host, "error", err)
+		return
+	}
+	defer upstream.Close()
+	stopUp := context.AfterFunc(ctx, func() { upstream.Close() })
+	defer stopUp()
+	if _, err = upstream.Write(hello); err != nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer stopWarzoneOnPanic(cancelForwarder)
+		_, err := io.Copy(upstream, conn)
+		if half, ok := upstream.(interface{ CloseWrite() error }); ok && err == nil {
+			half.CloseWrite()
+		} else {
+			upstream.Close()
+		}
+	}()
+	io.Copy(conn, upstream)
+	conn.Close()
+	upstream.Close()
+	<-done
+}
+
+func (c *Controller) openWarzone(ctx context.Context, conn net.Conn, host string) (net.Conn, error) {
+	src := conn.RemoteAddr().(*net.TCPAddr).AddrPort()
+	owner, err := c.authorityOwner(ctx, src, conn.LocalAddr().(*net.TCPAddr).AddrPort())
+	if err != nil {
+		return nil, err
+	}
+	return c.openWarzoneOrigin(ctx, src, owner, host, browserproxy.NewDoHResolver().Lookup)
+}
+
+func (c *Controller) openWarzoneOrigin(ctx context.Context, src netip.AddrPort, owner browserproxy.Owner, host string, lookup browserproxy.DNSLookup) (net.Conn, error) {
+	c.relayPrimary.mu.Lock()
+	address := c.relayPrimary.primary
+	c.relayPrimary.mu.Unlock()
+	if address == "" {
+		return nil, errors.New("Warzone primary relay unavailable")
+	}
+	flow := routing.Flow{PID: owner.PID, ProcessPath: owner.Exe, ApplicationID: "warzone-updates", Source: src, OriginService: "warzone-updates",
+		PinnedPolicy: &routing.Policy{Route: routing.Route{RelayID: primaryRelayID}, ExactRelay: true, RelayAddress: address, BlockOnFailure: true}}
+	open := func(ctx context.Context, dst netip.AddrPort) (net.Conn, error) {
+		f := flow
+		f.Destination = dst
+		if !c.activationNetworkAllowed() {
+			return nil, errors.New("Warzone optimization unavailable")
+		}
+		return c.Engine.OpenTCP(ctx, f)
+	}
+	// Resolve outside the machine's hosts file and from the relay's network.
+	answer, err := lookup(ctx, host, open)
+	if err != nil {
+		return nil, err
+	}
+	if len(answer.Addresses) == 0 {
+		return nil, errors.New("Warzone DNS returned no origin address")
+	}
+	for _, ip := range answer.Addresses {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		var upstream net.Conn
+		upstream, err = open(ctx, netip.AddrPortFrom(ip, 443))
+		if err == nil {
+			return upstream, nil
+		}
+	}
+	return nil, err
+}

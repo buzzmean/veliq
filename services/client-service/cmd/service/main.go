@@ -20,7 +20,10 @@ func run(ctx context.Context, path string) error { return runReady(ctx, path, ni
 func runReady(ctx context.Context, path string, ready func()) error {
 	manifest, err := clientservice.LoadManifest(path)
 	if err != nil { return err }
-	return withOwnerProxyCleanup(func() error { return clientservice.ResetStaleOwnerProxy(manifest) }, func() error {
+	return withOwnerProxyCleanup(func() error {
+		if err := clientservice.ResetWarzoneHosts(); err != nil { slog.Warn("Warzone hosts cleanup failed", "error", err) }
+		return clientservice.ResetStaleOwnerProxy(manifest)
+	}, func() error {
 		return runService(ctx, manifest, ready)
 	})
 }
@@ -54,6 +57,7 @@ func runService(ctx context.Context, manifest clientservice.Manifest, ready func
 		}
 	}()
 
+	controller.ConfigureWarzone()
 	controller.BrowserOwnerSID = manifest.OwnerSID
 	controller.Backend = windowsplatform.NewWinDivert(manifest.Driver, controller.Engine)
 	controller.StartAntiCheatMonitor()
