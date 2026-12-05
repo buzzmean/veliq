@@ -4,11 +4,18 @@ package clientservice
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"github.com/buzzmean/veliq/core/routing"
+	"io"
 	"net"
+	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/buzzmean/veliq/core/browserproxy"
 	"github.com/buzzmean/veliq/core/flowpolicy"
@@ -65,6 +72,126 @@ func TestProxyPriorityBrowser(t *testing.T) {
 	p, err := c.browserPlan(context.Background(), q)
 	if err != nil || p.Policy.Source != "local_direct" {
 		t.Fatal(p, err)
+	}
+}
+
+// Only the registered exact primary can reach the fixture endpoints.
+type priorityFixtureRelay struct {
+	routing.Relay
+	mu          sync.Mutex
+	targets     []netip.AddrPort
+	doh, origin netip.AddrPort
+	tlsOrigin   string
+}
+
+func (r *priorityFixtureRelay) OpenTCP(ctx context.Context, dst netip.AddrPort) (net.Conn, error) {
+	r.mu.Lock()
+	r.targets = append(r.targets, dst)
+	r.mu.Unlock()
+	switch dst {
+	case r.doh:
+		client, server := net.Pipe()
+		server.Close()
+		return client, nil
+	case r.origin:
+		return (&net.Dialer{}).DialContext(ctx, "tcp", r.tlsOrigin)
+	default:
+		return nil, errors.New("unexpected relay destination")
+	}
+}
+
+func TestInstagramCONNECTWithFailedSystemDNS(t *testing.T) {
+	const host = "www.instagram.com"
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	c := New(ctx)
+	defer c.Close()
+	self, err := wp.NewDiscovery().Lookup(uint32(os.Getpid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.BrowserOwnerSID, err = wp.ProcessUserSID(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.enabled = true
+	c.BrowserResolver = &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("system DNS unavailable")
+	}}
+	origin, roots := youtubeTLSHTTPFixture(t, host, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "through primary") }))
+	relay := &priorityFixtureRelay{doh: netip.MustParseAddrPort("8.8.8.8:443"), origin: netip.MustParseAddrPort("157.240.1.1:443"), tlsOrigin: origin.Listener.Addr().String()}
+	c.relayPrimary.primary = "fixture-primary"
+	c.Engine.SetExactRelay(primaryRelayID, c.relayPrimary.primary, relay)
+	c.BrowserAlternativeDNS = func(ctx context.Context, name string, open browserproxy.DNSOpen) (browserproxy.DNSAnswer, error) {
+		if name != host {
+			return browserproxy.DNSAnswer{}, errors.New("wrong query")
+		}
+		conn, err := open(ctx, relay.doh)
+		if err != nil {
+			return browserproxy.DNSAnswer{}, err
+		}
+		conn.Close()
+		return browserproxy.DNSAnswer{Addresses: []netip.Addr{relay.origin.Addr()}}, nil
+	}
+	proxy, err := browserproxy.Listen(ctx, browserproxy.Config{Authorize: c.authorityOwner, Plan: c.authorityPlan, Open: c.authorityOpen, OpenPlan: c.authorityOpenPlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxy.Close()
+	u, err := url.Parse("http://" + proxy.Address())
+	if err != nil {
+		t.Fatal(err)
+	}
+	connectStatus := 0
+	tr := &http.Transport{Proxy: http.ProxyURL(u), TLSClientConfig: &tls.Config{RootCAs: roots}, OnProxyConnectResponse: func(_ context.Context, _ *url.URL, _ *http.Request, resp *http.Response) error {
+		connectStatus = resp.StatusCode
+		return nil
+	}}
+	defer tr.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(ctx, "GET", "https://"+host+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := (&http.Client{Transport: tr}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || connectStatus != 200 || resp.StatusCode != 200 || string(body) != "through primary" {
+		t.Fatal(connectStatus, resp.StatusCode, string(body), err)
+	}
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	if len(relay.targets) != 2 || relay.targets[0] != relay.doh || relay.targets[1] != relay.origin {
+		t.Fatal(relay.targets)
+	}
+}
+
+func TestForceRelayDNSFailureStaysClosed(t *testing.T) {
+	c := New(context.Background())
+	defer c.Close()
+	c.BrowserResolver = &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("system DNS unavailable")
+	}}
+	for _, tc := range []struct {
+		host      string
+		answers   []netip.Addr
+		wantCalls int
+	}{
+		{"www.instagram.com", nil, 1},
+		{"www.instagram.com", []netip.Addr{netip.MustParseAddr("127.0.0.1")}, 1},
+		{"ozon.ru", nil, 0},
+	} {
+		calls := 0
+		c.BrowserAlternativeDNS = func(context.Context, string, browserproxy.DNSOpen) (browserproxy.DNSAnswer, error) {
+			calls++
+			return browserproxy.DNSAnswer{Addresses: tc.answers}, nil
+		}
+		p, matched, err := c.proxyPriorityPlan(context.Background(), browserproxy.Request{Host: tc.host, Port: 443}, true, "")
+		if !matched || !errors.Is(err, browserproxy.ErrOriginDNS) || p.Destination.IsValid() || calls != tc.wantCalls {
+			t.Fatal(tc, p, err, calls)
+		}
 	}
 }
 

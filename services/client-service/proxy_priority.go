@@ -41,6 +41,7 @@ func (c *Controller) proxyPriorityPlan(ctx context.Context, q browserproxy.Reque
 	if err != nil {
 		return browserproxy.Plan{}, true, err
 	}
+	p := browserproxy.Plan{Enabled: true, Network: network, FirstFlightManaged: true}
 	addresses := []netip.Addr{ip}
 	if ipErr != nil {
 		resolver := c.BrowserResolver
@@ -48,13 +49,33 @@ func (c *Controller) proxyPriorityPlan(ctx context.Context, q browserproxy.Reque
 			resolver = net.DefaultResolver
 		}
 		lookup, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
 		addresses, err = resolver.LookupNetIP(lookup, "ip", canonical)
+		cancel()
 		if err != nil || len(addresses) == 0 {
-			return browserproxy.Plan{}, true, browserproxy.ErrOriginDNS
+			if domestic || local || ctx.Err() != nil {
+				return browserproxy.Plan{}, true, browserproxy.ErrOriginDNS
+			}
+			// A forced relay only accepts numeric destinations. Recover a public
+			// origin address using authenticated DoH over that same primary.
+			resolve := c.BrowserAlternativeDNS
+			if resolve == nil {
+				resolve = browserproxy.NewDoHResolver().Lookup
+			}
+			answer, resolveErr := resolve(ctx, canonical, func(attempt context.Context, dst netip.AddrPort) (net.Conn, error) {
+				return c.openForceRelay(attempt, q, dst, network, "force_relay_dns")
+			})
+			if resolveErr != nil || len(answer.Addresses) == 0 {
+				return browserproxy.Plan{Probe: "FORCE_RELAY_DNS_FAILED"}, true, errors.Join(browserproxy.ErrOriginDNS, resolveErr)
+			}
+			for _, addr := range answer.Addresses {
+				if !browserproxy.PublicDNSAddress(addr) {
+					return browserproxy.Plan{Probe: "FORCE_RELAY_DNS_NONPUBLIC"}, true, browserproxy.ErrOriginDNS
+				}
+			}
+			addresses = answer.Addresses
+			p.Probe = "FORCE_RELAY_DNS_RECOVERED"
 		}
 	}
-	p := browserproxy.Plan{Enabled: true, Network: network, FirstFlightManaged: true}
 	for _, addr := range addresses {
 		dst := netip.AddrPortFrom(addr.Unmap(), q.Port)
 		if !p.Destination.IsValid() || !p.Destination.Addr().Is4() && dst.Addr().Is4() {
@@ -92,7 +113,14 @@ func (c *Controller) openPriorityProxy(ctx context.Context, q browserproxy.Reque
 		}
 		return nil, errors.New("direct proxy scope changed")
 	}
-	if !c.activationNetworkAllowed() || p.Policy.Source != "force_relay" || p.Policy.Action != flowpolicy.RelayRequired || routing.LocalDestination(p.Destination.Addr()) || !c.forceRelayHost(q.Host) {
+	if p.Policy.Source != "force_relay" || p.Policy.Action != flowpolicy.RelayRequired {
+		return nil, errors.New("invalid force relay plan")
+	}
+	return c.openForceRelay(ctx, q, p.Destination, p.Network, "force_relay")
+}
+
+func (c *Controller) openForceRelay(ctx context.Context, q browserproxy.Request, dst netip.AddrPort, network, reason string) (net.Conn, error) {
+	if !c.activationNetworkAllowed() || routing.LocalDestination(dst.Addr()) || !c.forceRelayHost(q.Host) || q.Owner.PID == 0 || q.Owner.Exe == "" || q.Owner.Profile == "" {
 		return nil, errors.New("force relay unavailable")
 	}
 	c.relayPrimary.mu.Lock()
@@ -101,6 +129,6 @@ func (c *Controller) openPriorityProxy(ctx context.Context, q browserproxy.Reque
 	if address == "" {
 		return nil, errors.New("primary relay not configured")
 	}
-	return c.Engine.OpenTCP(ctx, routing.Flow{PID: q.Owner.PID, ProcessPath: q.Owner.Exe, ApplicationID: q.Owner.Profile, Source: q.Source, Destination: p.Destination, OriginDomain: q.Host, OriginReason: "force_relay", Network: p.Network,
+	return c.Engine.OpenTCP(ctx, routing.Flow{PID: q.Owner.PID, ProcessPath: q.Owner.Exe, ApplicationID: q.Owner.Profile, Source: q.Source, Destination: dst, OriginDomain: q.Host, OriginReason: reason, Network: network,
 		PinnedPolicy: &routing.Policy{Route: routing.Route{RelayID: primaryRelayID}, ExactRelay: true, RelayAddress: address, BlockOnFailure: true}})
 }
