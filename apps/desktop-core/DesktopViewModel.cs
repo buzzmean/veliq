@@ -34,7 +34,7 @@ public sealed partial class ApplicationRow : Observable
     public string UserStatus {get;private set;}=Text.Get("NoData");
     public bool HasAppliedStrategy {get;private set;}
     public string AppliedStrategyStatus {get;private set;}="";
-    public string ServiceStatus=>HasAppliedStrategy?AppliedStrategyStatus:UserStatus;
+    public string ServiceStatus=>HasAppliedStrategy?AppliedStrategyStatus:UserStatus == Text.Get("PartialRouteEvidence")+" "+Text.Get("NoData") ? "—" : UserStatus;
     bool technicalDetailsEnabled = true;
     // IPC supplies a new snapshot; retain only this row's already-attributed
     // flows until the next Update. They must not be mutated between updates.
@@ -126,6 +126,7 @@ public sealed partial class DesktopViewModel : Observable
     {
         get => error; private set => Set(ref error, value);
     }
+    public void ExpireProfileNotice() { if (Notice == Text.Get("ProfileSaved")) Notice = ""; }
     public void SetNotice(string value) => Notice=value;
     public string Notice
     {
@@ -143,6 +144,7 @@ public sealed partial class DesktopViewModel : Observable
             _ => Connection == Text.Get("Connected") ? Text.Get("OptimizationOn") : Connection
         };
     public string Primary => Available ? Text.Route(Snapshot?.Primary) : Text.Get("NoData");
+    static bool SystemProcess(string? path) => path?.Replace((char)92,'/').Split('/').Last().ToLowerInvariant() is "svchost.exe" or "lsass.exe" or "services.exe" or "csrss.exe" or "wininit.exe" or "winlogon.exe" or "dwm.exe" or "system";
     public string ActiveApps
     {
         get
@@ -151,7 +153,7 @@ public sealed partial class DesktopViewModel : Observable
                 return Text.Get("NoData");
             if (snapshot.ActiveApps.Length == 0)
                 return Text.Get("NoActiveApps");
-            var names = snapshot.ActiveApps.Select(id =>
+            var names = snapshot.ActiveApps.Where(id => !SystemProcess(id) && !SystemProcess(snapshot.ActiveAppExecutables?.GetValueOrDefault(id))).Select(id =>
             {
                 var name = snapshot.Profiles.FirstOrDefault(p => p.Id == id)?.Name?.Trim();
                 if (!string.IsNullOrEmpty(name) && !name.StartsWith("auto-", StringComparison.OrdinalIgnoreCase))
@@ -159,7 +161,8 @@ public sealed partial class DesktopViewModel : Observable
                 return snapshot.ActiveAppExecutables?.TryGetValue(id, out var exe) == true && !string.IsNullOrWhiteSpace(exe)
                     ? exe : Text.Get("OtherActiveApplication");
             });
-            return string.Join(", ", names.Distinct(StringComparer.OrdinalIgnoreCase));
+            var visible = names.Where(n => !SystemProcess(n)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            return visible.Length == 0 ? Text.Get("NoActiveApps") : string.Join(", ", visible);
         }
     }
     public string Rx => Available && Snapshot is { } s ? Text.Bytes(s.RxBytes) : Text.Get("NoData"); public string Tx => Available && Snapshot is { } s ? Text.Bytes(s.TxBytes) : Text.Get("NoData");
@@ -451,10 +454,12 @@ public sealed partial class DesktopViewModel : Observable
             startupChromeProfiles.Remove(copy.Id);
         }
         copy.RelayId = mode == "MANUAL" ? relay : null;
+        var previous = Snapshot?.Profiles.FirstOrDefault(p => p.Id == copy.Id) ?? original;
+        bool changed = System.Text.Json.JsonSerializer.Serialize(previous, WireJson.Options) != System.Text.Json.JsonSerializer.Serialize(copy, WireJson.Options);
         bool ok = await Act(async () => { await client.Call<Profile[]>("profile.set", copy, ct); }, ct);
         if (ok)
         {
-            Notice = Text.Get("ProfileSaved");
+            if (changed) { ExpireProfileNotice(); Notice = Text.Get("ProfileSaved"); }
             await RefreshAsync(ct);
         }
         return ok;

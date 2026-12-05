@@ -1,6 +1,10 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:ui="clr-namespace:Veliq.Desktop" x:Class="Veliq.Desktop.MainWindow" Title="VELIQ" Icon="Assets/VELIQ.ico" Width="1180" Height="780" MinWidth="960" MinHeight="640" Background="{StaticResource Bg}" Foreground="{StaticResource Text}" FontFamily="{StaticResource VeliqFont}" FontSize="14" Language="ru-RU" WindowStartupLocation="CenterScreen" TextOptions.TextFormattingMode="Display" UseLayoutRounding="True">
  <!-- Layout and states follow app-ui/index.html: rail + screens, activation overlay on top. -->
- <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="288"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+ <Window.Resources><Style x:Key="ApplicableChoice" TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
+         <Style.Triggers><Trigger Property="HasItems" Value="False"><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+         <Trigger Property="IsEnabled" Value="False"><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers>
+        </Style></Window.Resources>
+ <Grid><Grid.Style><Style TargetType="Grid"><Style.Triggers><DataTrigger Binding="{Binding WindowState, RelativeSource={RelativeSource AncestorType={x:Type Window}}}" Value="Minimized"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></Grid.Style><Grid.ColumnDefinitions><ColumnDefinition Width="288"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
   <Border x:Name="SidebarRail" Background="{StaticResource BgSunken}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,1,0">
    <DockPanel Margin="10,14,10,14">
     <Grid x:Name="SidebarHeader" DockPanel.Dock="Top" Height="48" Margin="0,-6,0,8">
@@ -88,9 +92,9 @@
      <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
       <StackPanel>
        <Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="{ui:Tr MetricServer}" Style="{StaticResource Caption}"/><TextBlock Text="{Binding Server}" Style="{StaticResource Metric}" FontSize="22" TextTrimming="CharacterEllipsis"/><TextBlock Text="{Binding ServerHint}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,6,0,0"/></StackPanel></Border>
-       <Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="{ui:Tr RelayLatency}" Style="{StaticResource Caption}"/><TextBlock Text="{Binding RelayLatency}" Style="{StaticResource Metric}"/><TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0"><Run Text="{ui:Tr DirectLatency}"/><Run Text="{Binding DirectLatency, Mode=OneWay, StringFormat=': {0}'}"/></TextBlock></StackPanel></Border>
+       <Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="{ui:Tr RelayLatency}" Style="{StaticResource Caption}"/><TextBlock Text="{Binding RelayLatency}" Style="{StaticResource Metric}"/><TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0"><Run Text="{Binding LatencyHint, Mode=OneWay}"/></TextBlock></StackPanel></Border>
        <Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="{ui:Tr Jitter}" Style="{StaticResource Caption}"/><TextBlock Text="{Binding Jitter}" Style="{StaticResource Metric}"/><TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0"><Run Text="{ui:Tr PacketLoss}"/><Run Text="{Binding Loss, Mode=OneWay, StringFormat=': {0}'}"/></TextBlock></StackPanel></Border>
-       <Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="{ui:Tr Received}" Style="{StaticResource Caption}"/><TextBlock Text="{Binding Rx}" Style="{StaticResource Metric}"/><TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0"><Run Text="{ui:Tr Sent}"/><Run Text="{Binding Tx, Mode=OneWay, StringFormat=': {0}'}"/></TextBlock></StackPanel></Border>
+       <Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="{ui:Tr BenefitTitle}" Style="{StaticResource Caption}"/><TextBlock Text="{Binding BenefitSummary}" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,6,0,0"/></StackPanel></Border>
       </StackPanel>
      </ScrollViewer>
     </Grid>
@@ -111,7 +115,7 @@
       <WrapPanel Visibility="{Binding ShowTechnical, Converter={StaticResource BoolToVisible}}">
        <ComboBox x:Name="Mode" ItemsSource="{Binding Modes}" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedIndex="0" SelectionChanged="ModeChanged" MinWidth="180"/>
        <ComboBox x:Name="ProfileFallback" ItemsSource="{Binding ProfileFallbacks}" DisplayMemberPath="Label" SelectedValuePath="Value" SelectedIndex="0" Visibility="{Binding ShowTechnical, Converter={StaticResource BoolToVisible}}"/>
-       <ComboBox x:Name="RelayChoice" ItemsSource="{Binding Relays}" DisplayMemberPath="Label" SelectedValuePath="Value" MinWidth="190" IsEnabled="False" Visibility="{Binding ShowTechnical, Converter={StaticResource BoolToVisible}}"/>
+       <ComboBox x:Name="RelayChoice" Style="{StaticResource ApplicableChoice}" ItemsSource="{Binding Relays}" DisplayMemberPath="Label" SelectedValuePath="Value" MinWidth="190" IsEnabled="False"/>
        <Button Content="{ui:Tr Apply}" Click="ApplyMode" IsEnabled="{Binding CanControl}" VerticalAlignment="Center"/>
       </WrapPanel>
      <!-- Растущая диагностика не должна вытеснять строки редактора. -->
@@ -119,9 +123,9 @@
      <TextBlock Text="{ui:Tr NoOptimizedApplications}" Style="{StaticResource Hint}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{Binding NoActiveServices, Converter={StaticResource BoolToVisible}}"/>
      <DataGrid x:Name="AppGrid" MinHeight="220" MaxHeight="320" ItemsSource="{Binding ServiceApplications}" Visibility="{Binding HasVisibleServices, Converter={StaticResource BoolToVisible}}" SelectionChanged="ApplicationSelected" SelectionMode="Single" Margin="0,8,0,0"><DataGrid.Columns>
       <DataGridTextColumn Header="{ui:Tr Application}" Binding="{Binding Name}" Width="*" MinWidth="150"/>
-      <DataGridTextColumn Header="{ui:Tr Executable}" Binding="{Binding Path}" Width="2*"/>
+      <DataGridTextColumn Header="{ui:Tr Executable}" Binding="{Binding Path}" Width="2*" MinWidth="185"/>
       <DataGridTextColumn Header="{ui:Tr Mode}" Binding="{Binding Mode}" Width="120"/>
-      <DataGridTextColumn Header="{ui:Tr ProcessStatus}" Binding="{Binding ProcessStatus}" Width="130"/>
+      <DataGridTextColumn Header="{ui:Tr ProcessStatus}" Binding="{Binding ProcessStatus}" Width="Auto" MinWidth="180"/>
       <DataGridTextColumn Binding="{Binding ServiceStatus}" Width="Auto" MinWidth="180" MaxWidth="300">
        <DataGridTextColumn.Header><TextBlock Text="{ui:Tr CurrentRoute}" HorizontalAlignment="Right"/></DataGridTextColumn.Header>
        <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="TextAlignment" Value="Right"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/></Style></DataGridTextColumn.ElementStyle>
@@ -140,7 +144,7 @@
         <Button Content="{ui:Tr EdgeSites}" Click="OpenEdgeSites" IsEnabled="{Binding CanControl}"/>
         <Button Content="{ui:Tr DisableEdgeSites}" Click="DisableEdgeSites" IsEnabled="{Binding CanControl}"/>
        </WrapPanel>
-       <WrapPanel><ComboBox x:Name="AppPreset" DisplayMemberPath="Label" SelectedValuePath="Id" MinWidth="180"/><CheckBox x:Name="AppQuic" IsChecked="True" Content="{ui:Tr QuicFallback}" VerticalAlignment="Center"/><Button Content="{ui:Tr ApplyPreset}" Click="ApplyPreset" IsEnabled="{Binding CanControl}" VerticalAlignment="Center"/></WrapPanel>
+       <WrapPanel><ComboBox x:Name="AppPreset" Style="{StaticResource ApplicableChoice}" DisplayMemberPath="Label" SelectedValuePath="Id" MinWidth="180"/><CheckBox x:Name="AppQuic" IsChecked="True" Content="{ui:Tr QuicFallback}" VerticalAlignment="Center"/><Button Content="{ui:Tr ApplyPreset}" Click="ApplyPreset" IsEnabled="{Binding CanControl}" VerticalAlignment="Center"/></WrapPanel>
        <TextBlock Text="{ui:Tr ApplicationSelectionHint}" Style="{StaticResource Hint}"/>
        <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto"><ItemsControl ItemsSource="{Binding Applications}"><ItemsControl.ItemTemplate><DataTemplate><StackPanel Margin="4"><TextBlock Text="{Binding Name}" FontWeight="SemiBold"/><TextBlock Text="{Binding LocalDetails}" TextWrapping="Wrap" Style="{StaticResource Hint}"/></StackPanel></DataTemplate></ItemsControl.ItemTemplate></ItemsControl></ScrollViewer>
       </StackPanel></Expander>
@@ -199,19 +203,19 @@
       </DockPanel>
 
       <DockPanel x:Name="Routes" Visibility="Collapsed"><TextBlock DockPanel.Dock="Top" Text="{ui:Tr RoutesHint}" Style="{StaticResource Hint}" Margin="2,0,2,12"/>
-       <DataGrid ItemsSource="{Binding Routes}"><DataGrid.Columns>
-        <DataGridTextColumn Header="{ui:Tr CurrentRoute}" Binding="{Binding Name}" Width="*"/>
-        <DataGridTextColumn Header="{ui:Tr RouteStatus}" Binding="{Binding Status}" Width="125"/>
-        <DataGridTextColumn Header="{ui:Tr Latency}" Binding="{Binding Rtt}" Width="110"/>
-        <DataGridTextColumn Header="{ui:Tr Jitter}" Binding="{Binding Jitter}" Width="100"/>
-        <DataGridTextColumn Header="{ui:Tr PacketLoss}" Binding="{Binding Loss}" Width="115"/>
-        <DataGridTextColumn Header="{ui:Tr Score}" Binding="{Binding Score}" Width="95"/>
-        <DataGridTextColumn Header="{ui:Tr RouteRole}" Binding="{Binding Role}" Width="125"/>
-        <DataGridTextColumn Header="{ui:Tr BurstLoss}" Binding="{Binding Burst}" Width="110"/>
-        <DataGridTextColumn Header="{ui:Tr Stability}" Binding="{Binding Stability}" Width="125"/>
-        <DataGridTextColumn Header="{ui:Tr Samples}" Binding="{Binding SampleCount}" Width="160"/>
-        <DataGridTextColumn Header="{ui:Tr MedianPing}" Binding="{Binding Median}" Width="155"/>
-        <DataGridTextColumn Header="{ui:Tr P95Ping}" Binding="{Binding P95}" Width="130"/>
+       <DataGrid ItemsSource="{Binding Routes}" ScrollViewer.HorizontalScrollBarVisibility="Auto"><DataGrid.Columns>
+        <DataGridTextColumn Header="{ui:Tr ServerOrRoute}" Binding="{Binding Name}" Width="Auto" MinWidth="160"/>
+        <DataGridTextColumn Header="{ui:Tr RouteStatus}" Binding="{Binding Status}" Width="Auto" MinWidth="125"/>
+        <DataGridTextColumn Header="{ui:Tr Latency}" Binding="{Binding Rtt}" Width="Auto" MinWidth="110"/>
+        <DataGridTextColumn Header="{ui:Tr Jitter}" Binding="{Binding Jitter}" Width="Auto" MinWidth="100"/>
+        <DataGridTextColumn Header="{ui:Tr PacketLoss}" Binding="{Binding Loss}" Width="Auto" MinWidth="115"/>
+        <DataGridTextColumn Header="{ui:Tr Score}" Binding="{Binding Score}" Width="Auto" MinWidth="95"/>
+        <DataGridTextColumn Header="{ui:Tr RouteRole}" Binding="{Binding Role}" Width="Auto" MinWidth="125"/>
+        <DataGridTextColumn Header="{ui:Tr BurstLoss}" Binding="{Binding Burst}" Width="Auto" MinWidth="110"/>
+        <DataGridTextColumn Header="{ui:Tr Stability}" Binding="{Binding Stability}" Width="Auto" MinWidth="125"/>
+        <DataGridTextColumn Header="{ui:Tr Samples}" Binding="{Binding SampleCount}" Width="Auto" MinWidth="160"/>
+        <DataGridTextColumn Header="{ui:Tr MedianPing}" Binding="{Binding Median}" Width="Auto" MinWidth="155"/>
+        <DataGridTextColumn Header="{ui:Tr P95Ping}" Binding="{Binding P95}" Width="Auto" MinWidth="130"/>
        </DataGrid.Columns></DataGrid>
       </DockPanel>
 

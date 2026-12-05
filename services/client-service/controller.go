@@ -61,6 +61,7 @@ type Snapshot struct {
 	GameAutopilot *gameAutoStatus    `json:"game_autopilot,omitempty"`
 	AntiCheat     *AntiCheatStatus   `json:"anticheat_safe_mode,omitempty"`
 	*FailoverStatus
+	RecoveredPackets      *uint64                          `json:"recovered_packets,omitempty"`
 	VoicePacketsRecovered *uint64                          `json:"voice_packets_recovered,omitempty"`
 	UDPSessionsResumed    *uint64                          `json:"udp_sessions_resumed,omitempty"`
 	LocalQoS              *routing.QoSStatus               `json:"local_qos,omitempty"`
@@ -104,6 +105,7 @@ type Controller struct {
 	failover          *instantFailover
 	qosLAN            atomic.Pointer[[]netip.Prefix]
 	voiceProtected    bool
+	gameRecovered     atomic.Uint64
 	voiceRecovered    atomic.Uint64
 	udpResume         bool
 	udpResumed        atomic.Uint64
@@ -779,6 +781,10 @@ func (c *Controller) Snapshot() Snapshot {
 	}
 	if f := c.failover; f != nil {
 		snapshot.FailoverStatus = f.status.Load()
+	}
+	if c.gameAntiLoss {
+		v := c.gameRecovered.Load()
+		snapshot.RecoveredPackets = &v
 	}
 	if c.voiceProtected {
 		v := c.voiceRecovered.Load()

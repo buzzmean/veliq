@@ -58,6 +58,7 @@ func FailureReason(err error) string {
 
 type SessionFactory func(context.Context) (*Client, error)
 type PoolConfig struct {
+	GameRecovered                           func(uint64)
 	VoiceRecovered                          *atomic.Uint64
 	UDPResumed                              func()
 	Failover                                *FailoverConfig
@@ -364,6 +365,9 @@ func (p *Pool) create(reason string, factory SessionFactory, epoch, token, polic
 	var err error
 	if permitted {
 		c, err = factory(ctx)
+		if c != nil {
+			c.reportGameRecovery = p.cfg.GameRecovered
+		}
 	}
 	cancel()
 	// Client policy callbacks never run under pool/budget locks.

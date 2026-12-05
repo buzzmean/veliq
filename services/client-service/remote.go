@@ -371,6 +371,9 @@ func (s *remoteState) apply(ctx context.Context, cfg security.Config) error {
 			continue
 		}
 		poolConfig := transport.DefaultPoolConfig()
+		if c.gameAntiLoss {
+			poolConfig.GameRecovered = func(n uint64) { c.gameRecovered.Add(n) }
+		}
 		if c.voiceProtected {
 			poolConfig.VoiceRecovered = &c.voiceRecovered
 		}

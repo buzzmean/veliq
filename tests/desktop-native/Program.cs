@@ -304,7 +304,7 @@ internal static partial class Program
             if (name == "RelayChoice") { Require(!((ComboBox)main.FindName(name)).IsEnabled, "AUTO must not enable fixed relay"); mode.SelectedValue = "MANUAL"; }
             var box = (ComboBox)main.FindName(name); box.BringIntoView(); Pump(); box.ApplyTemplate();
             Require(box.IsVisible, name + " hidden in its intended page/technical state");
-            Require(box.Style == style, name + " does not use shared dark style");
+            Require(box.Style == style || box.Style.BasedOn == style, name + " does not use shared dark style");
             Require(box.Template.FindName("Chrome", box) is Border, name + " native light template still active");
             Require(box.Template.FindName("PART_Popup", box) is Popup, name + " missing popup");
             SaveImage(box, "actual-" + name);
@@ -312,8 +312,7 @@ internal static partial class Program
             if (name == "RelayChoice")
             {
                 mode.SelectedValue = "AUTO"; Pump(); Require(!box.IsEnabled, "AUTO must disable fixed relay");
-                Brush(box.Foreground, "#FF8E939C", "RelayChoice AUTO disabled foreground");
-                SaveImage(box, "actual-disabled-RelayChoice");
+                Require(!box.IsVisible, "AUTO hides inapplicable relay choice");
             }
         }
         TechnicalPreference(main, false); TechnicalDropdownsHidden(main);
@@ -407,6 +406,22 @@ internal static partial class Program
     {
         if (args.Length >= 2 && args[0] is "--setup-barrier-startup-child" or "--setup-barrier-owner-child") return SetupBarrierChild(args);
         Directory.CreateDirectory(Output); settings = Path.Combine(Path.GetTempPath(), "neexitlag-native-" + Guid.NewGuid() + ".json");
+        if (args is ["--benefit-toast"])
+        {
+            var appFixture = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            appFixture.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/VELIQ;component/Assets/Theme.xaml", UriKind.Relative) });
+            var window = Window(new LocalPreferences());
+            try {
+                window.Show(); Pump();
+                var vm = (DesktopViewModel)window.DataContext;
+                vm.SetNotice(Text.Get("ProfileSaved"));
+                var elapsed = System.Diagnostics.Stopwatch.StartNew();
+                while (vm.Notice.Length > 0 && elapsed.Elapsed < TimeSpan.FromSeconds(5)) Pump();
+                Require(vm.Notice.Length == 0 && elapsed.Elapsed.TotalSeconds >= 3, "Saved toast lifetime");
+                Pass("Автоскрытие уведомления WPF");
+                return 0;
+            } finally { appFixture.Shutdown(); }
+        }
         if (args is ["--browser-and-prompt"])
         {
             var testApp = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };

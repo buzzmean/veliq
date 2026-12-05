@@ -2,7 +2,7 @@ namespace Veliq.Desktop;
 public sealed partial class DesktopViewModel {
  Dictionary<string,object?> HomeValues()=>new(){
   [nameof(Optimizing)]=Optimizing,[nameof(OptimizeLabel)]=OptimizeLabel,[nameof(OptimizationStatus)]=OptimizationStatus,
-  [nameof(Primary)]=Primary,[nameof(ActiveApps)]=ActiveApps,[nameof(Rx)]=Rx,[nameof(Tx)]=Tx,
+  [nameof(BenefitSummary)]=BenefitSummary,[nameof(LatencyHint)]=LatencyHint,[nameof(Primary)]=Primary,[nameof(ActiveApps)]=ActiveApps,[nameof(Rx)]=Rx,[nameof(Tx)]=Tx,
   [nameof(CurrentLatency)]=CurrentLatency,[nameof(DirectLatency)]=DirectLatency,[nameof(RelayLatency)]=RelayLatency,
   [nameof(Jitter)]=Jitter,[nameof(Loss)]=Loss,[nameof(CurrentBurst)]=CurrentBurst,
   [nameof(CurrentStability)]=CurrentStability,[nameof(CurrentSamples)]=CurrentSamples,

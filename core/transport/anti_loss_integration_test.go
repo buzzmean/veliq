@@ -91,8 +91,9 @@ func testBurstLink(t *testing.T, voice bool) {
 		t.Fatal(err)
 	}
 	ct.NextProtos = protocol.BurstALPNs(ct.NextProtos)
-	var voiceRecovered atomic.Uint64
+	var gameRecovered, voiceRecovered atomic.Uint64
 	cfg := transport.DefaultPoolConfig()
+	cfg.GameRecovered = func(n uint64) { gameRecovered.Add(n) }
 	size, every := 4, uint32(20)
 	if voice {
 		ct.NextProtos = protocol.VoiceALPNs(ct.NextProtos)
@@ -196,6 +197,9 @@ func testBurstLink(t *testing.T, voice bool) {
 		time.Sleep(time.Millisecond)
 	}
 	down := pool.Snapshot().RecoveredPackets
+	if gameRecovered.Load() != down {
+		t.Fatal("неверный игровой счётчик службы", gameRecovered.Load(), down)
+	}
 	if voice {
 		if down != 0 || r.Metrics.RecoveredPackets.Load() != 0 {
 			t.Fatal("голос попал в игровые счётчики")

@@ -686,4 +686,6 @@
   <data name="OptimizeSystemPlanned" xml:space="preserve"><value>Оптимизация системы</value></data>
   <data name="ComingSoon" xml:space="preserve"><value>Скоро</value></data>
   <data name="NoOptimizedApplications" xml:space="preserve"><value>Нет приложений с активной оптимизацией</value></data>
+  <data name="BenefitTitle" xml:space="preserve"><value>Защита и оптимизация</value></data>
+  <data name="ServerOrRoute" xml:space="preserve"><value>Сервер / маршрут</value></data>
 </root>

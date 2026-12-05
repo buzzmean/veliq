@@ -39,7 +39,11 @@ public partial class WelcomeWindow : Window
         var welcomeService = new WelcomeServiceClient(service);
         account = new(welcomeService); activation = new(welcomeService); subscription = new(welcomeService);
         InitializeComponent(); WindowTheme.UseDarkCaption(this); Render();
-        Loaded += async (_, _) => { if (!started) { started = true; await RefreshAsync(); if (!transitioned) timer.Start(); } };
+        var polling = new WindowPolling(timer.Start, timer.Stop, () => _ = RefreshAsync());
+        void SyncPolling() => polling.SetVisible(IsLoaded && IsVisible && WindowState != WindowState.Minimized && !transitioned);
+        Loaded += (_, _) => { started = true; SyncPolling(); };
+        IsVisibleChanged += (_, _) => SyncPolling();
+        StateChanged += (_, _) => SyncPolling();
         timer.Tick += async (_, _) => await RefreshAsync();
         Closed += (_, _) => {
             timer.Stop(); lifetime.Cancel(); native?.Dispose(); native = null; DisposeStartupTray();
@@ -70,7 +74,6 @@ public partial class WelcomeWindow : Window
         }
         await RefreshAsync();
         if (transitioned || lifetime.IsCancellationRequested) return;
-        timer.Start();
         if (!quiet) ShowFromTray();
     }
     void DisposeStartupTray()

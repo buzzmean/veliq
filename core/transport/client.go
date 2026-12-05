@@ -24,32 +24,33 @@ var ErrRelayRejected = errors.New("relay rejected flow")
 type sessionEnd struct{ reason string }
 
 type Client struct {
-	pathQueries      chan struct{}
-	peerIP           atomic.Pointer[netip.Addr]
-	observesPath     bool
-	handshakeMS      float64
-	endReason        atomic.Pointer[sessionEnd]
-	controlReplies   chan []byte
-	controlSend      chan struct{}
-	leaseChanged     chan struct{}
-	conn             *quic.Conn
-	localAddr        net.Addr
-	relayAddr        net.Addr
-	pathMu           sync.Mutex
-	pathTransports   []*quic.Transport // Non-nil only for a migration-capable session.
-	leaseMu          sync.Mutex
-	renewalOnce      sync.Once
-	lease            LeaseSnapshot
-	next             atomic.Uint32
-	packetSequence   atomic.Uint32
-	reassembly       protocol.Reassembly
-	mu               sync.Mutex
-	RecoveredPackets atomic.Uint64
-	flows            map[uint32]*UDPFlow
-	done             chan struct{}
-	drops            atomic.Uint64
-	LocalDrops       telemetry.Counters
-	onFailure        func(string)
+	pathQueries        chan struct{}
+	peerIP             atomic.Pointer[netip.Addr]
+	observesPath       bool
+	handshakeMS        float64
+	endReason          atomic.Pointer[sessionEnd]
+	controlReplies     chan []byte
+	controlSend        chan struct{}
+	leaseChanged       chan struct{}
+	conn               *quic.Conn
+	localAddr          net.Addr
+	relayAddr          net.Addr
+	pathMu             sync.Mutex
+	pathTransports     []*quic.Transport // Non-nil only for a migration-capable session.
+	leaseMu            sync.Mutex
+	renewalOnce        sync.Once
+	lease              LeaseSnapshot
+	next               atomic.Uint32
+	packetSequence     atomic.Uint32
+	reassembly         protocol.Reassembly
+	mu                 sync.Mutex
+	reportGameRecovery func(uint64)
+	RecoveredPackets   atomic.Uint64
+	flows              map[uint32]*UDPFlow
+	done               chan struct{}
+	drops              atomic.Uint64
+	LocalDrops         telemetry.Counters
+	onFailure          func(string)
 }
 type UDPFlow struct {
 	voiceReports bool
@@ -222,6 +223,8 @@ func (c *Client) openMediaUDP(ctx context.Context, dst netip.AddrPort, allowed f
 			sender = protocol.NewVoiceBurstSender
 			f.receiver.Recovered = voice
 			f.voiceReports = true
+		} else {
+			f.receiver.ReportRecovered = c.reportGameRecovery
 		}
 		f.burst = sender(func() (uint64, uint64) { s := c.conn.ConnectionStats(); return s.PacketsLost, s.PacketsSent }, allowed, c.conn.SendDatagram)
 	}

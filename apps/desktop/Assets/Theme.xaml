@@ -230,12 +230,16 @@
        <Setter TargetName="Outline" Property="Background" Value="{StaticResource Bg}"/>
        <Setter TargetName="SignalOn" Property="Visibility" Value="Visible"/>
       </DataTrigger>
-      <DataTrigger Binding="{Binding Busy}" Value="True">
+      <MultiDataTrigger>
+       <MultiDataTrigger.Conditions>
+        <Condition Binding="{Binding Busy}" Value="True"/>
+        <Condition Binding="{Binding IsVisible, RelativeSource={RelativeSource Self}}" Value="True"/>
+       </MultiDataTrigger.Conditions>
        <Setter TargetName="SignalOn" Property="Visibility" Value="Collapsed"/>
        <Setter TargetName="SignalRun" Property="Visibility" Value="Visible"/>
-       <DataTrigger.EnterActions><BeginStoryboard x:Name="Running"><Storyboard RepeatBehavior="Forever"><DoubleAnimation Storyboard.TargetName="SignalRun" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)" From="-90" To="250" Duration="0:0:1.1"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseInOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></DataTrigger.EnterActions>
-       <DataTrigger.ExitActions><StopStoryboard BeginStoryboardName="Running"/></DataTrigger.ExitActions>
-      </DataTrigger>
+       <MultiDataTrigger.EnterActions><BeginStoryboard x:Name="Running"><Storyboard RepeatBehavior="Forever"><DoubleAnimation Storyboard.TargetName="SignalRun" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)" From="-90" To="250" Duration="0:0:1.1"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseInOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></MultiDataTrigger.EnterActions>
+       <MultiDataTrigger.ExitActions><StopStoryboard BeginStoryboardName="Running"/></MultiDataTrigger.ExitActions>
+      </MultiDataTrigger>
       <DataTrigger Binding="{Binding Available}" Value="False"><Setter TargetName="Outline" Property="BorderBrush" Value="{StaticResource Danger}"/></DataTrigger>
       <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.7"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
      </ControlTemplate.Triggers>

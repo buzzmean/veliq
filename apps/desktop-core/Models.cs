@@ -113,8 +113,16 @@ public sealed class HotAttachStatus
  public int Pending {get;set;}
  public int TcpReset {get;set;}
 }
+public sealed record LocalQosView(bool QosActive);
+public sealed record AntiCheatView(bool Active, string? TriggerProcess);
 public sealed class Snapshot
 {
+    public ulong? RecoveredPackets { get; set; }
+    public ulong? VoicePacketsRecovered { get; set; }
+    public ulong? FailoverCount { get; set; }
+    public ulong? UdpSessionsResumed { get; set; }
+    public LocalQosView? LocalQos { get; set; }
+    public AntiCheatView? AnticheatSafeMode { get; set; }
  public BrowserPolicyView BrowserPolicy {get;set;}=new();
  public uint ServicePid {get;set;}
  public string ConnectionReason {get;set;}=""; public bool RelayConnected {get;set;}

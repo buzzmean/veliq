@@ -175,6 +175,9 @@ func (s *remoteState) applyFleetPolicy(policy security.FleetPolicy, now time.Tim
 		entry := chosen[node.id]
 		if entry.pool == nil {
 			cfg := transport.DefaultPoolConfig()
+			if s.controller.gameAntiLoss {
+				cfg.GameRecovered = func(n uint64) { s.controller.gameRecovered.Add(n) }
+			}
 			if s.controller.voiceProtected {
 				cfg.VoiceRecovered = &s.controller.voiceRecovered
 			}

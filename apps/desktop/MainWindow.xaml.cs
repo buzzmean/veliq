@@ -6,6 +6,10 @@ using Microsoft.Win32;
 namespace Veliq.Desktop;
 public partial class MainWindow : Window
 {
+    readonly WindowPolling polling;
+    readonly DispatcherTimer toast = new() { Interval = TimeSpan.FromSeconds(3.5) };
+    bool refreshOnReturn;
+    CancellationTokenSource? activePoll;
     readonly GameCatalogViewModel games;
     readonly IServiceClient service;
     readonly DesktopViewModel model; readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(2) }; readonly CancellationTokenSource lifetime = new();
@@ -61,12 +65,33 @@ public partial class MainWindow : Window
         UpdateTrayState();
         WindowTheme.UseDarkCaption(this);
         AboutVersion.Text = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "";
-        Loaded += async (_, _) => { ApplyStartupState(); if (background) await Refresh(); };
+        polling = new WindowPolling(timer.Start, timer.Stop, () => {
+            if (refreshingWindow) refreshOnReturn = true;
+            else _ = Refresh();
+        });
+        void SyncPolling() {
+            bool visible = IsLoaded && IsVisible && WindowState != WindowState.Minimized && !exiting;
+            polling.SetVisible(background && visible);
+            if (!visible) { activePoll?.Cancel(); toast.Stop(); model.ExpireProfileNotice(); }
+        }
+        model.PropertyChanged += (_, e) => {
+            if (e.PropertyName != nameof(model.Notice)) return;
+            toast.Stop();
+            if (model.Notice == Text.Get("ProfileSaved")) {
+                if (IsVisible && WindowState != WindowState.Minimized) toast.Start();
+                else model.ExpireProfileNotice();
+            }
+        };
+        toast.Tick += (_, _) => { toast.Stop(); model.ExpireProfileNotice(); };
+        Loaded += (_, _) => { ApplyStartupState(); SyncPolling(); };
+        IsVisibleChanged += (_, _) => SyncPolling();
         timer.Tick += async (_, _) => await Refresh();
-        if (background) timer.Start();
         Closing += OnClosing;
-        StateChanged += (_, _) => { if (WindowState == WindowState.Minimized && preferences.MinimizeToTray) Hide(); };
-        Closed += (_, _) => { timer.Stop(); lifetime.Cancel(); chromeRecovery.Dispose(); tray.Visible = false; tray.ContextMenuStrip?.Dispose(); tray.Dispose(); trayImage.Dispose(); stateIcon?.Dispose(); if (shutdownOnClose) System.Windows.Application.Current.Shutdown(); };
+        StateChanged += (_, _) => {
+            if (WindowState == WindowState.Minimized && preferences.MinimizeToTray) Hide();
+            SyncPolling();
+        };
+        Closed += (_, _) => { timer.Stop(); toast.Stop(); lifetime.Cancel(); chromeRecovery.Dispose(); tray.Visible = false; tray.ContextMenuStrip?.Dispose(); tray.Dispose(); trayImage.Dispose(); stateIcon?.Dispose(); if (shutdownOnClose) System.Windows.Application.Current.Shutdown(); };
     }
     internal bool TrayVisible => tray.Visible;
     internal void Start(bool quiet, bool minimized = false)
@@ -147,7 +172,7 @@ public partial class MainWindow : Window
                 _ = Dispatcher.BeginInvoke(new Action(Close));
             }
         } catch (Exception error) { model.ReportActionFailure(error); }
-        finally { closingPending = false; if (!closingReady) timer.Start(); }
+        finally { closingPending = false; if (!closingReady && polling.Awake) timer.Start(); }
     }
     async Task Execute(Func<Task> action)
     {
@@ -161,21 +186,35 @@ public partial class MainWindow : Window
     bool presetsLoaded,refreshingWindow;
     async Task Refresh()
     {
-        if(refreshingWindow)return;refreshingWindow=true;
+        if(refreshingWindow || !IsVisible || WindowState == WindowState.Minimized)return;refreshingWindow=true;
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        activePoll = request;
         try{
         var wasOptimizing=model.Optimizing;
-        await Execute(() => model.RefreshAsync(lifetime.Token));
+        await Execute(() => model.RefreshAsync(request.Token));
+        if (request.IsCancellationRequested) return;
         await RefreshActivationAsync();
+        if (request.IsCancellationRequested) return;
         await RefreshSubscriptionAsync();
+        if (request.IsCancellationRequested) return;
         await Execute(()=>model.ObserveAuxiliaryAsync(RegisterStartupBrowsersAsync,"browser.startup",lifetime.Token));
+        if (request.IsCancellationRequested) return;
         await Execute(()=>model.ObserveAuxiliaryAsync(()=>MonitorChromeTransportAsync(wasOptimizing),"browser.monitor",lifetime.Token));
+        if (request.IsCancellationRequested) return;
         if(!presetsLoaded&&model.Available){try{AppPreset.ItemsSource=await model.GetPresetsAsync(lifetime.Token);AppPreset.SelectedIndex=0;presetsLoaded=true;}catch(ServiceException){}}
         if (!settingsLoaded && model.Snapshot is { } snapshot)
         {
             LoadSettings(snapshot);
             settingsLoaded = true;
         }
-        }finally{refreshingWindow=false;}
+        }finally{
+            activePoll=null;
+            refreshingWindow=false;
+            if (refreshOnReturn) {
+                refreshOnReturn=false;
+                if (polling.Awake) _=Refresh();
+            }
+        }
     }
     void LoadSettings(Snapshot snapshot)
     {

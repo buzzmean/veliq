@@ -19,7 +19,7 @@ public sealed class ClubWindow : Window
     readonly TextBlock clubName=new(){Text="Клубный режим",TextWrapping=TextWrapping.Wrap,HorizontalAlignment=HorizontalAlignment.Right,TextAlignment=TextAlignment.Right};
     readonly Rectangle signal=new(){Visibility=Visibility.Collapsed};
     readonly Border badge=new(){Width=200,Height=200,CornerRadius=new CornerRadius(72),BorderThickness=new Thickness(2),ClipToBounds=true};
-    readonly IServiceClient service=new ServiceClient();bool polling,exiting;string trayState="";System.Drawing.Icon? trayIcon;
+    readonly IServiceClient service=new ServiceClient();bool polling,exiting,refreshOnReturn;string trayState="";System.Drawing.Icon? trayIcon;
     public ClubWindow()
     {
         Title="VELIQ";Width=760;Height=460;MinWidth=640;MinHeight=400;WindowStartupLocation=WindowStartupLocation.CenterScreen;
@@ -35,7 +35,11 @@ public sealed class ClubWindow : Window
         TrayMenuRenderer.Apply(menu);tray.ContextMenuStrip=menu;
         tray.MouseClick+=(_,args)=>{if(args.Button==System.Windows.Forms.MouseButtons.Left)Dispatcher.Invoke(ShowFromTray);};
         Closing+=(_,e)=>{if(!exiting){e.Cancel=true;Hide();}};
-        timer.Tick+=async(_,_)=>await Poll();timer.Start();_=Poll();
+        var wake = new WindowPolling(timer.Start, timer.Stop, () => { if (polling) refreshOnReturn=true; else _=Poll(); });
+        void SyncPolling() => wake.SetVisible(!exiting && IsVisible && WindowState != WindowState.Minimized);
+        IsVisibleChanged += (_,_) => SyncPolling();
+        StateChanged += (_,_) => SyncPolling();
+        timer.Tick+=async(_,_)=>await Poll();
     }
     Brush Res(string key)=>(Brush)FindResource(key);
     UIElement Layout()
@@ -91,16 +95,18 @@ public sealed class ClubWindow : Window
     async Task Poll()
     {
         if(polling)return;polling=true;
-        try {var s=await service.Call<JsonElement>("club.status");var state=s.GetProperty("state").GetString();
+        try {var s=await service.Call<JsonElement>("club.status");if (!IsVisible || WindowState==WindowState.Minimized) return;
+            var state=s.GetProperty("state").GetString();
             if(state=="BASELINE_PASS_RUNTIME_UNVERIFIED")ShowState("Работает","Маршрутизация новых соединений включена.","on");
             else if(state=="ACTIVATION_ERROR")ShowState("Нужен администратор","VELIQ требует внимания администратора.","error");
             else ShowState("Подготовка","Готовим подключение…","connecting");
             try{games.Text=ClubPresentation.GameLine(await service.Call<GameUdpStatus>("gameudp.status"));}
             catch{games.Text="PUBG: диагностика пока недоступна";}
+            if (!IsVisible || WindowState==WindowState.Minimized) return;
             try{var account=await service.Call<AccountConnectionView>("account.status");clubName.Text=account.Kind=="club"&&account.Name.Length>0?account.Name:"Клубный режим";}catch{}
         }
         catch {ShowState("Подготовка","Ожидаем готовность службы VELIQ…","connecting");}
-        finally {polling=false;}
+        finally {polling=false; if(refreshOnReturn){refreshOnReturn=false; if(!exiting && IsVisible && WindowState!=WindowState.Minimized) _=Poll();}}
     }
     void EmergencyExit()
     {
@@ -108,7 +114,7 @@ public sealed class ClubWindow : Window
         var dialog=new EmergencyPasswordWindow(false,service);
         if(IsVisible)dialog.Owner=this;
         dialog.ShowDialog();
-        if(dialog.Succeeded){BrowserNativePolicy.RequestRefresh();Exit();}else timer.Start();
+        if(dialog.Succeeded){BrowserNativePolicy.RequestRefresh();Exit();}else if(IsVisible && WindowState != WindowState.Minimized) timer.Start();
     }
     public void ShowFromTray(){Show();WindowState=WindowState.Normal;Activate();}
     // Same-owner installer activation pipe only; never disables service or browsers.
