@@ -35,6 +35,7 @@ func (r Route) Direct() bool { return r.RelayID == "" }
 
 type Flow struct {
 	ResumeGame     bool    `json:"-"`
+	Voice          bool    `json:"-"`
 	GameAntiLoss   bool    `json:"-"`
 	OriginDomain   string  `json:"origin_domain,omitempty"`
 	OriginService  string  `json:"origin_service,omitempty"`

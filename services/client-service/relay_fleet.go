@@ -423,7 +423,7 @@ func (f *relayFleet) reserve(flow routing.Flow, excluded string) (fleetAttempt, 
 	if len(f.affinity) >= 16 {
 		return reject("fleet_affinity_capacity")
 	}
-	selected := f.chooseLocked(candidates, quality, network, now, excluded != "", flow.Protocol)
+	selected := f.chooseLocked(candidates, quality, network, now, excluded != "", flow.Protocol, flow.Voice)
 	current := &fleetAffinity{node: selected, pending: 1}
 	f.affinity[network] = current
 	return fleetAttempt{network, current}, nil
@@ -459,20 +459,29 @@ func (f *relayFleet) eligibleQuality(node fleetNode, destination netip.AddrPort,
 	return q, ""
 }
 
-func (f *relayFleet) chooseLocked(nodes []fleetNode, qualities map[string]optimizer.Quality, network string, now time.Time, retry bool, protocol string) fleetNode {
+func (f *relayFleet) chooseLocked(nodes []fleetNode, qualities map[string]optimizer.Quality, network string, now time.Time, retry bool, protocol string, voice bool) fleetNode {
 	best := nodes[0]
-	if f.passive != nil {
+	if f.passive != nil || voice {
 		profile := optimizer.WebMedia
 		if protocol == "udp" {
 			profile = optimizer.Game
 		}
+		spread := f.spread
+		if voice {
+			profile = optimizer.Voice
+			spread = optimizer.SpreadConfig{}
+		}
+		scoring := f.spread
+		if voice {
+			scoring.Enabled = true
+		}
 		scores := make([]optimizer.RouteScore, 0, len(nodes))
 		for _, n := range nodes {
-			s := f.spread.ScoredRelay(n.id, qualities[n.id], 1-n.weight)
+			s := scoring.ScoredRelay(n.id, qualities[n.id], 1-n.weight)
 			s.Score += f.passive.Penalty(profile, network, n.id, n.address, now)
 			scores = append(scores, s)
 		}
-		id := f.spread.PreferredRelay(scores)
+		id := spread.PreferredRelay(scores)
 		for _, n := range nodes {
 			if n.id == id {
 				best = n

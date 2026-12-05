@@ -58,6 +58,7 @@ func FailureReason(err error) string {
 
 type SessionFactory func(context.Context) (*Client, error)
 type PoolConfig struct {
+	VoiceRecovered                          *atomic.Uint64
 	UDPResumed                              func()
 	Failover                                *FailoverConfig
 	BeginPassiveRead                        func() func(int64, time.Duration, time.Time)
@@ -352,6 +353,9 @@ func (p *Pool) create(reason string, factory SessionFactory, epoch, token, polic
 	p.creation.begin(start, reason)
 	if p.cfg.UDPResumed != nil {
 		ctx = context.WithValue(ctx, resumePoolKey{}, true)
+	}
+	if p.cfg.VoiceRecovered != nil {
+		ctx = protocol.WithVoice(ctx)
 	}
 	guard := p.admissionGuard
 	permitted := (token == 0 || p.cfg.FleetBudget.priorityValid(token)) && p.fleetCreationCurrentLocked(fleet, policyEpoch)
@@ -684,6 +688,8 @@ func (p *Pool) open(ctx context.Context, dst netip.AddrPort, tcp, probe, singleA
 					burst = p.burstAllowed.Load
 				}
 				dg, err = s.client.openGameUDP(ctx, dst, burst, &token)
+			} else if !probe && protocol.VoiceFlow(ctx) && p.cfg.VoiceRecovered != nil && protocol.VoiceNegotiated(s.client.conn.ConnectionState().TLS.NegotiatedProtocol) {
+				dg, err = s.client.openMediaUDP(ctx, dst, p.burstAllowed.Load, nil, p.cfg.VoiceRecovered)
 			} else if !probe && protocol.GameDatagram(ctx) {
 				dg, err = s.client.openUDP(ctx, dst, p.burstAllowed.Load)
 			} else {

@@ -4,6 +4,7 @@ package transport
 import (
 	"context"
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"github.com/buzzmean/veliq/core/protocol"
@@ -51,16 +52,17 @@ type Client struct {
 	onFailure        func(string)
 }
 type UDPFlow struct {
-	token    protocol.ResumeToken
-	control  chan struct{}
-	burst    *protocol.BurstSender
-	receiver protocol.FlowDelivery
-	client   *Client
-	id       uint32
-	stream   *quic.Stream
-	queue    chan []byte
-	done     chan struct{}
-	once     sync.Once
+	voiceReports bool
+	token        protocol.ResumeToken
+	control      chan struct{}
+	burst        *protocol.BurstSender
+	receiver     protocol.FlowDelivery
+	client       *Client
+	id           uint32
+	stream       *quic.Stream
+	queue        chan []byte
+	done         chan struct{}
+	once         sync.Once
 }
 
 func Dial(ctx context.Context, addr string, t *tls.Config) (*Client, error) {
@@ -118,9 +120,9 @@ func (c *Client) reportFailure(reason string) {
 	}
 }
 func (c *Client) open(ctx context.Context, kind byte, dst netip.AddrPort) (*quic.Stream, uint32, error) {
-	return c.openOptions(ctx, kind, dst, nil, nil)
+	return c.openOptions(ctx, kind, dst, nil, nil, false)
 }
-func (c *Client) openOptions(ctx context.Context, kind byte, dst netip.AddrPort, burst *bool, token *protocol.ResumeToken) (*quic.Stream, uint32, error) {
+func (c *Client) openOptions(ctx context.Context, kind byte, dst netip.AddrPort, burst *bool, token *protocol.ResumeToken, voice bool) (*quic.Stream, uint32, error) {
 	id := c.next.Add(1)
 	if id == 0 {
 		c.Close()
@@ -139,7 +141,13 @@ func (c *Client) openOptions(ctx context.Context, kind byte, dst netip.AddrPort,
 	stop := context.AfterFunc(ctx, func() { s.CancelRead(1); s.CancelWrite(1) })
 	defer stop()
 	phase := "request_write"
-	if e = (protocol.Open{Kind: kind, ID: id, Destination: dst}).WriteGameOpen(s, burst != nil, token); e == nil {
+	open := protocol.Open{Kind: kind, ID: id, Destination: dst}
+	if voice && burst != nil {
+		e = open.WriteVoiceOpen(s)
+	} else {
+		e = open.WriteGameOpen(s, burst != nil, token)
+	}
+	if e == nil {
 		phase = "ack_read"
 		var ack [1]byte
 		_, e = io.ReadFull(s, ack[:])
@@ -185,12 +193,15 @@ func (c *Client) openUDP(ctx context.Context, dst netip.AddrPort, allowed func()
 	return c.openGameUDP(ctx, dst, allowed, nil)
 }
 func (c *Client) openGameUDP(ctx context.Context, dst netip.AddrPort, allowed func() bool, token *protocol.ResumeToken) (*UDPFlow, error) {
+	return c.openMediaUDP(ctx, dst, allowed, token, nil)
+}
+func (c *Client) openMediaUDP(ctx context.Context, dst netip.AddrPort, allowed func() bool, token *protocol.ResumeToken, voice *atomic.Uint64) (*UDPFlow, error) {
 	var negotiated bool
 	var option *bool
 	if allowed != nil && allowed() && protocol.BurstNegotiated(c.conn.ConnectionState().TLS.NegotiatedProtocol) {
 		option = &negotiated
 	}
-	s, id, e := c.openOptions(ctx, protocol.UDP, dst, option, token)
+	s, id, e := c.openOptions(ctx, protocol.UDP, dst, option, token, voice != nil)
 	if e != nil {
 		if c.conn.Context().Err() != nil && !errors.Is(ctx.Err(), context.Canceled) && !telemetry.IsLocal(e) {
 			if reason := c.SessionEndReason(); reason != "authorization_lease_expired" && reason != "device_revoked" {
@@ -206,7 +217,13 @@ func (c *Client) openGameUDP(ctx context.Context, dst netip.AddrPort, allowed fu
 	if negotiated {
 		f.receiver.Recovered = &c.RecoveredPackets
 		f.control = make(chan struct{}, 1)
-		f.burst = protocol.NewBurstSender(func() (uint64, uint64) { s := c.conn.ConnectionStats(); return s.PacketsLost, s.PacketsSent }, allowed, c.conn.SendDatagram)
+		sender := protocol.NewBurstSender
+		if voice != nil {
+			sender = protocol.NewVoiceBurstSender
+			f.receiver.Recovered = voice
+			f.voiceReports = true
+		}
+		f.burst = sender(func() (uint64, uint64) { s := c.conn.ConnectionStats(); return s.PacketsLost, s.PacketsSent }, allowed, c.conn.SendDatagram)
 	}
 	c.mu.Lock()
 	select {
@@ -244,6 +261,24 @@ func (c *Client) openGameUDP(ctx context.Context, dst netip.AddrPort, allowed fu
 		}()
 	}
 	go func() {
+		if f.voiceReports {
+			var frame [8]byte
+			var previous uint64
+			for {
+				if _, err := io.ReadFull(s, frame[:]); err != nil {
+					break
+				}
+				total := binary.BigEndian.Uint64(frame[:])
+				if total < previous {
+					break
+				}
+				voice.Add(total - previous)
+				previous = total
+			}
+			s.CancelRead(0)
+			f.Close()
+			return
+		}
 		var b [1]byte
 		_, err := s.Read(b[:])
 		if token != nil && errors.Is(err, net.ErrClosed) {
@@ -416,7 +451,11 @@ func (f *UDPFlow) Close() error {
 		f.client.mu.Lock()
 		delete(f.client.flows, f.id)
 		f.client.mu.Unlock()
-		f.stream.CancelRead(0)
+		if f.voiceReports {
+			f.stream.SetReadDeadline(time.Now().Add(time.Second))
+		} else {
+			f.stream.CancelRead(0)
+		}
 		f.stream.Close()
 	})
 	return nil

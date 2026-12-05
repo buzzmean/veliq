@@ -349,7 +349,7 @@ func (s *remoteState) apply(ctx context.Context, cfg security.Config) error {
 		node := node
 		factory := s.relayFactory(node.ID, node.Address)
 		if pool := s.clients[node.ID]; pool != nil {
-			if c.gameAntiLoss {
+			if c.gameAntiLoss || c.voiceProtected {
 				pool.SetGameRelayLoad(node.Load)
 			}
 			changed := s.addresses[node.ID] != node.Address
@@ -370,6 +370,9 @@ func (s *remoteState) apply(ctx context.Context, cfg security.Config) error {
 			continue
 		}
 		poolConfig := transport.DefaultPoolConfig()
+		if c.voiceProtected {
+			poolConfig.VoiceRecovered = &c.voiceRecovered
+		}
 		if c.udpResume {
 			poolConfig.UDPResumed = func() { c.udpResumed.Add(1) }
 		}
@@ -402,7 +405,7 @@ func (s *remoteState) apply(ctx context.Context, cfg security.Config) error {
 		s.addresses[node.ID] = node.Address
 		c.Engine.SetRelay(node.ID, pool)
 		c.Engine.SetExactRelay(node.ID, node.Address, pool)
-		if c.gameAntiLoss {
+		if c.gameAntiLoss || c.voiceProtected {
 			pool.SetGameRelayLoad(node.Load)
 		}
 		generation := c.Selector.RegisterTransport(node.ID)

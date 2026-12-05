@@ -87,7 +87,7 @@ func (e *Engine) OpenAdaptiveUDP(ctx context.Context, f Flow, relay string, dead
 	f.Protocol = "udp"
 	a := &AdaptiveUDP{e: e, flow: f, relay: relay, deadline: deadline}
 	implicit := f.PinnedPolicy != nil && f.PinnedPolicy.ImplicitRelay
-	if f.UDPFakePrelude > 0 {
+	if f.UDPFakePrelude > 0 || f.Voice {
 		a.health.lenientReplies = 2
 	}
 	cached := e.udpCached(f, time.Now())

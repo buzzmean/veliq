@@ -58,14 +58,15 @@ type Settings struct {
 }
 type Snapshot struct {
 	*FailoverStatus
-	UDPSessionsResumed   *uint64                          `json:"udp_sessions_resumed,omitempty"`
-	LocalQoS             *routing.QoSStatus               `json:"local_qos,omitempty"`
-	CaptureActive        bool                             `json:"capture_active"`
-	CapturePermitted     bool                             `json:"capture_permitted"`
-	CaptureBlockedReason string                           `json:"capture_blocked_reason,omitempty"`
-	HotAttach            *windowsplatform.HotAttachStatus `json:"hot_attach,omitempty"`
-	RelayTransport       *RelayTransportReadiness         `json:"relay_transport,omitempty"`
-	Version              string                           `json:"version"`
+	VoicePacketsRecovered *uint64                          `json:"voice_packets_recovered,omitempty"`
+	UDPSessionsResumed    *uint64                          `json:"udp_sessions_resumed,omitempty"`
+	LocalQoS              *routing.QoSStatus               `json:"local_qos,omitempty"`
+	CaptureActive         bool                             `json:"capture_active"`
+	CapturePermitted      bool                             `json:"capture_permitted"`
+	CaptureBlockedReason  string                           `json:"capture_blocked_reason,omitempty"`
+	HotAttach             *windowsplatform.HotAttachStatus `json:"hot_attach,omitempty"`
+	RelayTransport        *RelayTransportReadiness         `json:"relay_transport,omitempty"`
+	Version               string                           `json:"version"`
 	// Build is the git commit this binary was built from (plus "+modified" for a dirty tree),
 	// so a stale service or checkout is visible instead of guessed.
 	Build                string                        `json:"build,omitempty"`
@@ -94,6 +95,8 @@ type Snapshot struct {
 type Controller struct {
 	failover          *instantFailover
 	qosLAN            atomic.Pointer[[]netip.Prefix]
+	voiceProtected    bool
+	voiceRecovered    atomic.Uint64
 	udpResume         bool
 	udpResumed        atomic.Uint64
 	gameAntiLoss      bool
@@ -206,6 +209,7 @@ func NewForManifest(ctx context.Context, manifest Manifest) *Controller {
 		c.Engine.BulkDownload = c.bulkDownload
 		c.refreshQoSLAN()
 	}
+	c.voiceProtected = manifest.VoiceAntiRobotingV1
 	c.udpResume = manifest.UDPSessionResumptionV1
 	c.gameAntiLoss = manifest.AdaptiveAntiPacketLossV1
 	c.Selector.SetFlapGuard(optimizer.DefaultFlapGuard())
@@ -735,6 +739,10 @@ func (c *Controller) Snapshot() Snapshot {
 	snapshot := Snapshot{CaptureActive: backend.Ready, CapturePermitted: c.activationNetworkAllowed(), HotAttach: c.hotAttachStatus(), Version: "0.3.0-dev", Build: buildStamp(), Connected: (c.Demo || backend.Ready) && (controlPlaneURL == "" || c.relayConnected()), Optimizing: enabled && (c.Demo || backend.Ready), Demo: c.Demo, Backend: backend, Primary: selection.Primary, Secondary: selection.Secondary, Tertiary: selection.Tertiary, Routes: views, Profiles: c.Profiles.List(), RXBytes: rx, TXBytes: tx, History: history, Flows: flows, Settings: settings, ControlPlane: controlPlaneURL, ActiveApps: apps}
 	if f := c.failover; f != nil {
 		snapshot.FailoverStatus = f.status.Load()
+	}
+	if c.voiceProtected {
+		v := c.voiceRecovered.Load()
+		snapshot.VoicePacketsRecovered = &v
 	}
 	if c.udpResume {
 		v := c.udpResumed.Load()

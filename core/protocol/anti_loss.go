@@ -21,10 +21,10 @@ func BurstALPNs(base []string) []string {
 	return out
 }
 func BurstNegotiated(name string) bool {
-	return strings.HasSuffix(strings.TrimSuffix(withoutResume(name), failoverSuffix), burstSuffix)
+	return strings.HasSuffix(withoutVoice(name), burstSuffix)
 }
 func BaseALPN(name string) string {
-	return strings.TrimSuffix(strings.TrimSuffix(withoutResume(name), failoverSuffix), burstSuffix)
+	return strings.TrimSuffix(withoutVoice(name), burstSuffix)
 }
 
 const ProtectedAck byte = 0xa1
@@ -105,13 +105,25 @@ type trigger struct {
 }
 
 func (t *trigger) active(now time.Time, lost, sent uint64) bool {
-	if !t.initialized || now.Sub(t.last) > 3*time.Second || lost < t.lost || sent < t.sent {
+	return t.sample(now, lost, sent, false)
+}
+func (t *trigger) sample(now time.Time, lost, sent uint64, voice bool) bool {
+	if voice {
+		if t.initialized && now.Sub(t.last) <= 2*time.Second && lost > t.lost && sent >= t.sent {
+			t.until = now.Add(10 * time.Second)
+		}
+		t.initialized = true
+		t.last, t.lost, t.sent = now, lost, sent
+		return now.Before(t.until)
+	}
+	window, duration := 3*time.Second, 12*time.Second
+	if !t.initialized || now.Sub(t.last) > window || lost < t.lost || sent < t.sent {
 		t.initialized = true
 		t.last = now
 		t.lost = lost
 		t.sent = sent
 	} else if n, total := lost-t.lost, sent-t.sent; n >= 2 || total >= 64 && float64(n) >= .015*float64(total) {
-		t.until = now.Add(12 * time.Second)
+		t.until = now.Add(duration)
 		t.last = now
 		t.lost = lost
 		t.sent = sent
@@ -124,6 +136,7 @@ type queuedCopy struct {
 	frame []byte
 }
 type BurstSender struct {
+	voice    bool
 	mu       sync.Mutex
 	trigger  trigger
 	seq      uint32
@@ -140,6 +153,11 @@ type BurstSender struct {
 func NewBurstSender(stats func() (uint64, uint64), allowed func() bool, send func([]byte) error) *BurstSender {
 	return &BurstSender{stats: stats, allowed: allowed, send: send}
 }
+func NewVoiceBurstSender(stats func() (uint64, uint64), allowed func() bool, send func([]byte) error) *BurstSender {
+	s := NewBurstSender(stats, allowed, send)
+	s.voice = true
+	return s
+}
 func (s *BurstSender) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -152,7 +170,7 @@ func (s *BurstSender) Close() {
 
 // Try отправляет оригинал синхронно. Только отложенная копия попадает в очередь.
 func (s *BurstSender) Try(id uint32, p []byte) (bool, error) {
-	if len(p)+BurstHeader > BurstMax {
+	if len(p)+BurstHeader > BurstMax || s.voice && len(p) >= 400 {
 		return false, nil
 	}
 	now := time.Now()
@@ -166,7 +184,7 @@ func (s *BurstSender) Try(id uint32, p []byte) (bool, error) {
 	}
 	if now.Sub(s.lastPoll) >= 50*time.Millisecond {
 		lost, sent := s.stats()
-		s.active = s.trigger.active(now, lost, sent)
+		s.active = s.trigger.sample(now, lost, sent, s.voice)
 		s.lastPoll = now
 	}
 	if !s.active {
@@ -241,12 +259,22 @@ func (w *BurstWindow) Undelivered(seq uint32) {
 // Уже отправленная копия становится доказанным восстановлением после выхода
 // номера из окна либо закрытия потока, если оригинал так и не был принят.
 type FlowDelivery struct {
-	mu        sync.Mutex
-	window    BurstWindow
-	closed    bool
-	Recovered *atomic.Uint64
+	mu              sync.Mutex
+	window          BurstWindow
+	closed          bool
+	Recovered       *atomic.Uint64
+	ReportRecovered func(uint64)
 }
 
+func (d *FlowDelivery) addRecovered(n uint64) {
+	if n == 0 {
+		return
+	}
+	d.Recovered.Add(n)
+	if d.ReportRecovered != nil {
+		d.ReportRecovered(n)
+	}
+}
 func (d *FlowDelivery) Deliver(seq uint32, dup bool, forward func() bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -254,9 +282,7 @@ func (d *FlowDelivery) Deliver(seq uint32, dup bool, forward func() bool) {
 		return
 	}
 	ok, n := d.window.Accept(seq, dup)
-	if n > 0 {
-		d.Recovered.Add(n)
-	}
+	d.addRecovered(n)
 	if ok && !forward() {
 		d.window.Undelivered(seq)
 	}
@@ -265,7 +291,7 @@ func (d *FlowDelivery) Close() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if !d.closed && d.Recovered != nil {
-		d.Recovered.Add(bits128(d.window.pending))
+		d.addRecovered(bits128(d.window.pending))
 		d.closed = true
 	}
 }

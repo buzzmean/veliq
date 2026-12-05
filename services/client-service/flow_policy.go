@@ -246,8 +246,15 @@ func (c *Controller) evaluateFlow(p profiles.Profile, id wp.ProcessIdentity, t w
 	if browserAuto(p) {
 		return applyFlowResult(p, d, c.browserFlow(p, id, t, domain, network), network, c.Local)
 	}
+	preset := presetFor(p)
+	teamspeak := false
+	if c.voiceProtected && t.Protocol == "udp" && t.Destination.Port() >= 1024 {
+		name := path.Base(strings.ToLower(strings.ReplaceAll(id.Path, "\\", "/")))
+		teamspeak = preset == "teamspeak" || name == "ts3client_win64.exe" || name == "ts3client_win32.exe" || name == "teamspeak.exe"
+		d.Flow.Voice = preset == "discord" || teamspeak
+	}
 	result, matched := flowpolicy.Evaluate(p.Rules, flowpolicy.Input{Protocol: t.Protocol, Destination: t.Destination, Domain: domain, Network: network})
-	if !matched && p.Mode == profiles.Auto && !relayFirstPreset(presetFor(p)) && presetFor(p) != "discord" && domain != "" {
+	if !matched && p.Mode == profiles.Auto && !relayFirstPreset(preset) && preset != "discord" && domain != "" {
 		target := domain
 		if learned, ok := c.AutoLearned.Lookup(c.learnKey(p, network, t.Protocol, target, t.Destination.Port()), time.Now()); ok {
 			if automaticRelayAllowed(p) || learned.Action != flowpolicy.Relay && learned.Action != flowpolicy.RelayRequired {
@@ -270,9 +277,12 @@ func (c *Controller) evaluateFlow(p profiles.Profile, id wp.ProcessIdentity, t w
 		if relay == "" {
 			relay = "VPS-01"
 		}
-		switch preset := presetFor(p); {
+		switch {
 		case relayFirstPreset(preset):
 			result = flowpolicy.Result{Action: flowpolicy.RelayRequired, RelayID: relay, Fallback: flowpolicy.Required, Reason: relayFirstReason(preset), Source: "preset"}
+			matched = true
+		case teamspeak:
+			result = flowpolicy.Result{Action: flowpolicy.Direct, RelayID: relay, Fallback: flowpolicy.FlowRelay, Reason: "TeamSpeak UDP: проверка прямого пути", Source: "preset"}
 			matched = true
 		case preset == "discord":
 			result = flowpolicy.Result{Action: flowpolicy.RelayRequired, RelayID: relay, Fallback: flowpolicy.Required, Reason: "Discord control/update consistent egress", Source: "preset"}
@@ -302,7 +312,12 @@ func (c *Controller) evaluateFlow(p profiles.Profile, id wp.ProcessIdentity, t w
 		}
 		d.BlockOnFailure = result.Fallback == flowpolicy.Required || result.Fallback == flowpolicy.FailBlock
 		d.ProbeDirect = result.Fallback == flowpolicy.FlowRelay
-		if d.ProbeDirect && result.Source == "preset" && presetFor(p) == "discord" && t.Protocol == "udp" {
+		if d.Flow.Voice && d.ProbeDirect && result.Source == "preset" && p.RelayID == "" && network != "" && (!c.fleet.Enabled() || !c.fleet.ManagesFlow(d.Flow)) {
+			if best := c.Selector.BestVoiceRelay(time.Now(), network); best.RouteID != "" {
+				d.Policy.RelayID = best.RouteID
+			}
+		}
+		if !d.Flow.Voice && d.ProbeDirect && result.Source == "preset" && preset == "discord" && t.Protocol == "udp" {
 			// Flowseal Discord voice: fake x6 before each of the first two datagrams
 			// on the DIRECT socket; adaptive health still falls back to relay.
 			d.Flow.UDPFakePrelude, d.Flow.UDPFakeCutoff = discordVoiceFakeRepeats, discordVoiceFakeCutoff

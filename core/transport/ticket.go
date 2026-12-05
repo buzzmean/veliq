@@ -79,8 +79,11 @@ func TicketNetworkFailure(err error) bool {
 func dialWithTicket(ctx context.Context, addr string, t *tls.Config, ticket []byte, pathDial func(context.Context, *tls.Config) (*quic.Conn, error)) (*Client, error) {
 	cfg := t.Clone()
 	cfg.NextProtos = []string{protocol.LeaseALPN, protocol.TicketALPN}
-	if protocol.GameDatagram(ctx) {
+	if protocol.GameDatagram(ctx) || protocol.VoiceFlow(ctx) {
 		cfg.NextProtos = protocol.BurstALPNs(cfg.NextProtos)
+	}
+	if protocol.VoiceFlow(ctx) {
+		cfg.NextProtos = protocol.VoiceALPNs(cfg.NextProtos)
 	}
 	if _, ok := ctx.Value(pathOptionsKey{}).(pathOptions); ok {
 		cfg.NextProtos = protocol.FailoverALPNs(cfg.NextProtos)

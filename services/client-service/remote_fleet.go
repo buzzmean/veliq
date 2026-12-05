@@ -175,6 +175,9 @@ func (s *remoteState) applyFleetPolicy(policy security.FleetPolicy, now time.Tim
 		entry := chosen[node.id]
 		if entry.pool == nil {
 			cfg := transport.DefaultPoolConfig()
+			if s.controller.voiceProtected {
+				cfg.VoiceRecovered = &s.controller.voiceRecovered
+			}
 			if s.controller.udpResume {
 				cfg.UDPResumed = func() { s.controller.udpResumed.Add(1) }
 			}
@@ -196,7 +199,7 @@ func (s *remoteState) applyFleetPolicy(policy security.FleetPolicy, now time.Tim
 			created = append(created, pool)
 			entry = remoteFleetPool{address: node.address, pool: pool, owned: true}
 		}
-		if s.controller.gameAntiLoss {
+		if s.controller.gameAntiLoss || s.controller.voiceProtected {
 			entry.pool.SetGameRelayLoad(1 - node.weight)
 		}
 		node.pool = entry.pool

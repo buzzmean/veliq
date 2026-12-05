@@ -320,9 +320,15 @@ func (s *RouteSelector) RecentReply(now time.Time, network string) bool {
 // BestRelay выбирает только среди свежих измерений релеев текущей сети.
 // Выбор для одного домена не меняет общий маршрут и состояние FlapGuard.
 func (s *RouteSelector) BestRelay(now time.Time, network string, spread SpreadConfig) RouteMeasurement {
+	return s.bestRelayProfile(now, network, spread, s.TrafficProfile)
+}
+func (s *RouteSelector) BestVoiceRelay(now time.Time, network string) RouteMeasurement {
+	return s.bestRelayProfile(now, network, SpreadConfig{}, Voice)
+}
+func (s *RouteSelector) bestRelayProfile(now time.Time, network string, spread SpreadConfig, profile TrafficProfile) RouteMeasurement {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ranked := s.rankedLocked(now, network, true, spread.Enabled)
+	ranked := s.rankedLocked(now, network, true, spread.Enabled || profile == Voice, profile)
 	id := spread.preferred(ranked)
 	for _, r := range ranked {
 		if r.ID == id {
@@ -340,7 +346,7 @@ func (cfg SpreadConfig) PreferredRelay(candidates []RouteScore) string {
 	sortRouteScores(candidates)
 	return cfg.preferred(candidates)
 }
-func (s *RouteSelector) rankedLocked(now time.Time, network string, relaysOnly, spread bool) []RouteScore {
+func (s *RouteSelector) rankedLocked(now time.Time, network string, relaysOnly, spread bool, profile TrafficProfile) []RouteScore {
 	ranked := make([]RouteScore, 0, len(s.measurements))
 	for id, m := range s.measurements {
 		if relaysOnly && (id == Direct || !m.Available || m.Network != network) {
@@ -354,7 +360,7 @@ func (s *RouteSelector) rankedLocked(now time.Time, network string, relaysOnly, 
 		if id != Direct && s.Passive != nil {
 			metrics := s.Passive.Metrics(m.Network, id, m.RouteAddress, now)
 			m.PassiveMetrics = &metrics
-			v += metrics.penalty(s.TrafficProfile)
+			v += metrics.penalty(profile)
 		}
 		if !math.IsInf(v, 1) {
 			ranked = append(ranked, RouteScore{id, v, m})
@@ -377,7 +383,7 @@ func (s *RouteSelector) Select(now time.Time) Selection {
 	if s.since.IsZero() {
 		s.since = now
 	}
-	ranked := s.rankedLocked(now, "", false, s.spread.Enabled)
+	ranked := s.rankedLocked(now, "", false, s.spread.Enabled, s.TrafficProfile)
 	out := Selection{Primary: s.current, Ranked: ranked}
 	currentScore := math.Inf(1)
 	for _, r := range ranked {

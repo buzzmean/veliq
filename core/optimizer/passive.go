@@ -11,6 +11,7 @@ type TrafficProfile uint8
 const (
 	WebMedia TrafficProfile = iota
 	Game
+	Voice
 )
 
 type relayKey struct{ id, address string }
@@ -178,7 +179,7 @@ func (t *RelayQuality) Metrics(network, id, address string, now time.Time) Passi
 	return m
 }
 func (m PassiveMetrics) penalty(profile TrafficProfile) float64 {
-	if profile == Game {
+	if profile == Game || profile == Voice {
 		return 3*m.JitterMS + m.StallPenalty
 	}
 	return 2*m.JitterMS + m.StallPenalty + 65*math.Max(0, 1-m.ObservedThroughputBPS/25e6)*m.rateConfidence

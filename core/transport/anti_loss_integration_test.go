@@ -13,6 +13,7 @@ import (
 	"github.com/buzzmean/veliq/tools/labcert"
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -82,12 +83,22 @@ func TestAntiLossRelayCompatibility(t *testing.T) {
 	}
 }
 
-func TestAntiLossEncryptedLink(t *testing.T) {
+func TestAntiLossEncryptedLink(t *testing.T) { testBurstLink(t, false) }
+func TestVoiceEncryptedLink(t *testing.T)    { testBurstLink(t, true) }
+func testBurstLink(t *testing.T, voice bool) {
 	st, ct, err := labcert.Pair()
 	if err != nil {
 		t.Fatal(err)
 	}
 	ct.NextProtos = protocol.BurstALPNs(ct.NextProtos)
+	var voiceRecovered atomic.Uint64
+	cfg := transport.DefaultPoolConfig()
+	size, every := 4, uint32(20)
+	if voice {
+		ct.NextProtos = protocol.VoiceALPNs(ct.NextProtos)
+		cfg.VoiceRecovered = &voiceRecovered
+		size, every = 160, 40
+	}
 	r, err := relay.Listen("127.0.0.1:0", relay.Config{TLS: st, AdaptiveAntiPacketLossV1: true, Allow: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}})
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +107,7 @@ func TestAntiLossEncryptedLink(t *testing.T) {
 	bridge := newPathBridge(t, r.Addr().(*net.UDPAddr))
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	pool, err := transport.NewPool(ctx, transport.DefaultPoolConfig(), func(ctx context.Context) (*transport.Client, error) {
+	pool, err := transport.NewPool(ctx, cfg, func(ctx context.Context) (*transport.Client, error) {
 		return transport.Dial(ctx, bridge.gate.LocalAddr().String(), ct)
 	})
 	if err != nil {
@@ -109,7 +120,11 @@ func TestAntiLossEncryptedLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer origin.Close()
-	d, err := pool.OpenDatagram(protocol.WithGameDatagram(ctx), origin.LocalAddr().(*net.UDPAddr).AddrPort())
+	op := protocol.WithGameDatagram(ctx)
+	if voice {
+		op = protocol.WithVoice(ctx)
+	}
+	d, err := pool.OpenDatagram(op, origin.LocalAddr().(*net.UDPAddr).AddrPort())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,8 +132,8 @@ func TestAntiLossEncryptedLink(t *testing.T) {
 	if !d.(interface{ AntiLossNegotiated() bool }).AntiLossNegotiated() {
 		t.Fatal("нет согласования")
 	}
-	bridge.dropEvery.Store(20)
-	bridge.dropReplyEvery.Store(20)
+	bridge.dropEvery.Store(every)
+	bridge.dropReplyEvery.Store(every)
 	replies := make(chan map[uint32]int, 1)
 	read, stop := context.WithCancel(ctx)
 	defer stop()
@@ -129,7 +144,7 @@ func TestAntiLossEncryptedLink(t *testing.T) {
 			if err != nil {
 				break
 			}
-			if len(b) == 4 {
+			if len(b) == size {
 				seen[binary.BigEndian.Uint32(b)]++
 			}
 		}
@@ -140,21 +155,21 @@ func TestAntiLossEncryptedLink(t *testing.T) {
 	done := make(chan map[uint32]int, 1)
 	go func() {
 		seen := make(map[uint32]int)
-		var b [64]byte
+		b := make([]byte, size)
 		for {
 			n, peer, err := origin.ReadFromUDP(b[:])
 			if err != nil {
 				break
 			}
-			if n == 4 {
+			if n == size {
 				seen[binary.BigEndian.Uint32(b[:4])]++
 				_, _ = origin.WriteToUDP(b[:n], peer)
 			}
 		}
 		done <- seen
 	}()
+	b := make([]byte, size)
 	for i := range packets {
-		var b [4]byte
 		binary.BigEndian.PutUint32(b[:], uint32(i))
 		if err := d.Send(b[:]); err != nil {
 			t.Fatal(err)
@@ -181,12 +196,21 @@ func TestAntiLossEncryptedLink(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	down := pool.Snapshot().RecoveredPackets
-	t.Logf("игровой клиент: %d/%d уникальных ответов, recovered_packets=%d", len(returned), len(seen), down)
+	if voice {
+		if down != 0 || r.Metrics.RecoveredPackets.Load() != 0 {
+			t.Fatal("голос попал в игровые счётчики")
+		}
+		down = voiceRecovered.Load()
+	}
+	t.Logf("Клиент получил %d/%d уникальных ответов; счётчик восстановлений службы %d", len(returned), len(seen), down)
 	if len(returned) < len(seen)-20 || down == 0 {
 		t.Fatal("защита обратного направления")
 	}
 	recovered := r.Metrics.RecoveredPackets.Load()
-	t.Logf("игровой UDP-сокет: %d/%d уникальных, recovered_packets=%d", len(seen), packets, recovered)
+	if voice {
+		recovered = r.Metrics.VoicePacketsRecovered.Load()
+	}
+	t.Logf("UDP-сервер получил %d/%d уникальных пакетов; восстановлено релеем %d", len(seen), packets, recovered)
 	if len(seen) < 980 || recovered == 0 {
 		t.Fatal("недостаточная доставка")
 	}

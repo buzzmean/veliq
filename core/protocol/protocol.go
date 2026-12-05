@@ -28,6 +28,10 @@ func (o Open) WriteOptions(w io.Writer, burst bool) error {
 	return o.WriteGameOpen(w, burst, nil)
 }
 func (o Open) WriteGameOpen(w io.Writer, burst bool, token *ResumeToken) error {
+	return o.writeOpen(w, burst, token, false)
+}
+func (o Open) WriteVoiceOpen(w io.Writer) error { return o.writeOpen(w, true, nil, true) }
+func (o Open) writeOpen(w io.Writer, burst bool, token *ResumeToken, voice bool) error {
 	if (o.Kind != UDP && o.Kind != TCP) || o.ID == 0 || !o.Destination.IsValid() || o.Destination.Port() == 0 || o.Destination.Addr().Zone() != "" {
 		return ErrFrame
 	}
@@ -40,6 +44,12 @@ func (o Open) WriteGameOpen(w io.Writer, burst bool, token *ResumeToken) error {
 	binary.BigEndian.PutUint16(b[22:], o.Destination.Port())
 	if burst && o.Kind == UDP {
 		b[1] = UDP | 0x80
+	}
+	if voice {
+		if o.Kind != UDP {
+			return ErrFrame
+		}
+		b[1] |= 0x20
 	}
 	if token != nil {
 		if o.Kind != UDP {
@@ -64,9 +74,18 @@ func ReadOpenOptions(r io.Reader, burst *bool) (Open, error) {
 	return ReadGameOpen(r, burst, nil, nil)
 }
 func ReadGameOpen(r io.Reader, burst *bool, resume *bool, token *ResumeToken) (Open, error) {
+	return ReadMediaOpen(r, burst, resume, token, nil)
+}
+func ReadMediaOpen(r io.Reader, burst, resume *bool, token *ResumeToken, voice *bool) (Open, error) {
 	var b [OpenSize]byte
 	if _, e := io.ReadFull(r, b[:]); e != nil {
 		return Open{}, e
+	}
+	if voice != nil {
+		*voice = b[1] == UDP|0x80|0x20
+		if *voice {
+			b[1] &^= 0x20
+		}
 	}
 	if resume != nil {
 		*resume = false

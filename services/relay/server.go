@@ -59,6 +59,7 @@ type UpstreamDialFailure struct {
 }
 
 type Metrics struct {
+	VoicePacketsRecovered                                                            atomic.Uint64
 	RecoveredPackets                                                                 atomic.Uint64
 	LastUpstreamDialFailure                                                          atomic.Pointer[UpstreamDialFailure]
 	OpenRejected                                                                     [8]atomic.Uint64
@@ -142,7 +143,7 @@ func Listen(addr string, c Config) (*Server, error) {
 	}
 	if c.AdaptiveAntiPacketLossV1 {
 		c.TLS = c.TLS.Clone()
-		c.TLS.NextProtos = protocol.BurstALPNs(c.TLS.NextProtos)
+		c.TLS.NextProtos = protocol.VoiceALPNs(protocol.BurstALPNs(c.TLS.NextProtos))
 	}
 	if c.TicketVerifier != nil {
 		c.TLS.NextProtos = protocol.FailoverALPNs(c.TLS.NextProtos)
@@ -252,6 +253,7 @@ func (s *Server) allowed(a netip.Addr) bool {
 var reserved = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2001::/23"), netip.MustParsePrefix("3fff::/20"), netip.MustParsePrefix("192.88.99.0/24"), netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("2002::/16")}
 
 type flow struct {
+	voiceReport *voiceReport
 	replies     chan gameReply
 	stopReplies chan struct{}
 	session     *session
@@ -286,7 +288,11 @@ func (f *flow) close() {
 			f.tcp.Close()
 		}
 		f.stream.CancelRead(0)
-		f.stream.Close()
+		if f.voiceReport != nil {
+			close(f.voiceReport.done)
+		} else {
+			f.stream.Close()
+		}
 	})
 }
 
@@ -364,7 +370,12 @@ func (x *session) open(s *quic.Stream) {
 	if x.server.resume != nil && protocol.ResumeNegotiated(x.conn.ConnectionState().TLS.NegotiatedProtocol) {
 		resumeOption = &resumable
 	}
-	o, e := protocol.ReadGameOpen(s, option, resumeOption, &token)
+	var voice bool
+	var voiceOption *bool
+	if option != nil && protocol.VoiceNegotiated(x.conn.ConnectionState().TLS.NegotiatedProtocol) {
+		voiceOption = &voice
+	}
+	o, e := protocol.ReadMediaOpen(s, option, resumeOption, &token, voiceOption)
 	if e != nil {
 		s.CancelRead(1)
 		s.CancelWrite(1)
@@ -473,7 +484,16 @@ func (x *session) open(s *quic.Stream) {
 		if wantsBurst && x.server.config.AdaptiveAntiPacketLossV1 {
 			f.receiver.Recovered = &x.server.Metrics.RecoveredPackets
 			f.peerAllowed.Store(true)
-			f.burst = protocol.NewBurstSender(func() (uint64, uint64) {
+			sender := protocol.NewBurstSender
+			if voice {
+				sender = protocol.NewVoiceBurstSender
+				f.receiver.Recovered = &x.server.Metrics.VoicePacketsRecovered
+				f.voiceReport = newVoiceReport()
+				f.receiver.ReportRecovered = f.voiceReport.add
+				x.wg.Add(1)
+				go func() { defer x.wg.Done(); f.voiceReport.run(s) }()
+			}
+			f.burst = sender(func() (uint64, uint64) {
 				stats := x.conn.ConnectionStats()
 				return stats.PacketsLost, stats.PacketsSent
 			}, func() bool {
@@ -516,6 +536,9 @@ func (x *session) open(s *quic.Stream) {
 		return
 	}
 	s.SetDeadline(time.Time{})
+	if f.voiceReport != nil {
+		close(f.voiceReport.ready)
+	}
 	if o.Kind == protocol.UDP {
 		done := make(chan struct{})
 		if resumable {
@@ -802,6 +825,7 @@ func (s *Server) Handler() http.Handler {
 			fmt.Fprintf(w, "neexitlag_open_rejected_total{reason=%q} %d\n", protocol.OpenRejection(code), s.Metrics.OpenRejected[code].Load())
 		}
 		fmt.Fprintf(w, "neexitlag_lease_renewals_total %d\nneexitlag_lease_renewal_rejected_total %d\nneexitlag_lease_expiries_total %d\nneexitlag_revocations_total %d\n", s.Metrics.Renewals.Load(), s.Metrics.RenewalRejected.Load(), s.Metrics.LeaseExpiries.Load(), s.Metrics.Revocations.Load())
+		fmt.Fprintf(w, "veliq_voice_packets_recovered_total %d\n", s.Metrics.VoicePacketsRecovered.Load())
 		fmt.Fprintf(w, "veliq_recovered_packets_total %d\n", s.Metrics.RecoveredPackets.Load())
 		fmt.Fprintf(w, "neexitlag_relay_health 1\nneexitlag_active_sessions %d\nneexitlag_active_flows %d\nneexitlag_udp_packets_total %d\nneexitlag_tcp_connections_total %d\nneexitlag_rx_bytes_total %d\nneexitlag_tx_bytes_total %d\nneexitlag_packet_drops_total %d\nneexitlag_rejected_flows_total %d\nneexitlag_auth_failures_total %d\n", s.Metrics.Sessions.Load(), s.Metrics.Flows.Load(), s.Metrics.UDPPackets.Load(), s.Metrics.TCPConnections.Load(), s.Metrics.RXBytes.Load(), s.Metrics.TXBytes.Load(), s.Metrics.Drops.Load(), s.Metrics.RejectedFlows.Load(), s.Metrics.AuthFailures.Load())
 		if gate := s.config.Fleet; gate != nil || s.config.FleetObserve {
