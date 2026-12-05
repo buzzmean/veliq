@@ -45,7 +45,10 @@ func (c *Controller) autopilotOrigin(cur profilesResult, q browserproxy.Request)
 	}
 	origin := c.browserOriginPolicy(host)
 	_, explicit := flowpolicy.Evaluate(cur.profile.Rules, flowpolicy.Input{Protocol: "tcp", Domain: host, Destination: netip.AddrPortFrom(netip.IPv4Unspecified(), q.Port), Network: cur.network})
-	return !explicit && !origin.Protected && origin.Kind != "RELAY"
+	// Classified DPI origins have a dedicated DIRECT/LOCAL/relay ladder.
+	// The generic first-flight watcher requires independent WAN measurements
+	// and can close a fresh CONNECT before that ladder ever sees the request.
+	return !explicit && !origin.Protected && origin.Kind != "RELAY" && origin.Kind != "DPI"
 }
 func (c *Controller) autopilotPlanAllowed(cur profilesResult, q browserproxy.Request, p browserproxy.Plan) bool {
 	if !c.autopilotOrigin(cur, q) || !p.Enabled || p.Network != cur.network || p.Policy.Action == flowpolicy.Block || p.YouTubeLocalGeneration != 0 {

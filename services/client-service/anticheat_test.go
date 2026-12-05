@@ -133,6 +133,22 @@ func TestAntiCheatCooldown(t *testing.T) {
 		t.Fatal(a.view.Load())
 	}
 }
+
+func TestAntiCheatRepeatedWarzonePoll(t *testing.T) {
+	c, b, unloads := safeFixture(t, true)
+	for range 3 {
+		c.antiCheat.observe(c, time.Now(), []string{"cod.exe"}, nil)
+	}
+	if unloads.Load() != 1 || b.stops.Load() != 1 || !c.Snapshot().AntiCheat.Unloaded {
+		t.Fatal("expected one capture teardown per suspension")
+	}
+}
+
+func TestAntiCheatStopPanicIsReported(t *testing.T) {
+	if err := stopForAntiCheat(func() error { panic("backend close failed") }); err == nil {
+		t.Fatal("teardown panic reported as success")
+	}
+}
 func TestAntiCheatStrict(t *testing.T) {
 	c, b, calls := safeFixture(t, true)
 	id := wp.ProcessIdentity{PID: 11, CreationTime: 8, Path: `C:\Games\sample.exe`}

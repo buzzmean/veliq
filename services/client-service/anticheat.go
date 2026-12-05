@@ -103,6 +103,11 @@ func (a *antiCheat) observe(c *Controller, now time.Time, names []string, scanEr
 	}
 	if hard != "" {
 		a.clearSince = time.Time{}
+		if old.Unloaded {
+			old.Trigger = hard
+			a.publish(old)
+			return
+		}
 		if !a.suspended {
 			a.wanted = a.wanted || c.Backend.Status().Ready
 			a.suspended = true
@@ -111,7 +116,7 @@ func (a *antiCheat) observe(c *Controller, now time.Time, names []string, scanEr
 		if !old.Suspended {
 			a.publish(state)
 		}
-		if err := c.Backend.Stop(); err != nil {
+		if err := stopForAntiCheat(c.Backend.Stop); err != nil {
 			state.Error = "CAPTURE_STOP_FAILED"
 		} else if err := a.unload(c.ctx); err != nil {
 			state.Error = "DRIVER_STOP_UNCONFIRMED"
@@ -166,6 +171,17 @@ func (a *antiCheat) observe(c *Controller, now time.Time, names []string, scanEr
 		a.refresh = false
 		a.wanted = false
 	}
+}
+
+// Keep the control plane and user-mode proxy available on a Go-level
+// backend teardown failure. An unconfirmed stop must never authorize unload.
+func stopForAntiCheat(stop func() error) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.New("capture backend panicked during stop")
+		}
+	}()
+	return stop()
 }
 
 func (c *Controller) startCapture(classify wp.Classifier, deferDuringPause bool) error {

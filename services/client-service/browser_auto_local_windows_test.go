@@ -159,6 +159,17 @@ func TestBrowserAutoLocalBeforeRelay(t *testing.T) {
 	}
 }
 
+func TestYouTubeConnectUsesClassifiedLadderWithAutopilot(t *testing.T) {
+	c, cur, q, _ := browserAutoLocalFixture(t)
+	c.autopilot = newDomainRoutes()
+	c.BrowserResolver = continuityResolver(t, [4]byte{93, 184, 215, 14})
+	q.Host = "www.youtube.com"
+	p, err := c.browserPlan(context.Background(), q)
+	if err != nil || p.Autopilot || p.Probe != "YOUTUBE_LOCAL_LADDER" || !c.browserAutoLocalEligible(cur, q, p) {
+		t.Fatalf("YouTube selected probe %q, policy %v, error %v", p.Probe, p.Policy, err)
+	}
+}
+
 func TestBrowserAutoLocalBusyDoesNotAuthorizeRelay(t *testing.T) {
 	c, cur, q, p := browserAutoLocalFixture(t)
 	r := c.browser.youtube

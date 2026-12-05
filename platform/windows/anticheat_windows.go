@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unsafe"
@@ -57,15 +58,10 @@ func StopCaptureDriver(ctx context.Context, f DriverFiles) error {
 	if st.State == svc.Stopped {
 		return nil
 	}
-	// QueryServiceConfig ограничена 8 КиБ. Дополнительные параметры
-	// пользовательских служб для драйвера ядра не требуются.
-	var buf [8192]byte
-	cfg := (*windows.QUERY_SERVICE_CONFIG)(unsafe.Pointer(&buf[0]))
-	var needed uint32
-	if err = windows.QueryServiceConfig(h, cfg, uint32(len(buf)), &needed); err != nil {
+	serviceType, image, err := captureServiceImage(h)
+	if err != nil {
 		return err
 	}
-	image := strings.TrimPrefix(strings.Trim(windows.UTF16PtrToString(cfg.BinaryPathName), "\""), `\??\`)
 	want, err := os.Stat(filepath.Join(f.Directory, "WinDivert64.sys"))
 	if err != nil {
 		return err
@@ -74,7 +70,7 @@ func StopCaptureDriver(ctx context.Context, f DriverFiles) error {
 	if err != nil {
 		return err
 	}
-	if cfg.ServiceType != windows.SERVICE_KERNEL_DRIVER || !filepath.IsAbs(f.Directory) || !os.SameFile(want, actual) {
+	if serviceType != windows.SERVICE_KERNEL_DRIVER || !filepath.IsAbs(f.Directory) || !os.SameFile(want, actual) {
 		return errors.New("чужой образ WinDivert")
 	}
 	if st.State != svc.StopPending {
@@ -100,4 +96,22 @@ func StopCaptureDriver(ctx context.Context, f DriverFiles) error {
 		case <-t.C:
 		}
 	}
+}
+
+func captureServiceImage(h windows.Handle) (uint32, string, error) {
+	// QueryServiceConfig ограничена 8 КиБ. Дополнительные параметры
+	// пользовательских служб для драйвера ядра не требуются.
+	// QueryServiceConfigW writes a pointer-aligned struct and absolute pointers
+	// into the same allocation. Keep that allocation aligned and stationary.
+	var buf [8192 / unsafe.Sizeof(uintptr(0))]uintptr
+	var pin runtime.Pinner
+	pin.Pin(&buf[0])
+	defer pin.Unpin()
+	cfg := (*windows.QUERY_SERVICE_CONFIG)(unsafe.Pointer(&buf[0]))
+	var needed uint32
+	if err := windows.QueryServiceConfig(h, cfg, uint32(unsafe.Sizeof(buf)), &needed); err != nil {
+		return 0, "", err
+	}
+	image := strings.TrimPrefix(strings.Trim(windows.UTF16PtrToString(cfg.BinaryPathName), "\""), `\??\`)
+	return cfg.ServiceType, image, nil
 }
