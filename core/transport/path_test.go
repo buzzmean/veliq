@@ -24,6 +24,7 @@ import (
 // the first path alive during validation and silently blackhole it afterwards.
 // The existing authenticated relay still opens and owns both origin sockets.
 type pathBridge struct {
+	nextRelay                  atomic.Pointer[net.UDPAddr]
 	moveIP                     atomic.Bool
 	lostReplies                atomic.Int32
 	dropAll                    atomic.Bool
@@ -84,7 +85,11 @@ func newPathBridge(t *testing.T, dst *net.UDPAddr) *pathBridge {
 				}
 			}
 			if upstream == nil {
-				upstream, err = net.DialUDP("udp4", bind, dst)
+				target := dst
+				if replacement := b.nextRelay.Load(); replacement != nil {
+					target = replacement
+				}
+				upstream, err = net.DialUDP("udp4", bind, target)
 				if err != nil {
 					t.Error(err)
 					return

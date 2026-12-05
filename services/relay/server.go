@@ -24,6 +24,7 @@ import (
 )
 
 type Config struct {
+	UDPSessionResumptionV1   bool
 	AdaptiveAntiPacketLossV1 bool
 	TLS                      *tls.Config
 	MaxSessions, MaxFlows    int
@@ -68,6 +69,7 @@ type Metrics struct {
 	LocalDrops                                                                       telemetry.Counters
 }
 type Server struct {
+	resume      *udpRegistry
 	Traffic     func() []traffic.MonthRow
 	listener    *quic.Listener
 	config      Config
@@ -145,11 +147,19 @@ func Listen(addr string, c Config) (*Server, error) {
 	if c.TicketVerifier != nil {
 		c.TLS.NextProtos = protocol.FailoverALPNs(c.TLS.NextProtos)
 	}
+	var registry *udpRegistry
+	if c.UDPSessionResumptionV1 {
+		if c.TicketVerifier == nil {
+			return nil, errors.New("для возобновления UDP требуется проверка тикетов")
+		}
+		c.TLS.NextProtos = protocol.ResumeALPNs(c.TLS.NextProtos)
+		registry = newRegistry(10*time.Second, 256)
+	}
 	l, e := quic.ListenAddr(addr, c.TLS, q)
 	if e != nil {
 		return nil, e
 	}
-	s := &Server{listener: l, config: c, sem: make(chan struct{}, c.MaxSessions), connections: make(map[*quic.Conn]struct{}), done: make(chan struct{})}
+	s := &Server{resume: registry, listener: l, config: c, sem: make(chan struct{}, c.MaxSessions), connections: make(map[*quic.Conn]struct{}), done: make(chan struct{})}
 	s.wg.Add(1)
 	go s.accept()
 	return s, nil
@@ -166,6 +176,9 @@ func (s *Server) Close() error {
 		s.mu.Unlock()
 	})
 	s.wg.Wait()
+	if s.resume != nil {
+		s.resume.close()
+	}
 	return nil
 }
 func (s *Server) accept() {
@@ -239,6 +252,10 @@ func (s *Server) allowed(a netip.Addr) bool {
 var reserved = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2001::/23"), netip.MustParsePrefix("3fff::/20"), netip.MustParsePrefix("192.88.99.0/24"), netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("2002::/16")}
 
 type flow struct {
+	replies     chan gameReply
+	stopReplies chan struct{}
+	session     *session
+	association *udpAssociation
 	burst       *protocol.BurstSender
 	receiver    protocol.FlowDelivery
 	peerAllowed atomic.Bool
@@ -251,11 +268,18 @@ type flow struct {
 
 func (f *flow) close() {
 	f.once.Do(func() {
+		if f.stopReplies != nil {
+			close(f.stopReplies)
+		}
 		if f.burst != nil {
 			f.burst.Close()
 			f.receiver.Close()
 		}
-		if f.udp != nil {
+		if f.association != nil {
+			x := f.session
+			park := x.conn.Context().Err() != nil && transport.AuthorizationEndReason(context.Cause(x.conn.Context())) == "" && !x.server.config.TicketVerifier.Revoked(x.deviceID)
+			f.association.detach(f, park)
+		} else if f.udp != nil {
 			f.udp.Close()
 		}
 		if f.tcp != nil {
@@ -334,7 +358,13 @@ func (x *session) open(s *quic.Stream) {
 	if x.server.config.AdaptiveAntiPacketLossV1 && protocol.BurstNegotiated(x.conn.ConnectionState().TLS.NegotiatedProtocol) {
 		option = &wantsBurst
 	}
-	o, e := protocol.ReadOpenOptions(s, option)
+	var token protocol.ResumeToken
+	var resumable bool
+	var resumeOption *bool
+	if x.server.resume != nil && protocol.ResumeNegotiated(x.conn.ConnectionState().TLS.NegotiatedProtocol) {
+		resumeOption = &resumable
+	}
+	o, e := protocol.ReadGameOpen(s, option, resumeOption, &token)
 	if e != nil {
 		s.CancelRead(1)
 		s.CancelWrite(1)
@@ -353,7 +383,7 @@ func (x *session) open(s *quic.Stream) {
 		reject(2)
 		return
 	}
-	f := &flow{stream: s}
+	f := &flow{stream: s, session: x}
 	f.last.Store(time.Now().UnixNano())
 	x.mu.Lock()
 	if x.server.config.TicketVerifier != nil && (!time.Now().Before(x.leaseExpires) || x.server.config.TicketVerifier.Revoked(x.deviceID)) {
@@ -393,7 +423,18 @@ func (x *session) open(s *quic.Stream) {
 			d.LocalAddr = &net.UDPAddr{IP: net.IP(a.OutboundSource.AsSlice())}
 		}
 	}
-	c, e := d.DialContext(ctx, map[byte]string{protocol.UDP: "udp", protocol.TCP: "tcp"}[o.Kind], o.Destination.String())
+	var c net.Conn
+	var association *udpAssociation
+	if resumable && token != (protocol.ResumeToken{}) {
+		association = x.server.resume.find(token)
+		if association == nil {
+			reject(protocol.ResumeDenied)
+			return
+		}
+		c = association.socket
+	} else {
+		c, e = d.DialContext(ctx, map[byte]string{protocol.UDP: "udp", protocol.TCP: "tcp"}[o.Kind], o.Destination.String())
+	}
 	if e != nil {
 		detail := e.Error()
 		if len(detail) > 512 {
@@ -413,12 +454,16 @@ func (x *session) open(s *quic.Stream) {
 	x.mu.Lock()
 	if x.conn.Context().Err() != nil {
 		x.mu.Unlock()
-		c.Close()
+		if association == nil {
+			c.Close()
+		}
 		return
 	}
 	if gate := x.server.config.Fleet; gate != nil && gate.flowPermission(x.deviceID, o.Destination, o.Kind, time.Now()) != 0 {
 		x.mu.Unlock()
-		c.Close()
+		if association == nil {
+			c.Close()
+		}
 		x.server.Metrics.FleetOpenRejected.Add(1)
 		reject(3)
 		return
@@ -443,6 +488,18 @@ func (x *session) open(s *quic.Stream) {
 				return x.conn.SendDatagram(b)
 			})
 		}
+		if resumable {
+			f.replies = make(chan gameReply, 4)
+			f.stopReplies = make(chan struct{})
+			var ok bool
+			token, ok = x.server.resume.bind(association, f.udp, udpBinding{x: x, f: f, id: o.ID}, o.Destination, token)
+			if !ok {
+				f.udp = nil
+				x.mu.Unlock()
+				reject(protocol.ResumeDenied)
+				return
+			}
+		}
 	} else {
 		f.tcp = c
 	}
@@ -451,16 +508,28 @@ func (x *session) open(s *quic.Stream) {
 	if f.burst != nil {
 		ack = protocol.ProtectedAck
 	}
-	if _, e = s.Write([]byte{ack}); e != nil {
+	reply := []byte{ack}
+	if resumable {
+		reply = append(reply, token[:]...)
+	}
+	if _, e = s.Write(reply); e != nil {
 		return
 	}
 	s.SetDeadline(time.Time{})
 	if o.Kind == protocol.UDP {
 		done := make(chan struct{})
-		go func() { defer close(done); x.readUDP(o.ID, f) }()
+		if resumable {
+			go func() { defer close(done); x.sendReplies(o.ID, f) }()
+		} else {
+			go func() { defer close(done); x.readUDP(o.ID, f) }()
+		}
 		var b [1]byte
 		for {
 			n, err := s.Read(b[:])
+			// quic-go может разбудить поток раньше публикации причины закрытия соединения.
+			if resumable && errors.Is(err, net.ErrClosed) {
+				<-x.conn.Context().Done()
+			}
 			if f.burst == nil || err != nil || n != 1 || b[0] > 1 {
 				break
 			}
@@ -509,42 +578,47 @@ func (x *session) readUDP(id uint32, f *flow) {
 		if e != nil {
 			return
 		}
-		if n > protocol.MaxPayload {
-			x.server.Metrics.Drops.Add(1)
-			x.server.Metrics.LocalDrops.Drop(telemetry.CaptureProcessing)
-			continue
-		}
-		f.last.Store(time.Now().UnixNano())
-		if f.burst != nil {
-			if sent, err := f.burst.Try(id, b[:n]); sent {
-				if err != nil {
-					x.server.Metrics.Drops.Add(1)
-				} else {
-					x.server.Metrics.TXBytes.Add(uint64(n))
-				}
-				continue
+		x.forwardUDP(id, f, b[:n])
+	}
+}
+func (x *session) forwardUDP(id uint32, f *flow, payload []byte) {
+	n := len(payload)
+	var e error
+	if n > protocol.MaxPayload {
+		x.server.Metrics.Drops.Add(1)
+		x.server.Metrics.LocalDrops.Drop(telemetry.CaptureProcessing)
+		return
+	}
+	f.last.Store(time.Now().UnixNano())
+	if f.burst != nil {
+		if sent, err := f.burst.Try(id, payload); sent {
+			if err != nil {
+				x.server.Metrics.Drops.Add(1)
+			} else {
+				x.server.Metrics.TXBytes.Add(uint64(n))
 			}
+			return
 		}
-		parts, _ := protocol.EncodeDatagrams(id, x.packetSequence.Add(1), b[:n])
-		x.server.Metrics.LocalDrops.Attempt(telemetry.SocketSend)
-		for _, p := range parts {
-			if x.server.config.Fleet != nil || x.server.config.FleetObserve {
-				x.server.Metrics.FleetPackets.Add(1)
-			}
-			if gate := x.server.config.Fleet; gate != nil && !gate.permitPacket(time.Now()) {
-				e = errFleetAdmission
-				break
-			}
-			if e = x.conn.SendDatagram(p); e != nil {
-				break
-			}
+	}
+	parts, _ := protocol.EncodeDatagrams(id, x.packetSequence.Add(1), payload)
+	x.server.Metrics.LocalDrops.Attempt(telemetry.SocketSend)
+	for _, p := range parts {
+		if x.server.config.Fleet != nil || x.server.config.FleetObserve {
+			x.server.Metrics.FleetPackets.Add(1)
 		}
-		if e != nil {
-			x.server.Metrics.Drops.Add(1)
-			x.server.Metrics.LocalDrops.Drop(telemetry.SocketSend)
-		} else {
-			x.server.Metrics.TXBytes.Add(uint64(n))
+		if gate := x.server.config.Fleet; gate != nil && !gate.permitPacket(time.Now()) {
+			e = errFleetAdmission
+			break
 		}
+		if e = x.conn.SendDatagram(p); e != nil {
+			break
+		}
+	}
+	if e != nil {
+		x.server.Metrics.Drops.Add(1)
+		x.server.Metrics.LocalDrops.Drop(telemetry.SocketSend)
+	} else {
+		x.server.Metrics.TXBytes.Add(uint64(n))
 	}
 }
 func (x *session) datagrams() {
@@ -630,6 +704,13 @@ func (x *session) datagrams() {
 			continue
 		}
 		deliver := func() bool {
+			if a := f.association; a != nil {
+				a.mu.Lock()
+				defer a.mu.Unlock()
+				if a.owner.f != f {
+					return false
+				}
+			}
 			c.SetWriteDeadline(time.Now().Add(20 * time.Millisecond))
 			x.server.Metrics.LocalDrops.Attempt(telemetry.SocketSend)
 			if _, err := c.Write(p); err != nil {

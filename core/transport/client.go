@@ -23,6 +23,7 @@ var ErrRelayRejected = errors.New("relay rejected flow")
 type sessionEnd struct{ reason string }
 
 type Client struct {
+	pathQueries      chan struct{}
 	peerIP           atomic.Pointer[netip.Addr]
 	observesPath     bool
 	handshakeMS      float64
@@ -50,6 +51,7 @@ type Client struct {
 	onFailure        func(string)
 }
 type UDPFlow struct {
+	token    protocol.ResumeToken
 	control  chan struct{}
 	burst    *protocol.BurstSender
 	receiver protocol.FlowDelivery
@@ -77,7 +79,21 @@ func Dial(ctx context.Context, addr string, t *tls.Config) (*Client, error) {
 }
 
 func newClient(conn *quic.Conn, handshakeMS float64) *Client {
-	return &Client{observesPath: protocol.FailoverNegotiated(conn.ConnectionState().TLS.NegotiatedProtocol), handshakeMS: handshakeMS, conn: conn, localAddr: conn.LocalAddr(), relayAddr: conn.RemoteAddr(), flows: make(map[uint32]*UDPFlow), done: make(chan struct{})}
+	c := &Client{observesPath: protocol.FailoverNegotiated(conn.ConnectionState().TLS.NegotiatedProtocol), handshakeMS: handshakeMS, conn: conn, localAddr: conn.LocalAddr(), relayAddr: conn.RemoteAddr(), flows: make(map[uint32]*UDPFlow), done: make(chan struct{})}
+	if c.observesPath && c.resumeCapable() {
+		c.pathQueries = make(chan struct{}, 1)
+		go func() {
+			for {
+				select {
+				case <-conn.Context().Done():
+					return
+				case <-c.pathQueries:
+					_ = conn.SendDatagram([]byte{protocol.PathQuery})
+				}
+			}
+		}()
+	}
+	return c
 }
 
 func (c *Client) Close() error          { return c.conn.CloseWithError(0, "shutdown") }
@@ -102,9 +118,9 @@ func (c *Client) reportFailure(reason string) {
 	}
 }
 func (c *Client) open(ctx context.Context, kind byte, dst netip.AddrPort) (*quic.Stream, uint32, error) {
-	return c.openOptions(ctx, kind, dst, nil)
+	return c.openOptions(ctx, kind, dst, nil, nil)
 }
-func (c *Client) openOptions(ctx context.Context, kind byte, dst netip.AddrPort, burst *bool) (*quic.Stream, uint32, error) {
+func (c *Client) openOptions(ctx context.Context, kind byte, dst netip.AddrPort, burst *bool, token *protocol.ResumeToken) (*quic.Stream, uint32, error) {
 	id := c.next.Add(1)
 	if id == 0 {
 		c.Close()
@@ -123,13 +139,19 @@ func (c *Client) openOptions(ctx context.Context, kind byte, dst netip.AddrPort,
 	stop := context.AfterFunc(ctx, func() { s.CancelRead(1); s.CancelWrite(1) })
 	defer stop()
 	phase := "request_write"
-	if e = (protocol.Open{Kind: kind, ID: id, Destination: dst}).WriteOptions(s, burst != nil); e == nil {
+	if e = (protocol.Open{Kind: kind, ID: id, Destination: dst}).WriteGameOpen(s, burst != nil, token); e == nil {
 		phase = "ack_read"
 		var ack [1]byte
 		_, e = io.ReadFull(s, ack[:])
 		if e == nil && burst != nil && ack[0] == protocol.ProtectedAck {
 			*burst = true
 			ack[0] = 0
+		}
+		if e == nil && token != nil && ack[0] == 0 {
+			_, e = io.ReadFull(s, token[:])
+		}
+		if e == nil && token != nil && ack[0] == protocol.ResumeDenied {
+			e = errResumeDenied
 		}
 		if e == nil && ack[0] != 0 {
 			cause := error(ErrRelayRejected)
@@ -160,12 +182,15 @@ func (c *Client) OpenUDP(ctx context.Context, dst netip.AddrPort) (*UDPFlow, err
 	return c.openUDP(ctx, dst, nil)
 }
 func (c *Client) openUDP(ctx context.Context, dst netip.AddrPort, allowed func() bool) (*UDPFlow, error) {
+	return c.openGameUDP(ctx, dst, allowed, nil)
+}
+func (c *Client) openGameUDP(ctx context.Context, dst netip.AddrPort, allowed func() bool, token *protocol.ResumeToken) (*UDPFlow, error) {
 	var negotiated bool
 	var option *bool
 	if allowed != nil && allowed() && protocol.BurstNegotiated(c.conn.ConnectionState().TLS.NegotiatedProtocol) {
 		option = &negotiated
 	}
-	s, id, e := c.openOptions(ctx, protocol.UDP, dst, option)
+	s, id, e := c.openOptions(ctx, protocol.UDP, dst, option, token)
 	if e != nil {
 		if c.conn.Context().Err() != nil && !errors.Is(ctx.Err(), context.Canceled) && !telemetry.IsLocal(e) {
 			if reason := c.SessionEndReason(); reason != "authorization_lease_expired" && reason != "device_revoked" {
@@ -175,6 +200,9 @@ func (c *Client) openUDP(ctx context.Context, dst netip.AddrPort, allowed func()
 		return nil, e
 	}
 	f := &UDPFlow{client: c, id: id, stream: s, queue: make(chan []byte, 32), done: make(chan struct{})}
+	if token != nil {
+		f.token = *token
+	}
 	if negotiated {
 		f.receiver.Recovered = &c.RecoveredPackets
 		f.control = make(chan struct{}, 1)
@@ -215,7 +243,14 @@ func (c *Client) openUDP(ctx context.Context, dst netip.AddrPort, allowed func()
 			}
 		}()
 	}
-	go func() { var b [1]byte; _, _ = s.Read(b[:]); f.Close() }()
+	go func() {
+		var b [1]byte
+		_, err := s.Read(b[:])
+		if token != nil && errors.Is(err, net.ErrClosed) {
+			<-c.conn.Context().Done()
+		}
+		f.Close()
+	}()
 	return f, nil
 }
 func (c *Client) OpenTCP(ctx context.Context, dst netip.AddrPort) (net.Conn, error) {
@@ -248,6 +283,9 @@ func (c *Client) receive() {
 	for {
 		b, e := c.conn.ReceiveDatagram(context.Background())
 		if e != nil {
+			if c.resumeCapable() && errors.Is(e, net.ErrClosed) {
+				<-c.conn.Context().Done()
+			}
 			if reason := AuthorizationEndReason(e); reason != "" {
 				c.rememberEndReason(reason)
 			} else {

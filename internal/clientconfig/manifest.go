@@ -13,6 +13,7 @@ import (
 )
 
 type Manifest struct {
+	UDPSessionResumptionV1   bool                        `json:"enable_udp_session_resumption_v1,omitempty"`
 	InstantFailoverV1        bool                        `json:"enable_instant_failover_v1,omitempty"`
 	InstantFailoverSilenceMS int                         `json:"instant_failover_silence_ms,omitempty"`
 	LocalGameQoSV1           bool                        `json:"enable_local_game_qos_v1,omitempty"`

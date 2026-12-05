@@ -14,4 +14,6 @@ func FailoverALPNs(base []string) []string {
 	}
 	return out
 }
-func FailoverNegotiated(name string) bool { return strings.HasSuffix(name, failoverSuffix) }
+func FailoverNegotiated(name string) bool {
+	return strings.HasSuffix(withoutResume(name), failoverSuffix)
+}

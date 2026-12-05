@@ -85,6 +85,9 @@ func dialWithTicket(ctx context.Context, addr string, t *tls.Config, ticket []by
 	if _, ok := ctx.Value(pathOptionsKey{}).(pathOptions); ok {
 		cfg.NextProtos = protocol.FailoverALPNs(cfg.NextProtos)
 	}
+	if ctx.Value(resumePoolKey{}) == true {
+		cfg.NextProtos = protocol.ResumeALPNs(cfg.NextProtos)
+	}
 	start := time.Now()
 	var conn *quic.Conn
 	var e error

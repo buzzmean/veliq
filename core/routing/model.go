@@ -34,6 +34,7 @@ func (r Route) Type() RouteKind {
 func (r Route) Direct() bool { return r.RelayID == "" }
 
 type Flow struct {
+	ResumeGame     bool    `json:"-"`
 	GameAntiLoss   bool    `json:"-"`
 	OriginDomain   string  `json:"origin_domain,omitempty"`
 	OriginService  string  `json:"origin_service,omitempty"`

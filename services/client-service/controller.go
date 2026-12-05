@@ -58,6 +58,7 @@ type Settings struct {
 }
 type Snapshot struct {
 	*FailoverStatus
+	UDPSessionsResumed   *uint64                          `json:"udp_sessions_resumed,omitempty"`
 	LocalQoS             *routing.QoSStatus               `json:"local_qos,omitempty"`
 	CaptureActive        bool                             `json:"capture_active"`
 	CapturePermitted     bool                             `json:"capture_permitted"`
@@ -93,6 +94,8 @@ type Snapshot struct {
 type Controller struct {
 	failover          *instantFailover
 	qosLAN            atomic.Pointer[[]netip.Prefix]
+	udpResume         bool
+	udpResumed        atomic.Uint64
 	gameAntiLoss      bool
 	gameSelector      *optimizer.RouteSelector
 	flight            atomic.Pointer[flightRecorderRuntime]
@@ -203,6 +206,7 @@ func NewForManifest(ctx context.Context, manifest Manifest) *Controller {
 		c.Engine.BulkDownload = c.bulkDownload
 		c.refreshQoSLAN()
 	}
+	c.udpResume = manifest.UDPSessionResumptionV1
 	c.gameAntiLoss = manifest.AdaptiveAntiPacketLossV1
 	c.Selector.SetFlapGuard(optimizer.DefaultFlapGuard())
 	if manifest.RelayQualityScoringV1 {
@@ -731,6 +735,10 @@ func (c *Controller) Snapshot() Snapshot {
 	snapshot := Snapshot{CaptureActive: backend.Ready, CapturePermitted: c.activationNetworkAllowed(), HotAttach: c.hotAttachStatus(), Version: "0.3.0-dev", Build: buildStamp(), Connected: (c.Demo || backend.Ready) && (controlPlaneURL == "" || c.relayConnected()), Optimizing: enabled && (c.Demo || backend.Ready), Demo: c.Demo, Backend: backend, Primary: selection.Primary, Secondary: selection.Secondary, Tertiary: selection.Tertiary, Routes: views, Profiles: c.Profiles.List(), RXBytes: rx, TXBytes: tx, History: history, Flows: flows, Settings: settings, ControlPlane: controlPlaneURL, ActiveApps: apps}
 	if f := c.failover; f != nil {
 		snapshot.FailoverStatus = f.status.Load()
+	}
+	if c.udpResume {
+		v := c.udpResumed.Load()
+		snapshot.UDPSessionsResumed = &v
 	}
 	if q := c.Engine.GameQoS; q != nil {
 		status := q.Status()

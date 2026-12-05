@@ -451,6 +451,7 @@ func (c *Controller) classifyGameUDP(id wp.ProcessIdentity, t wp.Tuple) (wp.Deci
 		return wp.Decision{}, false
 	}
 	d := wp.Decision{NewConnectionsOnly: true, Revision: "game-udp-ladder-v2", Group: p.ID, Network: n.Fingerprint, GameUDP: g.Engine, GameRelayID: "VPS-01", Flow: routing.Flow{PID: id.PID, ProcessPath: id.Path, ApplicationID: p.ID, Protocol: t.Protocol, Source: t.Source, Destination: t.Destination, PinnedPolicy: &routing.Policy{ImplicitRelay: p.RelayID == "" && !g.LocalOnly}}, Policy: flowpolicy.Result{Action: flowpolicy.Direct, Fallback: flowpolicy.FailOpen, Source: "game_udp_ladder", Reason: "game route chosen and pinned before first datagram"}}
+	d.Flow.ResumeGame = c.udpResume
 	d.Flow.GameAntiLoss = c.gameAntiLoss
 	if g.CS2Auto {
 		d.CS2Auto = true

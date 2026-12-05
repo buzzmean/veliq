@@ -265,6 +265,9 @@ func (e *Engine) OpenLocalUDP(ctx context.Context, f Flow) (Datagram, error) {
 }
 
 func (e *Engine) openUDP(ctx context.Context, f Flow, payloadLimit int) (Datagram, error) {
+	if f.ResumeGame {
+		ctx = protocol.WithResumeGame(ctx)
+	}
 	if f.GameAntiLoss {
 		ctx = protocol.WithGameDatagram(ctx)
 	}

@@ -25,6 +25,9 @@ type Open struct {
 
 func (o Open) Write(w io.Writer) error { return o.WriteOptions(w, false) }
 func (o Open) WriteOptions(w io.Writer, burst bool) error {
+	return o.WriteGameOpen(w, burst, nil)
+}
+func (o Open) WriteGameOpen(w io.Writer, burst bool, token *ResumeToken) error {
 	if (o.Kind != UDP && o.Kind != TCP) || o.ID == 0 || !o.Destination.IsValid() || o.Destination.Port() == 0 || o.Destination.Addr().Zone() != "" {
 		return ErrFrame
 	}
@@ -38,17 +41,45 @@ func (o Open) WriteOptions(w io.Writer, burst bool) error {
 	if burst && o.Kind == UDP {
 		b[1] = UDP | 0x80
 	}
+	if token != nil {
+		if o.Kind != UDP {
+			return ErrFrame
+		}
+		b[1] |= 0x40
+	}
 	n, e := w.Write(b[:])
 	if e == nil && n != len(b) {
 		return io.ErrShortWrite
+	}
+	if e == nil && token != nil {
+		n, e = w.Write(token[:])
+		if e == nil && n != len(token) {
+			e = io.ErrShortWrite
+		}
 	}
 	return e
 }
 func ReadOpen(r io.Reader) (Open, error) { return ReadOpenOptions(r, nil) }
 func ReadOpenOptions(r io.Reader, burst *bool) (Open, error) {
+	return ReadGameOpen(r, burst, nil, nil)
+}
+func ReadGameOpen(r io.Reader, burst *bool, resume *bool, token *ResumeToken) (Open, error) {
 	var b [OpenSize]byte
 	if _, e := io.ReadFull(r, b[:]); e != nil {
 		return Open{}, e
+	}
+	if resume != nil {
+		*resume = false
+	}
+	if resume != nil && b[1]&0x40 != 0 {
+		b[1] &^= 0x40
+		if b[1]&0x7f != UDP || token == nil {
+			return Open{}, ErrFrame
+		}
+		if _, err := io.ReadFull(r, token[:]); err != nil {
+			return Open{}, err
+		}
+		*resume = true
 	}
 	if burst != nil {
 		*burst = b[1] == UDP|0x80

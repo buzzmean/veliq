@@ -58,6 +58,7 @@ func FailureReason(err error) string {
 
 type SessionFactory func(context.Context) (*Client, error)
 type PoolConfig struct {
+	UDPResumed                              func()
 	Failover                                *FailoverConfig
 	BeginPassiveRead                        func() func(int64, time.Duration, time.Time)
 	FleetBudget                             *FleetBudget
@@ -129,6 +130,7 @@ type PoolSnapshot struct {
 	RecentOpens                []PoolOpenEvent   `json:"recent_opens"`
 }
 type poolSession struct {
+	creationEpoch                uint64
 	path                         pathSample
 	failed                       bool
 	releaseSlot                  func()
@@ -348,6 +350,9 @@ func (p *Pool) create(reason string, factory SessionFactory, epoch, token, polic
 		ctx = context.WithValue(ctx, pathOptionsKey{}, pathOptions{oldPort: p.outage.port})
 	}
 	p.creation.begin(start, reason)
+	if p.cfg.UDPResumed != nil {
+		ctx = context.WithValue(ctx, resumePoolKey{}, true)
+	}
 	guard := p.admissionGuard
 	permitted := (token == 0 || p.cfg.FleetBudget.priorityValid(token)) && p.fleetCreationCurrentLocked(fleet, policyEpoch)
 	p.mu.Unlock()
@@ -401,7 +406,7 @@ func (p *Pool) create(reason string, factory SessionFactory, epoch, token, polic
 		p.outage = pathOutage{}
 	}
 	p.nextID++
-	s := &poolSession{client: c, id: p.nextID, born: time.Now(), lastUsed: time.Now(), reason: reason, releaseSlot: releaseSlot}
+	s := &poolSession{creationEpoch: epoch, client: c, id: p.nextID, born: time.Now(), lastUsed: time.Now(), reason: reason, releaseSlot: releaseSlot}
 	p.sessions = append(p.sessions, s)
 	p.retryAfter = time.Time{}
 	p.createError = nil
@@ -672,7 +677,14 @@ func (p *Pool) open(ctx context.Context, dst netip.AddrPort, tcp, probe, singleA
 		if tcp {
 			conn, err = s.client.OpenTCP(ctx, dst)
 		} else {
-			if !probe && protocol.GameDatagram(ctx) {
+			if !probe && protocol.ResumeGame(ctx) && p.cfg.UDPResumed != nil && s.client.resumeCapable() {
+				var token protocol.ResumeToken
+				var burst func() bool
+				if protocol.GameDatagram(ctx) {
+					burst = p.burstAllowed.Load
+				}
+				dg, err = s.client.openGameUDP(ctx, dst, burst, &token)
+			} else if !probe && protocol.GameDatagram(ctx) {
 				dg, err = s.client.openUDP(ctx, dst, p.burstAllowed.Load)
 			} else {
 				dg, err = s.client.OpenUDP(ctx, dst)
@@ -692,6 +704,9 @@ func (p *Pool) open(ctx context.Context, dst netip.AddrPort, tcp, probe, singleA
 					}
 				}
 				return &pooledConn{Conn: conn, release: release}, nil, nil
+			}
+			if dg.token != (protocol.ResumeToken{}) {
+				return nil, p.resumable(s, dg, dst, singleAttempt, protocol.GameDatagram(ctx), releaseSlot), nil
 			}
 			return nil, &pooledDatagram{Datagram: dg, session: s.client, release: release}, nil
 		}

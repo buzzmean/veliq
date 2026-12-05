@@ -125,7 +125,14 @@ func (p *Pool) checkPathsLocked(now time.Time) bool {
 		}
 		silent, switched := s.path.observe(now, st.PacketsReceived, st.PacketsSent, ip, limit)
 		if c.observesPath {
-			_ = c.conn.SendDatagram([]byte{protocol.PathQuery})
+			if c.pathQueries != nil {
+				select {
+				case c.pathQueries <- struct{}{}:
+				default:
+				}
+			} else {
+				_ = c.conn.SendDatagram([]byte{protocol.PathQuery})
+			}
 		}
 		if !silent && !switched {
 			continue

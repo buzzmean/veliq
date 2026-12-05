@@ -370,6 +370,9 @@ func (s *remoteState) apply(ctx context.Context, cfg security.Config) error {
 			continue
 		}
 		poolConfig := transport.DefaultPoolConfig()
+		if c.udpResume {
+			poolConfig.UDPResumed = func() { c.udpResumed.Add(1) }
+		}
 		if f := c.failover; f != nil {
 			poolConfig.Failover = &f.config
 		}
