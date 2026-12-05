@@ -20,14 +20,16 @@ func TestProxyPriorityBrowser(t *testing.T) {
 	c, cur, q, _ := browserAutoLocalFixture(t)
 	c.autopilot = newDomainRoutes()
 	c.BrowserResolver = continuityResolver(t, [4]byte{192, 0, 2, 88})
-	for _, host := range append(originpolicy.ForceRelaySuffixes(), "api.openai.com", "AUTH0.OPENAI.COM.", "ozon.ru", "samokat.ru", "xn--e1afmkfd.xn--p1ai", "192.168.1.1") {
+	relayHosts := append(originpolicy.ForceRelaySuffixes(), "api.openai.com", "AUTH0.OPENAI.COM.", "www.instagram.com")
+	directHosts := []string{"ozon.ru", "samokat.ru", "xn--e1afmkfd.xn--p1ai", "192.168.1.1"}
+	for i, host := range append(relayHosts, directHosts...) {
 		q.Host = host
 		p, err := c.browserPlan(context.Background(), q)
 		if err != nil {
 			t.Fatal(host, err)
 		}
 		want := flowpolicy.Direct
-		if originpolicy.ForceRelay(host) {
+		if i < len(relayHosts) {
 			want = flowpolicy.RelayRequired
 		}
 		if p.Policy.Action != want || !p.FirstFlightManaged || p.Autopilot {
@@ -83,7 +85,7 @@ func TestProxyPrioritySystemOwner(t *testing.T) {
 	primary := &unwantedGameRelay{}
 	c.Engine.SetExactRelay(primaryRelayID, "fixture-primary", primary)
 	q := browserproxy.Request{Owner: browserproxy.Owner{PID: id.PID, Birth: id.CreationTime, Exe: id.Path, Profile: "owner-system-passthrough"}, Source: netip.MustParseAddrPort("127.0.0.1:53123"), Port: 443, Secure: true}
-	for i, host := range []string{"chatgpt.com", "api.openai.com"} {
+	for i, host := range []string{"chatgpt.com", "api.openai.com", "www.instagram.com"} {
 		q.Host = host
 		plan, err := c.authorityPlan(context.Background(), q)
 		if err != nil || plan.Policy.Source != "force_relay" {
