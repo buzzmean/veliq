@@ -43,6 +43,10 @@ type TCPPolicyReporter interface {
 }
 
 type Decision struct {
+	GameObservation interface {
+		Sent()
+		Reply(bool)
+	} `json:"-"`
 	OriginHintOnly bool // Domain is routing metadata; do not treat it as authenticated SNI.
 	// Only ordinary generic AUTO may accept positively non-TLS binary framing
 	// without a domain. This never authorizes incomplete TLS, ECH or no-SNI TLS.

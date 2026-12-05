@@ -627,7 +627,10 @@ func (b *WinDivertBackend) processUDP(d *divertDLL, packet []byte, address [80]b
 		}
 
 		if decision.GameUDP == nil {
-			b.associations.MarkGameFirstFlight(tuple, identity)
+			fresh := b.associations.MarkGameFirstFlight(tuple, identity)
+			if !fresh && decision.GameObservation != nil {
+				decision = Decision{NewConnectionsOnly: true, Policy: flowpolicy.Result{Action: flowpolicy.Direct, Reason: "EXISTING_UDP_PINNED_DIRECT"}}
+			}
 		}
 		var game *gameudp.Flow
 		var gameErr error
@@ -676,6 +679,7 @@ func (b *WinDivertBackend) processUDP(d *divertDLL, packet []byte, address [80]b
 	}
 	f.lastSeen = time.Now()
 	decision := f.decision
+	observe := b.gameReplies != 0
 	b.mu.Unlock()
 	// An expired identity must not retain a previous process's BLOCK decision.
 	if decision.Block && known && decision.Policy.Source == "browser_native_quic_tcp_fallback" {
@@ -724,6 +728,9 @@ func (b *WinDivertBackend) processUDP(d *divertDLL, packet []byte, address [80]b
 		if e = SendLocal(decision, &f.localState, identity, tuple, packet, func(q []byte) error { return b.inject(d, q, LocalPacketAddress(q, address)) }, b.evidence); e != nil {
 			b.fail(e)
 			return
+		}
+		if observe && decision.GameObservation != nil && known {
+			decision.GameObservation.Sent()
 		}
 		return
 	}
@@ -790,6 +797,9 @@ func (b *WinDivertBackend) forward(tuple Tuple, f *captureFlow, d *divertDLL) {
 	defer cancel()
 	var datagram routing.Datagram
 	var err error
+	if f.decision.GameObservation != nil {
+		f.decision.GameObservation.Sent()
+	}
 	adaptive := f.decision.ProbeDirect
 	localSocket := f.decision.cs2LocalSocket
 	openStarted := time.Now()
@@ -964,6 +974,9 @@ func (b *WinDivertBackend) forward(tuple Tuple, f *captureFlow, d *divertDLL) {
 				b.mu.Unlock()
 				return
 			}
+			if f.decision.GameObservation != nil && route != "" {
+				f.decision.GameObservation.Reply(false)
+			}
 			event := "reply"
 			if route == "" {
 				event = "direct_reply"
@@ -1068,6 +1081,9 @@ func (b *WinDivertBackend) forward(tuple Tuple, f *captureFlow, d *divertDLL) {
 			}
 			policy := f.decision
 			b.mu.Unlock()
+			if policy.GameObservation != nil {
+				policy.GameObservation.Sent()
+			}
 			event := "relay"
 			if route == "" {
 				event = "direct"

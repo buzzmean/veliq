@@ -217,6 +217,9 @@ func (t *tcpRedirect) processPacket(p []byte, a [80]byte, classify Classifier) {
 				return
 			}
 			t.state.mu.Lock()
+			if e := t.state.entries[reverse]; e != nil && e.mode == "direct" && e.decision.GameObservation != nil && ((flags&0x12 == 0x12) || flags&4 != 0) && binary.BigEndian.Uint32(p[28:]) == e.initialSequence+1 {
+				e.decision.GameObservation.Reply(flags&4 != 0)
+			}
 			if e := t.state.entries[reverse]; e != nil && e.mode == "direct" && e.decision.Route.Local() {
 				t.b.evidence.RecordLocalTCPPacket(e.identity, e.tuple, p, true)
 				if p[0] == 0x45 && flags&0x3f == 0x12 && 20+int(p[32]>>4)*4 == len(p) {
@@ -362,6 +365,7 @@ func (t *tcpRedirect) processPacket(p []byte, a [80]byte, classify Classifier) {
 		return
 	}
 	if flags&0x12 != 0x02 || self {
+		decision.GameObservation = nil
 		decision.Local = nil
 		decision.Route = routing.Route{}
 		decision.Block = false
@@ -415,6 +419,9 @@ func (t *tcpRedirect) processPacket(p []byte, a [80]byte, classify Classifier) {
 		}
 	} else if mode == "direct" {
 		err = e.localBuffer.Push(e.decision, &e.localState, e.identity, e.tuple, p, func(q []byte) error { return t.send(q, a) }, t.b.evidence, time.Now())
+		if err == nil && flags&2 != 0 && e.decision.GameObservation != nil {
+			e.decision.GameObservation.Sent()
+		}
 	} else {
 		t.b.drop(id, tuple)
 	}
@@ -482,6 +489,9 @@ func (t *tcpRedirect) open(e *tcpEntry, syn []byte, a [80]byte, release func()) 
 	}
 	openStarted := time.Now()
 	decision := e.decision
+	if decision.GameObservation != nil {
+		decision.GameObservation.Sent()
+	}
 	planned := decision.OpenDeferred != nil
 	var up net.Conn
 	var err error
@@ -628,6 +638,13 @@ func (t *tcpRedirect) copy(e *tcpEntry, dst, src net.Conn, event string) {
 					t.b.evidence.RecordPolicy(e.identity, e.tuple, e.decision, "TLS_FIRST_FLIGHT_STAGE")
 				}
 				e.last = time.Now()
+				if e.decision.GameObservation != nil {
+					if event == "relay" {
+						e.decision.GameObservation.Sent()
+					} else {
+						e.decision.GameObservation.Reply(false)
+					}
+				}
 				actualEvent := event
 				if e.decision.Route.Direct() {
 					actualEvent = "direct_proxy"

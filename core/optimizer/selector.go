@@ -322,6 +322,30 @@ func (s *RouteSelector) RecentReply(now time.Time, network string) bool {
 func (s *RouteSelector) BestRelay(now time.Time, network string, spread SpreadConfig) RouteMeasurement {
 	return s.bestRelayProfile(now, network, spread, s.TrafficProfile)
 }
+
+// GameRelayWithin отбирает свежие здоровые узлы до распределения нагрузки.
+func (s *RouteSelector) GameRelayWithin(now time.Time, network string, rtt time.Duration, loss float64, preferred string) RouteMeasurement {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if network == "" {
+		return RouteMeasurement{}
+	}
+	ranked := s.rankedLocked(now, network, true, s.spread.Enabled, Game)
+	eligible := ranked[:0]
+	for _, r := range ranked {
+		m := r.Measurement
+		if (preferred == "" || preferred == m.RouteID) && m.RTT > 0 && m.RTT <= rtt && m.Loss >= 0 && m.Loss <= loss && s.qualityLocked(r.ID, now).Loss <= loss {
+			eligible = append(eligible, r)
+		}
+	}
+	id := s.spread.preferred(eligible)
+	for _, r := range eligible {
+		if r.ID == id {
+			return r.Measurement
+		}
+	}
+	return RouteMeasurement{}
+}
 func (s *RouteSelector) BestVoiceRelay(now time.Time, network string) RouteMeasurement {
 	return s.bestRelayProfile(now, network, SpreadConfig{}, Voice)
 }

@@ -13,6 +13,9 @@ import (
 )
 
 type Manifest struct {
+	UniversalGameAutopilotV1 bool                        `json:"enable_universal_game_autopilot_v1,omitempty"`
+	GameAutopilotMaxRTTMS    int                         `json:"game_autopilot_max_rtt_ms,omitempty"`
+	GameAutopilotMaxLoss     *float64                    `json:"game_autopilot_max_loss,omitempty"`
 	AntiCheatSafeModeV1      bool                        `json:"enable_anticheat_safe_mode_v1,omitempty"`
 	AntiCheatUnloadProcesses []string                    `json:"anticheat_unload_processes,omitempty"`
 	AntiCheatStrictProcesses []string                    `json:"anticheat_strict_processes,omitempty"`
@@ -72,6 +75,9 @@ func Load(path string) (Manifest, error) {
 	}
 	if !filepath.IsAbs(m.TokenFile) || !filepath.IsAbs(m.StateDirectory) {
 		return m, errors.New("absolute token and state paths required")
+	}
+	if m.UniversalGameAutopilotV1 && (m.GameAutopilotMaxRTTMS < 0 || m.GameAutopilotMaxRTTMS > 60000 || m.GameAutopilotMaxLoss != nil && (*m.GameAutopilotMaxLoss < 0 || *m.GameAutopilotMaxLoss > 1)) {
+		return m, errors.New("недопустимые пороги качества игрового релея")
 	}
 	return Normalize(m), nil
 }

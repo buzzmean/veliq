@@ -52,6 +52,9 @@ func (c *Controller) refreshNetworkContext(ctx context.Context) {
 
 func (c *Controller) publishNetwork(n windowsplatform.NetworkContext) {
 	c.network.Store(&n)
+	if c.gameAuto != nil {
+		c.gameAuto.network(c.gameMeasurementNetwork())
+	}
 	if c.Selector != nil && c.Selector.Passive != nil {
 		c.Selector.Passive.Network(c.gameMeasurementNetwork())
 	}

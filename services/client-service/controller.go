@@ -57,7 +57,8 @@ type Settings struct {
 	YouTubeViaRelay bool `json:"youtube_via_relay,omitempty"`
 }
 type Snapshot struct {
-	AntiCheat *AntiCheatStatus `json:"anticheat_safe_mode,omitempty"`
+	GameAutopilot *gameAutoStatus  `json:"game_autopilot,omitempty"`
+	AntiCheat     *AntiCheatStatus `json:"anticheat_safe_mode,omitempty"`
 	*FailoverStatus
 	VoicePacketsRecovered *uint64                          `json:"voice_packets_recovered,omitempty"`
 	UDPSessionsResumed    *uint64                          `json:"udp_sessions_resumed,omitempty"`
@@ -94,6 +95,7 @@ type Snapshot struct {
 	ActiveAppExecutables map[string]string             `json:"active_app_executables,omitempty"`
 }
 type Controller struct {
+	gameAuto          *gameAutopilot
 	antiCheat         *antiCheat
 	failover          *instantFailover
 	qosLAN            atomic.Pointer[[]netip.Prefix]
@@ -211,6 +213,7 @@ func NewForManifest(ctx context.Context, manifest Manifest) *Controller {
 		c.Engine.BulkDownload = c.bulkDownload
 		c.refreshQoSLAN()
 	}
+	c.gameAuto = newGameAutopilot(manifest)
 	c.antiCheat = newAntiCheat(manifest)
 	c.voiceProtected = manifest.VoiceAntiRobotingV1
 	c.udpResume = manifest.UDPSessionResumptionV1
@@ -515,10 +518,16 @@ func (c *Controller) selectorForProtocol(protocol string) *optimizer.RouteSelect
 	return c.Selector
 }
 func (c *Controller) Classify(identity windowsplatform.ProcessIdentity, t windowsplatform.Tuple) windowsplatform.Decision {
-	if c.antiCheat != nil {
-		return c.safeCaptureDecision(identity, c.classifyNative(identity, t))
+	if c.gameAuto != nil {
+		if d, ok := c.gameAutopilotDecision(identity, t); ok {
+			return d
+		}
 	}
-	return c.classifyNative(identity, t)
+	d := c.classifyNative(identity, t)
+	if c.antiCheat != nil {
+		return c.safeCaptureDecision(identity, d)
+	}
+	return d
 }
 func (c *Controller) classifyNative(identity windowsplatform.ProcessIdentity, t windowsplatform.Tuple) windowsplatform.Decision {
 	c.mu.Lock()
@@ -768,6 +777,10 @@ func (c *Controller) Snapshot() Snapshot {
 	if q := c.Engine.GameQoS; q != nil {
 		status := q.Status()
 		snapshot.LocalQoS = &status
+	}
+	if c.gameAuto != nil {
+		status := c.gameAuto.status(time.Now())
+		snapshot.GameAutopilot = &status
 	}
 	snapshot.ServicePID = uint32(os.Getpid())
 	snapshot.ActiveAppExecutables = executables
