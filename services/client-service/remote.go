@@ -248,7 +248,7 @@ func (s *remoteState) checkRevocation(cfg security.Config) error {
 			c.enabled = false
 			c.mu.Unlock()
 			if c.Backend != nil {
-				_ = c.Backend.Stop()
+				_ = c.stopCapture()
 			}
 			s.close() // Revocation must still close sessions if registry access failed.
 			if cleanupErr != nil {

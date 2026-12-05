@@ -39,6 +39,7 @@ func runReady(ctx context.Context, path string, ready func()) error {
 
 	controller.BrowserOwnerSID = manifest.OwnerSID
 	controller.Backend = windowsplatform.NewWinDivert(manifest.Driver, controller.Engine)
+	controller.StartAntiCheatMonitor()
 	controller.ConfigurePersistentDiagnostics(manifest)
 	if e = controller.SetCustomPath(manifest.StateDirectory + string(os.PathSeparator) + "profiles.json"); e != nil {
 		return e

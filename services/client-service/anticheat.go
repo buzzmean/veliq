@@ -1,0 +1,225 @@
+package clientservice
+
+import (
+	"context"
+	"errors"
+	"path"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/buzzmean/veliq/core/flowpolicy"
+	"github.com/buzzmean/veliq/core/routing"
+	wp "github.com/buzzmean/veliq/platform/windows"
+)
+
+type AntiCheatStatus struct {
+	Active    bool   `json:"active"`
+	Suspended bool   `json:"capture_suspended,omitempty"`
+	Mode      string `json:"mode"`
+	Trigger   string `json:"trigger_process"`
+	Unloaded  bool   `json:"driver_unloaded"`
+	Error     string `json:"error,omitempty"`
+}
+
+type antiCheat struct {
+	mu                         sync.Mutex
+	view                       atomic.Pointer[AntiCheatStatus]
+	hard, strict               map[string]bool
+	list                       func() ([]string, error)
+	unload                     func(context.Context) error
+	suspended, wanted, refresh bool
+	clearSince                 time.Time
+}
+
+func exeName(s string) string { return path.Base(strings.ToLower(strings.ReplaceAll(s, "\\", "/"))) }
+func processSet(defaults string, extra []string) map[string]bool {
+	set := map[string]bool{}
+	for _, n := range append(strings.Fields(defaults), extra...) {
+		if n != "" {
+			set[exeName(n)] = true
+		}
+	}
+	return set
+}
+func newAntiCheat(m Manifest) *antiCheat {
+	if !m.AntiCheatSafeModeV1 {
+		return nil
+	}
+	a := &antiCheat{hard: processSet("cod.exe bootstrapper.exe", m.AntiCheatUnloadProcesses), strict: processSet("faceit.exe faceitclient.exe faceitservice.exe vgc.exe vgtray.exe easyanticheat.exe easyanticheat_eos.exe beservice.exe beservice_x64.exe valorant.exe valorant-win64-shipping.exe spacemarine2.exe warhammer40000spacemarine2.exe", m.AntiCheatStrictProcesses), list: wp.ProcessImageNames, unload: func(ctx context.Context) error { return wp.StopCaptureDriver(ctx, m.Driver) }}
+	a.view.Store(&AntiCheatStatus{Mode: "none"})
+	return a
+}
+
+// Вызывается после установки backend, до публикации IPC и первого Start.
+func (c *Controller) StartAntiCheatMonitor() {
+	a := c.antiCheat
+	if a == nil {
+		return
+	}
+	tick := func() { names, err := a.list(); a.observe(c, time.Now(), names, err) }
+	tick()
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		t := time.NewTicker(1500 * time.Millisecond)
+		defer t.Stop()
+		for {
+			select {
+			case <-c.ctx.Done():
+				return
+			case <-t.C:
+				tick()
+			}
+		}
+	}()
+}
+
+func (a *antiCheat) publish(s AntiCheatStatus) { a.view.Store(&s) }
+
+func (a *antiCheat) observe(c *Controller, now time.Time, names []string, scanErr error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if c.ctx.Err() != nil || c.emergencyStopped.Load() {
+		return
+	}
+	old := *a.view.Load()
+	if scanErr != nil {
+		a.clearSince = time.Time{}
+		old.Error = "PROCESS_LIST_UNAVAILABLE"
+		a.view.Store(&old)
+		return
+	}
+	var hard, strict string
+	for _, s := range names {
+		n := exeName(s)
+		if a.hard[n] && (hard == "" || n < hard) {
+			hard = n
+		}
+		if a.strict[n] && (strict == "" || n < strict) {
+			strict = n
+		}
+	}
+	if hard != "" {
+		a.clearSince = time.Time{}
+		if !a.suspended {
+			a.wanted = a.wanted || c.Backend.Status().Ready
+			a.suspended = true
+		}
+		state := AntiCheatStatus{Active: true, Suspended: true, Mode: "strict_bypass", Trigger: hard}
+		if !old.Suspended {
+			a.publish(state)
+		}
+		if err := c.Backend.Stop(); err != nil {
+			state.Error = "CAPTURE_STOP_FAILED"
+		} else if err := a.unload(c.ctx); err != nil {
+			state.Error = "DRIVER_STOP_UNCONFIRMED"
+		} else {
+			state.Mode = "driver_unloaded"
+			state.Unloaded = true
+		}
+		a.publish(state)
+		return
+	}
+	if a.suspended {
+		if a.clearSince.IsZero() {
+			a.clearSince = now
+		}
+		if now.Sub(a.clearSince) < 5*time.Second {
+			return
+		}
+		a.suspended = false
+		a.refresh = true
+	}
+	state := AntiCheatStatus{Mode: "none"}
+	if strict != "" {
+		state = AntiCheatStatus{Active: true, Mode: "strict_bypass", Trigger: strict}
+	}
+	entering := state.Active && !old.Active
+	a.publish(state)
+	if entering {
+		if capture, ok := c.Backend.(interface {
+			BypassNativeFlows(func(wp.ProcessIdentity) bool)
+		}); ok {
+			capture.BypassNativeFlows(a.protected)
+		}
+	}
+	if a.refresh {
+		if c.Backend.Status().Ready {
+			if err := c.Backend.Stop(); err != nil {
+				state.Error = "CAPTURE_STOP_FAILED"
+				a.publish(state)
+				return
+			}
+		}
+		if a.wanted && c.activationNetworkAllowed() && !c.emergencyStopped.Load() && c.ctx.Err() == nil {
+			if err := c.Backend.Start(c.ctx, c.Classify); err != nil {
+				state.Error = "CAPTURE_RESTORE_FAILED"
+				a.publish(state)
+				return
+			}
+		}
+		a.refresh = false
+		a.wanted = false
+	}
+}
+
+func (c *Controller) startCapture(classify wp.Classifier, deferDuringPause bool) error {
+	if a := c.antiCheat; a != nil {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.suspended {
+			if !deferDuringPause {
+				return errors.New("SUSPENDED_BY_ANTICHEAT")
+			}
+			a.wanted = true
+			return nil
+		}
+		if c.ctx.Err() != nil {
+			return c.ctx.Err()
+		}
+		if c.Backend.Status().Ready {
+			return nil
+		}
+	}
+	return c.Backend.Start(c.ctx, classify)
+}
+func (c *Controller) stopCapture() error {
+	if a := c.antiCheat; a != nil {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.wanted = false
+		a.refresh = false
+	}
+	return c.Backend.Stop()
+}
+
+func (a *antiCheat) protected(id wp.ProcessIdentity) bool {
+	n := exeName(id.Path)
+	if a.strict[n] || a.hard[n] {
+		return true
+	}
+	if !a.view.Load().Active {
+		return false
+	}
+	switch n {
+	case "chrome.exe", "msedge.exe", "discord.exe", "ts3client_win64.exe", "ts3client_win32.exe", "teamspeak.exe":
+		return false
+	}
+	return true
+}
+
+func (c *Controller) safeCaptureDecision(id wp.ProcessIdentity, d wp.Decision) wp.Decision {
+	if !c.antiCheat.protected(id) {
+		return d
+	}
+	if d.Block || d.BlockOnFailure {
+		if !d.Block && d.Route.RelayID != "" && d.GameUDP == nil && !d.Deferred && !d.ProbeDirect && d.OpenDeferred == nil && d.ResolveDomain == nil {
+			d.Flow.UDPFakePrelude, d.Flow.UDPFakeCutoff = 0, 0
+			return d
+		}
+		return wp.Decision{Block: true, BlockOnFailure: true, Policy: flowpolicy.Result{Action: flowpolicy.Block, Source: "anticheat_safe_mode"}}
+	}
+	return wp.Decision{Flow: routing.Flow{PinnedPolicy: &routing.Policy{}}, Policy: flowpolicy.Result{Action: flowpolicy.Direct, Source: "anticheat_safe_mode"}}
+}

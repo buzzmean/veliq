@@ -13,6 +13,9 @@ import (
 )
 
 type Manifest struct {
+	AntiCheatSafeModeV1      bool                        `json:"enable_anticheat_safe_mode_v1,omitempty"`
+	AntiCheatUnloadProcesses []string                    `json:"anticheat_unload_processes,omitempty"`
+	AntiCheatStrictProcesses []string                    `json:"anticheat_strict_processes,omitempty"`
 	UDPSessionResumptionV1   bool                        `json:"enable_udp_session_resumption_v1,omitempty"`
 	InstantFailoverV1        bool                        `json:"enable_instant_failover_v1,omitempty"`
 	InstantFailoverSilenceMS int                         `json:"instant_failover_silence_ms,omitempty"`

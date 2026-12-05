@@ -126,15 +126,21 @@ func (b *WinDivertBackend) Reconfigure(application string, change func() error) 
 	return b.ReconfigureApplications(ids, change)
 }
 func (b *WinDivertBackend) ReconfigureApplications(ids []string, change func() error) error {
-	return b.reconfigureApplications(ids, change, false)
+	return b.reconfigureApplications(ids, change, false, nil)
 }
 
 // Publish native browser policy with the same UDP ingress/send fence, retaining
 // ALL established TCP sockets. Do not schedule a TCP-table reconnect sweep.
 func (b *WinDivertBackend) ReconfigureNewConnections(application string, change func() error) error {
-	return b.reconfigureApplications([]string{application}, change, true)
+	return b.reconfigureApplications([]string{application}, change, true, nil)
 }
-func (b *WinDivertBackend) reconfigureApplications(ids []string, change func() error, preserveTCP bool) error {
+
+// Публикуем обход до осмотра старых потоков. Новые потоки уже получают
+// безопасную классификацию, остальные приложения сохраняют свои соединения.
+func (b *WinDivertBackend) BypassNativeFlows(match func(ProcessIdentity) bool) {
+	_ = b.reconfigureApplications(nil, func() error { return nil }, false, match)
+}
+func (b *WinDivertBackend) reconfigureApplications(ids []string, change func() error, preserveTCP bool, bypass func(ProcessIdentity) bool) error {
 	b.life.Lock()
 	defer b.life.Unlock()
 	b.mu.Lock()
@@ -152,9 +158,9 @@ func (b *WinDivertBackend) reconfigureApplications(ids []string, change func() e
 	// Waiting for I/O/abort/relay setup must not pause unrelated packet ingress.
 	b.policyMu.Lock()
 	b.transition = affected
-	b.transitionAll = len(ids) == 0
+	b.transitionAll = len(ids) == 0 && bypass == nil
 	epoch := b.hot.snapshot().Epoch
-	if !preserveTCP {
+	if !preserveTCP && bypass == nil {
 		epoch = b.hot.begin("policy_activation")
 		b.hot.mu.Lock()
 		b.hot.status.State = "HOT_ATTACH_PREPARING"
@@ -166,7 +172,21 @@ func (b *WinDivertBackend) reconfigureApplications(ids []string, change func() e
 	if tcp != nil && !preserveTCP {
 		tcp.state.mu.Lock()
 		for _, e := range tcp.state.entries {
-			if e.decision.Flow.ApplicationID == "" || (!b.transitionAll && !affected[e.decision.Flow.ApplicationID]) || e.mode == "closed" {
+			if bypass != nil {
+				if !bypass(e.identity) || e.mode == "closed" || (e.mode == "direct" && !e.decision.Route.Local()) {
+					continue
+				}
+				if e.mode == "direct" {
+					// Незавершённый ClientHello отправится исходным при повторной передаче TCP.
+					e.localBuffer = LocalTCPBuffer{}
+					if e.decision.BlockOnFailure {
+						e.mode = "block"
+					} else {
+						e.decision = Decision{Route: routing.Route{}}
+					}
+					continue
+				}
+			} else if e.decision.Flow.ApplicationID == "" || (!b.transitionAll && !affected[e.decision.Flow.ApplicationID]) || e.mode == "closed" {
 				continue
 			}
 			if e.openCancel != nil {
@@ -195,10 +215,14 @@ func (b *WinDivertBackend) reconfigureApplications(ids []string, change func() e
 	for tuple, f := range b.flows {
 		// CS2 AUTO learns for new sockets. The next NETWORK packet rechecks
 		// explicit mode changes under the new policy epoch.
-		if f.decision.CS2Auto && f.game != nil {
+		if bypass == nil && f.decision.CS2Auto && f.game != nil {
 			continue
 		}
-		if f.decision.Flow.ApplicationID == "" || (!b.transitionAll && !affected[f.decision.Flow.ApplicationID]) {
+		if bypass != nil {
+			if !bypass(f.identity) || (f.game == nil && !f.decision.Route.Local() && f.queue == nil) {
+				continue
+			}
+		} else if f.decision.Flow.ApplicationID == "" || (!b.transitionAll && !affected[f.decision.Flow.ApplicationID]) {
 			continue
 		}
 		f.retired = true
@@ -247,14 +271,14 @@ func (b *WinDivertBackend) reconfigureApplications(ids []string, change func() e
 	// Phase 3 publishes policy atomically. Fresh SYNs cannot enter obsolete policy
 	// while the application fence is up; the private cache epoch advances here.
 	b.policyMu.Lock()
-	if !preserveTCP {
+	if !preserveTCP && bypass == nil {
 		b.snapshotHotTargets()
 	}
 	err := change()
 	b.policyEpoch.Add(1)
 	b.transition = nil
 	b.transitionAll = false
-	if !preserveTCP {
+	if !preserveTCP && bypass == nil {
 		b.hot.mu.Lock()
 		b.hot.status.State = "HOT_ATTACH_RECONNECTING"
 		if err != nil {
@@ -263,7 +287,7 @@ func (b *WinDivertBackend) reconfigureApplications(ids []string, change func() e
 		b.hot.mu.Unlock()
 	}
 	b.policyMu.Unlock()
-	if !preserveTCP {
+	if !preserveTCP && bypass == nil {
 		select {
 		case b.hotRequests <- struct{}{}:
 		default:

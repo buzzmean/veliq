@@ -102,7 +102,7 @@ func readPolicyWatchdogStatus(ctx context.Context, m Manifest) (Snapshot, error)
 }
 
 func browserPolicyCleanupMask(s *Snapshot, now time.Time) [2]bool {
-	if s == nil || !s.Connected || !s.Optimizing || !s.Backend.Ready || !s.CapturePermitted || s.BrowserPolicy.LastCheck.IsZero() || now.Sub(s.BrowserPolicy.LastCheck) > 15*time.Second {
+	if s == nil || !s.Connected || !s.Optimizing || (!s.Backend.Ready && !(s.AntiCheat != nil && s.AntiCheat.Suspended)) || !s.CapturePermitted || s.BrowserPolicy.LastCheck.IsZero() || now.Sub(s.BrowserPolicy.LastCheck) > 15*time.Second {
 		return [2]bool{true, true}
 	}
 	return [2]bool{!s.BrowserPolicy.ChromeReady || s.BrowserPolicy.ChromeCheckedAt.IsZero() || now.Sub(s.BrowserPolicy.ChromeCheckedAt) > 15*time.Second, !s.BrowserPolicy.EdgeReady || s.BrowserPolicy.EdgeCheckedAt.IsZero() || now.Sub(s.BrowserPolicy.EdgeCheckedAt) > 15*time.Second}

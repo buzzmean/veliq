@@ -64,7 +64,7 @@ func (c *Controller) FinishEmergencyStop() error {
 	policyErr:=c.cleanupOwnedBrowserPoliciesLocked(nil)
 	c.browser.mu.Unlock()
 	var captureErr error
-	if c.Backend!=nil {captureErr=c.Backend.Stop()}
+	if c.Backend!=nil {captureErr=c.stopCapture()}
 	c.activationMu.Unlock()
 	c.Close()
 	if c.Backend!=nil && c.Backend.Status().Ready {captureErr=errors.New("EMERGENCY_CAPTURE_STILL_ACTIVE")}

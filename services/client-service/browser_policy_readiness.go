@@ -124,7 +124,7 @@ func (c *Controller) browserPolicyBaseReason() string {
 	if !enabled {
 		return "OPTIMIZATION_DISABLED"
 	}
-	if c.Backend == nil || !c.Backend.Status().Ready {
+	if c.Backend == nil || (!c.Backend.Status().Ready && !(c.antiCheat != nil && c.antiCheat.view.Load().Suspended)) {
 		return "CAPTURE_NOT_READY"
 	}
 	p := &c.browser.readiness
@@ -356,7 +356,7 @@ func (c *Controller) connectionReason(s Snapshot) string {
 	if !s.Optimizing {
 		return "OPTIMIZATION_DISABLED"
 	}
-	if !s.Backend.Ready {
+	if !s.Backend.Ready && !(s.AntiCheat != nil && s.AntiCheat.Suspended) {
 		return "CAPTURE_NOT_READY"
 	}
 	if !s.Connected {

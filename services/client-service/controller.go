@@ -57,6 +57,7 @@ type Settings struct {
 	YouTubeViaRelay bool `json:"youtube_via_relay,omitempty"`
 }
 type Snapshot struct {
+	AntiCheat *AntiCheatStatus `json:"anticheat_safe_mode,omitempty"`
 	*FailoverStatus
 	VoicePacketsRecovered *uint64                          `json:"voice_packets_recovered,omitempty"`
 	UDPSessionsResumed    *uint64                          `json:"udp_sessions_resumed,omitempty"`
@@ -93,6 +94,7 @@ type Snapshot struct {
 	ActiveAppExecutables map[string]string             `json:"active_app_executables,omitempty"`
 }
 type Controller struct {
+	antiCheat         *antiCheat
 	failover          *instantFailover
 	qosLAN            atomic.Pointer[[]netip.Prefix]
 	voiceProtected    bool
@@ -209,6 +211,7 @@ func NewForManifest(ctx context.Context, manifest Manifest) *Controller {
 		c.Engine.BulkDownload = c.bulkDownload
 		c.refreshQoSLAN()
 	}
+	c.antiCheat = newAntiCheat(manifest)
 	c.voiceProtected = manifest.VoiceAntiRobotingV1
 	c.udpResume = manifest.UDPSessionResumptionV1
 	c.gameAntiLoss = manifest.AdaptiveAntiPacketLossV1
@@ -401,7 +404,7 @@ func (c *Controller) closeResources() {
 		server.Close()
 	}
 	if c.Backend != nil {
-		c.Backend.Stop()
+		c.stopCapture()
 	}
 	c.wg.Wait()
 	if d := c.diagnostics.Load(); d != nil && d.done != nil {
@@ -512,6 +515,12 @@ func (c *Controller) selectorForProtocol(protocol string) *optimizer.RouteSelect
 	return c.Selector
 }
 func (c *Controller) Classify(identity windowsplatform.ProcessIdentity, t windowsplatform.Tuple) windowsplatform.Decision {
+	if c.antiCheat != nil {
+		return c.safeCaptureDecision(identity, c.classifyNative(identity, t))
+	}
+	return c.classifyNative(identity, t)
+}
+func (c *Controller) classifyNative(identity windowsplatform.ProcessIdentity, t windowsplatform.Tuple) windowsplatform.Decision {
 	c.mu.Lock()
 	enabled := c.enabled
 	c.mu.Unlock()
@@ -737,6 +746,14 @@ func (c *Controller) Snapshot() Snapshot {
 		tx += btx
 	}
 	snapshot := Snapshot{CaptureActive: backend.Ready, CapturePermitted: c.activationNetworkAllowed(), HotAttach: c.hotAttachStatus(), Version: "0.3.0-dev", Build: buildStamp(), Connected: (c.Demo || backend.Ready) && (controlPlaneURL == "" || c.relayConnected()), Optimizing: enabled && (c.Demo || backend.Ready), Demo: c.Demo, Backend: backend, Primary: selection.Primary, Secondary: selection.Secondary, Tertiary: selection.Tertiary, Routes: views, Profiles: c.Profiles.List(), RXBytes: rx, TXBytes: tx, History: history, Flows: flows, Settings: settings, ControlPlane: controlPlaneURL, ActiveApps: apps}
+	if c.antiCheat != nil {
+		snapshot.AntiCheat = c.antiCheat.view.Load()
+		if snapshot.AntiCheat.Suspended && snapshot.CapturePermitted {
+			snapshot.Optimizing = enabled
+			snapshot.Connected = controlPlaneURL == "" || c.relayConnected()
+			snapshot.CaptureBlockedReason = "SUSPENDED_BY_ANTICHEAT"
+		}
+	}
 	if f := c.failover; f != nil {
 		snapshot.FailoverStatus = f.status.Load()
 	}

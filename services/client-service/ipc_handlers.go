@@ -378,7 +378,7 @@ func (c *Controller) handleOptimize(ctx context.Context, raw json.RawMessage) (a
 	if c.Backend != nil {
 		if v.Enabled {
 			if !c.Backend.Status().Ready {
-				if e := c.Backend.Start(c.ctx, c.Classify); e != nil {
+				if e := c.startCapture(c.Classify,true); e != nil {
 					c.ObserveDiagnosticError("CAPTURE_START",e)
 					c.mu.Lock()
 					c.enabled = wasEnabled
@@ -388,7 +388,7 @@ func (c *Controller) handleOptimize(ctx context.Context, raw json.RawMessage) (a
 				}
 			}
 		} else {
-			if e := c.Backend.Stop(); e != nil {
+			if e := c.stopCapture(); e != nil {
 				return nil, e
 			}
 		}

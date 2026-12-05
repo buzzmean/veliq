@@ -327,7 +327,7 @@ func (c *Controller) handleNativeBrowser(ctx context.Context, method string, raw
 			}
 			return d
 		}
-		if err := c.Backend.Start(c.ctx, classify); err != nil {
+		if err := c.startCapture(classify,false); err != nil {
 			return nil, errors.New("NATIVE_CAPTURE_START_FAILED")
 		}
 	}

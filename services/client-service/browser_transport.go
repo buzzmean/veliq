@@ -278,7 +278,7 @@ func (c *Controller) openBrowser(ctx context.Context, q browserproxy.Request, pl
 		// while plain DIRECT/authenticated RELAY can use the existing engine
 		// when capture is down. All owner/network/protected-floor checks above
 		// still apply. Never retry here after a delegated open has begun.
-		if c.nativeBackendReady() || d.Route.Local() {
+		if (c.antiCheat == nil && c.nativeBackendReady()) || d.Route.Local() {
 			return c.openNativePAC(ctx, q, plan, d)
 		}
 	}
