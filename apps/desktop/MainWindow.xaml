@@ -220,7 +220,7 @@
        </DataGrid.Columns></DataGrid>
       </DockPanel>
 
-      <ScrollViewer x:Name="Statistics" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"><StackPanel>
+      <ScrollViewer x:Name="Statistics" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" PreviewMouseWheel="StatisticsWheel"><StackPanel Background="Transparent">
        <UniformGrid Columns="4" Margin="0,0,0,4">
         <Border Style="{StaticResource Card}" Margin="0,0,10,10"><StackPanel><TextBlock Text="{ui:Tr Latency}" Style="{StaticResource Caption}"/><TextBlock Text="{Binding CurrentLatency}" Style="{StaticResource Metric}" FontSize="20"/></StackPanel></Border>
         <Border Style="{StaticResource Card}" Margin="0,0,10,10"><StackPanel><TextBlock Text="{ui:Tr Jitter}" Style="{StaticResource Caption}"/><TextBlock Text="{Binding Jitter}" Style="{StaticResource Metric}" FontSize="20"/></StackPanel></Border>
@@ -240,7 +240,7 @@
         <DataGridTextColumn Header="{ui:Tr Jitter}" Binding="{Binding Jitter}" Width="130"/>
         <DataGridTextColumn Header="{ui:Tr PacketLoss}" Binding="{Binding Loss}" Width="130"/>
        </DataGrid.Columns></DataGrid>
-       <StackPanel Margin="0,16,0,0"><TextBlock Text="{ui:Tr RouteChanges}" Style="{StaticResource H2}" Margin="0,0,0,8"/><ListBox ItemsSource="{Binding Changes}" Height="130"/></StackPanel>
+       <StackPanel Margin="0,16,0,0"><TextBlock Text="{ui:Tr RouteChanges}" Style="{StaticResource H2}" Margin="0,0,0,8"/><ListBox x:Name="RouteChangesList" ItemsSource="{Binding Changes}" Height="130"/></StackPanel>
       </StackPanel></ScrollViewer>
 
       <ScrollViewer x:Name="LocalStrategies" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"><StackPanel MaxWidth="900" HorizontalAlignment="Left">

@@ -350,6 +350,24 @@ public partial class MainWindow : Window
             });
         } finally { autoRunning = false; }
     }
+    void StatisticsWheel(object sender, System.Windows.Input.MouseWheelEventArgs e)
+    {
+        if (e.Delta == 0) return;
+        for (var element = e.OriginalSource as DependencyObject; element != null && element != Statistics;
+             element = element is System.Windows.Media.Visual or System.Windows.Media.Media3D.Visual3D
+                 ? System.Windows.Media.VisualTreeHelper.GetParent(element) : LogicalTreeHelper.GetParent(element))
+        {
+            if (element is not ScrollViewer inner) continue;
+            if (e.Delta > 0 ? inner.VerticalOffset > 0 : inner.VerticalOffset < inner.ScrollableHeight)
+                return;
+            e.Handled = true;
+            Statistics.RaiseEvent(new System.Windows.Input.MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta)
+            {
+                RoutedEvent = System.Windows.Input.Mouse.MouseWheelEvent
+            });
+            return;
+        }
+    }
     void RouteGridWheel(object sender, System.Windows.Input.MouseWheelEventArgs e)
     {
         if (sender is DataGrid grid && ScrollRoutes(grid, System.Windows.Input.Keyboard.Modifiers, e.Delta))

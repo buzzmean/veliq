@@ -255,6 +255,89 @@ internal static partial class Program
         main.Exit(); Pump();
         Pass("Services keep selectable application rows while diagnostics grow, at default and minimum window sizes");
     }
+    static void StatisticsScrolling()
+    {
+        var main = Window(new() { MinimizeToTray = false, ShowTechnical = true });
+        try
+        {
+            main.Width = 960;
+            main.Height = 640;
+            main.Show(); Pump();
+            main.ShowPage("Diagnostics");
+            main.ShowDiagnosticsTab("Statistics");
+            Pump();
+            var page = (ScrollViewer)main.FindName("Statistics");
+            var root = (StackPanel)page.Content;
+            var measurements = (DataGrid)main.FindName("MeasurementsTable");
+            var changes = (System.Windows.Controls.ListBox)main.FindName("RouteChangesList");
+            void Wheel(UIElement source, int delta)
+            {
+                var e = new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, delta)
+                    { RoutedEvent = Mouse.PreviewMouseWheelEvent };
+                source.RaiseEvent(e);
+                if (!e.Handled)
+                {
+                    e.RoutedEvent = Mouse.MouseWheelEvent;
+                    source.RaiseEvent(e);
+                }
+                Pump();
+            }
+            void CenterPage()
+            {
+                page.ScrollToVerticalOffset(page.ScrollableHeight / 2);
+                Pump();
+            }
+            CenterPage();
+            UIElement? blank = null;
+            for (int y = 1; y < page.ActualHeight && blank == null; y += 2)
+                for (int x = 1; x < page.ActualWidth && blank == null; x += 8)
+                    if (page.InputHitTest(new Point(x, y)) == root) blank = root;
+            Require(blank != null, $"Пустая область недоступна для колеса: {page.ActualWidth}x{page.ActualHeight}, offset={page.VerticalOffset}, extent={page.ExtentHeight}");
+            double before = page.VerticalOffset;
+            Wheel(blank!, -120);
+            Require(page.VerticalOffset > before, "Пустая область не прокручивает страницу");
+
+            foreach (ItemsControl table in new ItemsControl[] { measurements, changes })
+            {
+                foreach (int count in new[] { 0, 80 })
+                {
+                    table.ItemsSource = Enumerable.Range(0, count).Select(i => new { Time = i }).ToArray();
+                    Pump();
+                    var inner = FindScroll(table) ?? throw new Exception(table.Name + ": нет ScrollViewer");
+                    foreach (int delta in new[] { -120, 120 })
+                    {
+                        CenterPage();
+                        if (delta > 0) inner.ScrollToTop(); else inner.ScrollToBottom();
+                        Pump();
+                        before = page.VerticalOffset;
+                        Wheel(inner, delta);
+                        Require((page.VerticalOffset - before) * delta < 0, $"{table.Name}: край, строки={count}, delta={delta}");
+                    }
+                    if (count > 0)
+                    {
+                        inner.ScrollToTop();
+                        Pump();
+                        before = page.VerticalOffset;
+                        Wheel(inner, -120);
+                        Require(inner.VerticalOffset > 0 && page.VerticalOffset == before, table.Name + ": внутренняя прокрутка");
+                    }
+                }
+            }
+            Pass("Статистика: пустая область, обе границы заполненных и пустых таблиц, внутренняя прокрутка");
+        }
+        finally { main.Exit(); Pump(); }
+    }
+
+    static ScrollViewer? FindScroll(DependencyObject parent)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); ++i)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            var viewer = child as ScrollViewer ?? FindScroll(child);
+            if (viewer != null) return viewer;
+        }
+        return null;
+    }
     static void ActualDropdownKeyboard(ComboBox box, string name)
     {
         Require(box.IsEnabled && box.Items.Count >= 2, name + " needs an enabled production state with selectable fixture data");
@@ -454,7 +537,8 @@ internal static partial class Program
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/VELIQ;component/Assets/Theme.xaml", UriKind.Relative) });
         try {
-            SetupUpdateBarrierChecks(); WelcomeUiChecks.Run(); CabinetUiChecks.Run(); EmergencyUiChecks.Run(); FreshPCSetupChecks.Run(); ChromeProxyValue(); ChromeRecoveryGuard(); ChromePolicyRecoveryLifecycle(); Picker(); StrategiesNull(); Lifecycle(); ServicesLayout(); Dropdowns(); BrowserAndPrompt(); ManualUpdateButton(); Pass("native WPF desktop regression suite"); return 0;
+            if (args is ["--statistics-scroll"]) { StatisticsScrolling(); return 0; }
+            StatisticsScrolling(); SetupUpdateBarrierChecks(); WelcomeUiChecks.Run(); CabinetUiChecks.Run(); EmergencyUiChecks.Run(); FreshPCSetupChecks.Run(); ChromeProxyValue(); ChromeRecoveryGuard(); ChromePolicyRecoveryLifecycle(); Picker(); StrategiesNull(); Lifecycle(); ServicesLayout(); Dropdowns(); BrowserAndPrompt(); ManualUpdateButton(); Pass("native WPF desktop regression suite"); return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); File.WriteAllText(Path.Combine(Output, "failure.txt"), e.ToString()); return 1; }
         finally { foreach (System.Windows.Window w in app.Windows.Cast<System.Windows.Window>().ToArray()) { if (w is MainWindow m) m.Exit(); else w.Close(); } app.Shutdown(); File.Delete(settings); }
