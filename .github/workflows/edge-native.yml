@@ -18,10 +18,21 @@ on:
       - 'core/flowpolicy/direct_timeout*'
   pull_request:
   workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: 'Exact historical main SHA for the isolated Chrome test'
+        required: true
+        type: string
+      mode:
+        description: 'bisect or detail (detail is limited to 0342e3b0)'
+        required: true
+        type: choice
+        options: [bisect, detail]
 permissions:
   contents: read
 jobs:
   edge-policy:
+    if: github.ref != 'refs/heads/ci/diag-fetch-20261206'
     runs-on: windows-latest
     timeout-minutes: 8
     steps:
@@ -85,3 +96,86 @@ jobs:
             silent-policy.log
             browser-disable.log
             native-hot-attach.log
+
+  diag-chrome:
+    if: github.ref == 'refs/heads/ci/diag-fetch-20261206' && github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.25.x'}
+      - name: Verify pinned historical SHA and prepare isolated native fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $sha='${{ inputs.candidate_sha }}'
+          $mode='${{ inputs.mode }}'
+          if($sha -notmatch '^[0-9a-f]{40}$'){throw 'INVALID_CANDIDATE_SHA'}
+          if($mode -notin @('bisect','detail')){throw 'INVALID_DIAG_MODE'}
+          git merge-base --is-ancestor 328da21787f9f85d795d8d56920385aaf7aea8fd $sha
+          if($LASTEXITCODE){throw 'SHA_BEFORE_GREEN_ANCHOR'}
+          git merge-base --is-ancestor $sha 0342e3b04ebb5068a5d8f490edf2639ee8f1d990
+          if($LASTEXITCODE){throw 'SHA_AFTER_RED_ANCHOR'}
+          if($mode -eq 'detail' -and $sha -ne '0342e3b04ebb5068a5d8f490edf2639ee8f1d990'){throw 'DETAIL_SHA_MISMATCH'}
+          git checkout --detach $sha
+          if($LASTEXITCODE){throw 'HISTORICAL_CHECKOUT_FAILED'}
+          & ./tools/windows/fetch-windivert.ps1
+          if($LASTEXITCODE){throw 'PINNED_DRIVER_PREP_FAILED'}
+          & ./tests/windows-tools/network-provider-warmup.ps1
+          if($LASTEXITCODE){throw 'NETWORK_PROVIDER_WARMUP_FAILED'}
+          New-Item .e2e -ItemType Directory -Force | Out-Null
+          go test -c -o .e2e/browser-recovery-acceptance.exe ./services/client-service/cmd/service
+          if($LASTEXITCODE){throw 'RECOVERY_HELPER_BUILD_FAILED'}
+      - name: One target test with bounded, sanitized output
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $sha='${{ inputs.candidate_sha }}'
+          $mode='${{ inputs.mode }}'
+          $env:VELIQ_TEST_DRIVER_DIR=(Resolve-Path .e2e/windivert).Path
+          $env:VELIQ_TEST_BROWSER_RECOVERY=(Resolve-Path .e2e/browser-recovery-acceptance.exe).Path
+          if($mode -eq 'detail'){
+            $path='internal/browserfixture/chrome.go'
+            $source=[IO.File]::ReadAllText((Resolve-Path $path))
+            $needle='return title, fmt.Errorf("controlled Chrome stage %d fetch failed: %s", stage, raw)'
+            if(!$source.Contains($needle)){throw 'FIXTURE_DIAG_PATCH_ANCHOR_MISSING'}
+            $extra=@'
+          f.mu.Lock()
+          seen := len(f.Seen)
+          f.mu.Unlock()
+          classes := strings.Join(networkFailures, ";")
+          fmt.Printf("CI_DIAG stage=%d origins_seen=%d cdp_failures=%d tls_class=%t dns_class=%t proxy_class=%t timeout_class=%t\n", stage, seen, len(networkFailures), strings.Contains(classes, "ERR_SSL") || strings.Contains(classes, "ERR_CERT"), strings.Contains(classes, "ERR_NAME"), strings.Contains(classes, "ERR_PROXY") || strings.Contains(classes, "ERR_TUNNEL"), strings.Contains(classes, "ERR_TIMED_OUT"))
+          return title, fmt.Errorf("controlled Chrome stage %d fetch failed: %s", stage, raw)
+          '@
+            [IO.File]::WriteAllText((Resolve-Path $path),$source.Replace($needle,$extra))
+            $path='platform/windows/browser_acceptance_windows_test.go'
+            $source=[IO.File]::ReadAllText((Resolve-Path $path))
+            $needle='t.Fatal("controlled Chrome HTTP(S) failed", err, out, view, "native status", string(nativeRaw), "native packet trace", string(traceRaw), "YouTube capture", string(captureRaw))'
+            if(!$source.Contains($needle)){throw 'WINDOWS_DIAG_PATCH_ANCHOR_MISSING'}
+            $extra=@'
+          ing := backend.CaptureIngressStatus()
+          t.Logf("CI_DIAG pac_present=%t health_present=%t capture_tcp=%d deferred_syn=%d reflected=%d relay_connections=%d alternative_dns=%d poisoned_dns=%d service=in_process_only", pac != "", f.HealthURL != "", ing.TCPPackets, ing.NativeDeferredSYN, ing.ReflectedAccepts, server.Metrics.TCPConnections.Load(), f.AlternativeDNSQueries.Load(), f.PoisonedDNSAnswers.Load())
+          t.Fatal("controlled Chrome HTTP(S) failed", err, out, view, "native status", string(nativeRaw), "native packet trace", string(traceRaw), "YouTube capture", string(captureRaw))
+          '@
+            [IO.File]::WriteAllText((Resolve-Path $path),$source.Replace($needle,$extra))
+          }
+          $script:seen=$false
+          $script:stage1=$false
+          & go test -v -count=1 -timeout 180s ./platform/windows -run '^TestChromeSitesNativeAcceptance$' 2>&1 | ForEach-Object {
+            $line=[string]$_
+            if($line.Contains('controlled Chrome stage 1 fetch failed')){$script:stage1=$true; Write-Output 'CI_DIAG_STAGE1_FETCH_FAIL'}
+            elseif($line -match 'CI_DIAG|--- (FAIL|PASS): TestChromeSitesNativeAcceptance'){
+              if($line -match '--- (FAIL|PASS): TestChromeSitesNativeAcceptance'){$script:seen=$true}
+              $safe=[regex]::Replace($line,'\b(?:\d{1,3}\.){3}\d{1,3}\b','[IP]')
+              Write-Output $safe.Substring(0,[Math]::Min(300,$safe.Length))
+            }
+          }
+          $exitCode=$LASTEXITCODE
+          if(!$script:seen){Write-Output "CI_DIAG_RESULT sha=$sha mode=$mode status=INVALID_SETUP exit=$exitCode"; exit 2}
+          if($exitCode -eq 0){Write-Output "CI_DIAG_RESULT sha=$sha mode=$mode status=PASS"; exit 0}
+          if($script:stage1){Write-Output "CI_DIAG_RESULT sha=$sha mode=$mode status=STAGE1_FAIL"; exit 1}
+          Write-Output "CI_DIAG_RESULT sha=$sha mode=$mode status=INVALID_OTHER_FAIL exit=$exitCode"
+          exit 2
