@@ -345,3 +345,34 @@ func TestAntiCheatIPCWhileCaptureStopHangs(t *testing.T) {
 		t.Fatal("неподтверждённая выгрузка")
 	}
 }
+
+func TestAntiCheatRetainsOwnerSystemProxyWithoutBrowserProfile(t *testing.T) {
+	c, backend, _ := safeFixture(t, true)
+	path, _, state, exchange := authorityLeaseFixture(t)
+	c.customPath, c.BrowserOwnerSID = path, "owner"
+	c.browser.authority.exchange = exchange
+	c.settings.Automatic = true
+	c.retryBrowserAuthority(true)
+	installed := *state
+	if installed.Server == "" || !c.authorityStatus().Applied {
+		t.Fatal("системный прокси не готов до остановки захвата", c.authorityStatus().Reason)
+	}
+	c.antiCheat.observe(c, time.Now(), []string{"cod.exe"}, nil)
+	waitAntiCheatStop(t, c.antiCheat)
+	c.retryBrowserAuthority(true)
+	if backend.Status().Ready || *state != installed || !c.authorityStatus().Applied || !c.browser.authority.server.Snapshot().Listening {
+		t.Fatal("остановка драйвера нарушила прокси владельца")
+	}
+	c.mu.Lock()
+	c.enabled = false
+	c.mu.Unlock()
+	c.retryBrowserAuthority(true)
+	if *state != installed || !c.authorityGuardPending() {
+		t.Fatal("временная недоступность AUTO сняла защиту")
+	}
+	c.activation.stopAutomatic.Store(true)
+	c.retryBrowserAuthority(true)
+	if *state == installed {
+		t.Fatal("явное выключение не восстановило исходные настройки")
+	}
+}

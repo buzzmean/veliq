@@ -7,12 +7,15 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"github.com/buzzmean/veliq/core/optimizer"
+	wp "github.com/buzzmean/veliq/platform/windows"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -192,5 +195,38 @@ func TestWarzoneHostsLifecycle(t *testing.T) {
 		if err := hosts(true); err == nil || string(read()) != bad {
 			t.Fatal("unsafe edit", bad, err)
 		}
+	}
+}
+
+func TestWarzoneFailedPrimaryUsesHealthyRelayForDNSAndOrigin(t *testing.T) {
+	c := New(context.Background())
+	defer c.Close()
+	network := strings.Repeat("a", 64)
+	now := time.Now()
+	c.network.Store(&wp.NetworkContext{Fingerprint: network, ObservedAt: now})
+	c.relayPrimary.primary = "primary:443"
+	bad := new(unwantedGameRelay)
+	c.Engine.SetExactRelay(primaryRelayID, c.relayPrimary.primary, bad)
+	origin, _ := youtubeTLSHTTPFixture(t, warzoneDomains[0], http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	relay := &priorityFixtureRelay{doh: netip.MustParseAddrPort("8.8.8.8:443"), origin: netip.MustParseAddrPort("1.1.1.1:443"), tlsOrigin: origin.Listener.Addr().String()}
+	c.Engine.SetExactRelay("FI", "fi:443", relay)
+	for i := 1; i <= 4; i++ {
+		c.Selector.Observe(optimizer.RouteMeasurement{RouteID: "FI", RouteAddress: "fi:443", Network: network, Available: true, ObservedAt: now.Add(time.Duration(i-5) * time.Second), RTT: 25 * time.Millisecond, Samples: 5, Stability: 1})
+	}
+	lookup := func(ctx context.Context, host string, open browserproxy.DNSOpen) (browserproxy.DNSAnswer, error) {
+		conn, err := open(ctx, relay.doh)
+		if err != nil {
+			return browserproxy.DNSAnswer{}, err
+		}
+		conn.Close()
+		return browserproxy.DNSAnswer{Addresses: []netip.Addr{relay.origin.Addr()}}, nil
+	}
+	conn, err := c.openWarzoneOrigin(context.Background(), netip.MustParseAddrPort("127.0.0.1:56123"), browserproxy.Owner{PID: 7, Exe: "cod.exe"}, warzoneDomains[0], lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if bad.calls.Load() != 1 || len(relay.targets) != 2 || relay.targets[0] != relay.doh || relay.targets[1] != relay.origin {
+		t.Fatal(bad.calls.Load(), relay.targets)
 	}
 }

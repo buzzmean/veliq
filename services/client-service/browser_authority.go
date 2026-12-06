@@ -337,7 +337,9 @@ func (c *Controller) retryBrowserAuthority(force bool) {
 	automatic := c.settings.Automatic
 	enabled := c.enabled && automatic
 	c.mu.Unlock()
-	wanted := false
+	// В AUTO при возможной выгрузке драйвера заранее держим системный
+	// прокси владельца для приложений, включая отдельный клиент Codex.
+	wanted := c.antiCheat != nil
 	chromeWanted, edgeWanted := false, false
 	for _, p := range c.Profiles.List() {
 		if nativeBrowserProfile(p) {
@@ -374,9 +376,8 @@ func (c *Controller) retryBrowserAuthority(force bool) {
 		}
 		return
 	}
-	// Preserve an installed guard while activation/capture/relay recover. A fresh
-	// lane is published only after owner activation and a configured capture path.
-	if !c.activationNetworkAllowed() || !c.nativeBackendConfigured() {
+	// Системному прокси в режиме защиты античита драйвер не требуется.
+	if !c.activationNetworkAllowed() || (!c.nativeBackendConfigured() && c.antiCheat == nil) {
 		a.lastError = "AUTHORITY_ACTIVATION_PENDING"
 		return
 	}

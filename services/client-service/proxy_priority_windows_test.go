@@ -70,8 +70,11 @@ func TestProxyPriorityBrowser(t *testing.T) {
 	}
 	c.BrowserResolver = continuityResolver(t, [4]byte{192, 168, 0, 2})
 	q.Host = "api.openai.com"
+	c.BrowserAlternativeDNS = func(context.Context, string, browserproxy.DNSOpen) (browserproxy.DNSAnswer, error) {
+		return browserproxy.DNSAnswer{Addresses: []netip.Addr{netip.MustParseAddr("1.1.1.1")}}, nil
+	}
 	p, err := c.browserPlan(context.Background(), q)
-	if err != nil || p.Policy.Source != "local_direct" {
+	if err != nil || p.Policy.Source != "force_relay" || p.Destination.Addr().String() != "1.1.1.1" {
 		t.Fatal(p, err)
 	}
 }
@@ -102,11 +105,25 @@ func (r *priorityFixtureRelay) OpenTCP(ctx context.Context, dst netip.AddrPort) 
 }
 
 func TestInstagramCONNECTWithFailedSystemDNS(t *testing.T) {
-	const host = "www.instagram.com"
+	testOwnerConnectWithFailedSystemDNS(t, "www.instagram.com", false)
+}
+
+func TestAntiCheatChatGPTUsesRelayWithCaptureStopped(t *testing.T) {
+	testOwnerConnectWithFailedSystemDNS(t, "chatgpt.com", true)
+}
+
+func testOwnerConnectWithFailedSystemDNS(t *testing.T, host string, suspended bool) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	c := New(ctx)
-	defer c.Close()
+	c, _, _ := safeFixture(t, suspended)
+	if suspended {
+		c.antiCheat.observe(c, time.Now(), []string{"cod.exe"}, nil)
+		waitAntiCheatStop(t, c.antiCheat)
+		if c.Backend.Status().Ready || !c.antiCheat.view.Load().Unloaded {
+			t.Fatal("захват остался включён")
+		}
+	}
 	self, err := wp.NewDiscovery().Lookup(uint32(os.Getpid()))
 	if err != nil {
 		t.Fatal(err)

@@ -53,6 +53,16 @@ func (c *Controller) proxyPriorityPlan(ctx context.Context, q browserproxy.Reque
 		lookup, cancel := context.WithTimeout(ctx, 2*time.Second)
 		addresses, err = resolver.LookupNetIP(lookup, "ip", canonical)
 		cancel()
+		// Защищённое имя с подменённым локальным DNS-ответом также требует
+		// разрешения через релей. Числовые адреса LAN сохраняют свой маршрут.
+		if !local && !domestic && c.forceRelayHost(host) {
+			for _, addr := range addresses {
+				if routing.LocalDestination(addr.Unmap()) {
+					addresses = nil
+					break
+				}
+			}
+		}
 		if err != nil || len(addresses) == 0 {
 			if domestic || local || ctx.Err() != nil {
 				return browserproxy.Plan{}, true, browserproxy.ErrOriginDNS
@@ -128,19 +138,7 @@ func (c *Controller) openForceRelay(ctx context.Context, q browserproxy.Request,
 	if network == "" {
 		network = c.gameMeasurementNetwork()
 	}
-	c.relayPrimary.mu.Lock()
-	address := c.relayPrimary.primary
-	c.relayPrimary.mu.Unlock()
-	type node struct{ id, address string }
-	nodes := []node{}
-	if address != "" {
-		nodes = append(nodes, node{primaryRelayID, address})
-	}
-	for _, score := range c.Selector.HealthyRelays(time.Now(), network) {
-		if score.ID != primaryRelayID && score.Measurement.RouteAddress != "" {
-			nodes = append(nodes, node{score.ID, score.Measurement.RouteAddress})
-		}
-	}
+	nodes := c.relayCandidates(network)
 	host := strings.TrimSuffix(strings.ToLower(q.Host), ".")
 	var failures error
 	for _, n := range nodes {
@@ -174,6 +172,24 @@ func (c *Controller) openForceRelay(ctx context.Context, q browserproxy.Request,
 		failures = errors.Join(failures, err)
 	}
 	return nil, errors.Join(errors.New("force relay unavailable"), failures)
+}
+
+type relayCandidate struct{ id, address string }
+
+func (c *Controller) relayCandidates(network string) []relayCandidate {
+	c.relayPrimary.mu.Lock()
+	address := c.relayPrimary.primary
+	c.relayPrimary.mu.Unlock()
+	nodes := []relayCandidate{}
+	if address != "" {
+		nodes = append(nodes, relayCandidate{primaryRelayID, address})
+	}
+	for _, score := range c.Selector.HealthyRelays(time.Now(), network) {
+		if score.ID != primaryRelayID && score.Measurement.RouteAddress != "" {
+			nodes = append(nodes, relayCandidate{score.ID, score.Measurement.RouteAddress})
+		}
+	}
+	return nodes
 }
 
 type relayCooldownKey struct{ network, host, id, address string }

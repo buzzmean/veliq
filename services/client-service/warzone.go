@@ -134,7 +134,7 @@ func (w *warzoneForwarder) forward(ctx context.Context, conn net.Conn, cancelFor
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil && !errors.Is(err, errWarzoneOwner) {
-			slog.Warn("Отмена перенаправления обновлений Warzone", "domain", host, "relay", primaryRelayID, "error", err)
+			slog.Warn("Отмена перенаправления обновлений Warzone", "domain", host, "error", err)
 			cancelForwarder()
 		}
 		return
@@ -174,14 +174,31 @@ func (c *Controller) openWarzone(ctx context.Context, conn net.Conn, host string
 }
 
 func (c *Controller) openWarzoneOrigin(ctx context.Context, src netip.AddrPort, owner browserproxy.Owner, host string, lookup browserproxy.DNSLookup) (net.Conn, error) {
-	c.relayPrimary.mu.Lock()
-	address := c.relayPrimary.primary
-	c.relayPrimary.mu.Unlock()
-	if address == "" {
-		return nil, errors.New("Warzone primary relay unavailable")
+	var failures error
+	for _, node := range c.relayCandidates(c.gameMeasurementNetwork()) {
+		if err := ctx.Err(); err != nil {
+			return nil, errors.Join(err, failures)
+		}
+		attempt, cancel := context.WithTimeout(ctx, 2*time.Second)
+		upstream, err := c.openWarzoneVia(attempt, src, owner, host, lookup, node)
+		cancel()
+		if err == nil {
+			if node.id != primaryRelayID {
+				slog.Info("Обновления Warzone направлены через резервный релей", "domain", host, "relay", node.id, "previous_errors", failures)
+			}
+			return upstream, nil
+		}
+		failures = errors.Join(failures, fmt.Errorf("%s: %w", node.id, err))
+		if !c.activationNetworkAllowed() || errors.Is(err, routing.ErrFlowExists) || errors.Is(err, routing.ErrLimit) {
+			break
+		}
 	}
+	return nil, errors.Join(errors.New("нет доступного релея для обновлений Warzone"), failures)
+}
+
+func (c *Controller) openWarzoneVia(ctx context.Context, src netip.AddrPort, owner browserproxy.Owner, host string, lookup browserproxy.DNSLookup, node relayCandidate) (net.Conn, error) {
 	flow := routing.Flow{PID: owner.PID, ProcessPath: owner.Exe, ApplicationID: "warzone-updates", Source: src, OriginService: "warzone-updates",
-		PinnedPolicy: &routing.Policy{Route: routing.Route{RelayID: primaryRelayID}, ExactRelay: true, RelayAddress: address, BlockOnFailure: true}}
+		PinnedPolicy: &routing.Policy{Route: routing.Route{RelayID: node.id}, ExactRelay: true, RelayAddress: node.address, BlockOnFailure: true}}
 	open := func(ctx context.Context, dst netip.AddrPort) (net.Conn, error) {
 		f := flow
 		f.Destination = dst
@@ -193,7 +210,7 @@ func (c *Controller) openWarzoneOrigin(ctx context.Context, src netip.AddrPort, 
 	// Resolve outside the machine's hosts file and from the relay's network.
 	answer, err := lookup(ctx, host, open)
 	if err != nil {
-		return nil, fmt.Errorf("DNS через основной релей: %w", err)
+		return nil, fmt.Errorf("DNS через релей: %w", err)
 	}
 	if len(answer.Addresses) == 0 {
 		return nil, errors.New("Warzone DNS returned no origin address")
