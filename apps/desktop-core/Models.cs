@@ -39,6 +39,7 @@ public sealed class Profile
 }
 public sealed class Route
 {
+    public bool TransportConnected { get; set; }
     public QualityMetrics? Quality
     {
         get; set;
@@ -179,7 +180,8 @@ public sealed class CaptureEvidence
     {
         get; set;
     }
-    public CaptureFlow[] Flows { get; set; } = [];
+    CaptureFlow[] flows = [];
+    public CaptureFlow[] Flows { get => flows; set => flows = value ?? []; }
 }
 public sealed class FlowPolicyEvidence {public string RelayId {get;set;}="";public string Action {get;set;}="";public string Reason {get;set;}="";public string Source {get;set;}="";public string Fallback {get;set;}="";}
 public sealed class UdpHealthEvidence

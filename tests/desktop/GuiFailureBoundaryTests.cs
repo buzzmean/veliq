@@ -10,7 +10,27 @@ public class GuiFailureBoundaryTests {
  public async Task OptionalDiagnosticExceptionKeepsAuthenticatedProfilesAndButtons(string method){
   var vm=new DesktopViewModel(new AuxiliaryFault(method,new InvalidOperationException("secret runtime value")));
   await vm.RefreshAsync();Assert.True(vm.Available);Assert.True(vm.CanControl);Assert.Single(vm.Applications);
-  Assert.NotNull(vm.LastGuiFailure);Assert.DoesNotContain("secret",vm.Notice);Assert.Empty(vm.Error);
+  Assert.NotNull(vm.LastGuiFailure);Assert.DoesNotContain("Некоторые сведения",vm.Notice);Assert.DoesNotContain("secret",vm.Notice);Assert.Empty(vm.Error);
+ }
+ [Fact] public void EmptyCaptureFlowsKeepValidStatus(){
+  var core = new FakeService();
+  var vm = new DesktopViewModel(core);
+  var capture = System.Text.Json.JsonSerializer.Deserialize<CaptureEvidence>("""{"flows":null}""",WireJson.Options);
+  vm.Apply(core.State, [], capture);
+  Assert.True(vm.Available);
+  Assert.Single(vm.Applications);
+ }
+ [Fact] public void GameUdpAcceptsEmptyGoSlices(){
+  var wire="""{"profiles":[{"profile_id":"game","engine":{"enabled":true,"flows":null}}]}""";
+  var vm=new DesktopViewModel(new FakeService());
+  vm.ApplyGameUdp(System.Text.Json.JsonSerializer.Deserialize<GameUdpStatus>(wire,WireJson.Options)!);
+  Assert.Single(vm.GameUdpProfiles);
+ }
+ [Fact] public async Task ConnectedRelaySelectableBeforeProbeHistory(){
+  var svc=new FakeService();var vm=new DesktopViewModel(svc);
+  var relay=svc.State.Routes[1];relay.ObservedAt=default;relay.Status="warming_up";relay.TransportConnected=true;
+  await vm.RefreshAsync();Assert.Contains(vm.Relays,r=>r.Value==relay.Id);
+  Assert.True(await vm.SetProfileAsync(svc.State.Profiles[0],"MANUAL",relay.Id));
  }
  [Fact]public async Task CorruptChromeStateOrDeadHelperCannotEraseValidStatus(){
   var vm=new DesktopViewModel(new FakeService());await vm.RefreshAsync();var profile=vm.Applications[0].Profile;

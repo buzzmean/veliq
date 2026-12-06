@@ -18,6 +18,7 @@ import (
 	"github.com/buzzmean/veliq/core/flowpolicy"
 	"github.com/buzzmean/veliq/core/ipc"
 	"github.com/buzzmean/veliq/core/profiles"
+	"github.com/buzzmean/veliq/core/routing"
 	wp "github.com/buzzmean/veliq/platform/windows"
 )
 
@@ -183,6 +184,19 @@ func TestAntiCheatStrict(t *testing.T) {
 	}
 	if c.Snapshot().AntiCheat.Mode != "strict_bypass" || calls.Load() != 0 || b.stops.Load() != 0 || !b.ready.Load() {
 		t.Fatal(c.Snapshot().AntiCheat)
+	}
+}
+func TestAntiCheatSafeRelayWithoutLocalStrategy(t *testing.T) {
+	c, _, _ := safeFixture(t, true)
+	c.antiCheat.observe(c, time.Now(), []string{"vgc.exe"}, nil)
+	id := wp.ProcessIdentity{PID: 7, CreationTime: 1, Path: "game.exe"}
+	d := wp.Decision{Route: routing.Route{RelayID: "approved"}, BlockOnFailure: true}
+	if got := c.safeCaptureDecision(id, d); got.Block || got.Route != d.Route {
+		t.Fatal(got)
+	}
+	d.LocalStrategyID = "unapproved"
+	if got := c.safeCaptureDecision(id, d); !got.Block || got.LocalStrategyID != "" {
+		t.Fatal(got)
 	}
 }
 func TestAntiCheatManualOffDuringPause(t *testing.T) {

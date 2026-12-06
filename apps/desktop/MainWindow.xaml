@@ -193,6 +193,7 @@
        <StackPanel DockPanel.Dock="Top">
         <Button Style="{StaticResource Primary}" HorizontalAlignment="Left" Click="RunDiagnostics" IsEnabled="{Binding CanControl}"><StackPanel Orientation="Horizontal"><Path Data="{StaticResource IconRefresh}" Width="16" Height="16" Stretch="Uniform" Stroke="{StaticResource OnControl}" StrokeThickness="1.75" Margin="0,0,8,0"/><TextBlock Text="{ui:Tr RunDiagnostics}" Foreground="{StaticResource OnControl}"/></StackPanel></Button>
         <TextBlock Text="{ui:Tr DiagnosticMtu}" Style="{StaticResource Hint}"/>
+        <TextBlock Text="{Binding AuxiliaryDiagnostic}" Style="{StaticResource Hint}"/>
         <TextBlock Text="{Binding BrowserStartupSummary}" Style="{StaticResource Hint}"/>
        </StackPanel>
        <DataGrid ItemsSource="{Binding Diagnostics}"><DataGrid.Columns>
@@ -203,7 +204,7 @@
       </DockPanel>
 
       <DockPanel x:Name="Routes" Visibility="Collapsed"><TextBlock DockPanel.Dock="Top" Text="{ui:Tr RoutesHint}" Style="{StaticResource Hint}" Margin="2,0,2,12"/>
-       <DataGrid ItemsSource="{Binding Routes}" ScrollViewer.HorizontalScrollBarVisibility="Auto"><DataGrid.Columns>
+       <DataGrid x:Name="RoutesTable" ItemsSource="{Binding Routes}" PreviewMouseWheel="RouteGridWheel" ScrollViewer.HorizontalScrollBarVisibility="Auto"><DataGrid.Columns>
         <DataGridTextColumn Header="{ui:Tr ServerOrRoute}" Binding="{Binding Name}" Width="Auto" MinWidth="160"/>
         <DataGridTextColumn Header="{ui:Tr RouteStatus}" Binding="{Binding Status}" Width="Auto" MinWidth="125"/>
         <DataGridTextColumn Header="{ui:Tr Latency}" Binding="{Binding Rtt}" Width="Auto" MinWidth="110"/>
@@ -219,7 +220,7 @@
        </DataGrid.Columns></DataGrid>
       </DockPanel>
 
-      <DockPanel x:Name="Statistics" Visibility="Collapsed"><StackPanel DockPanel.Dock="Top">
+      <ScrollViewer x:Name="Statistics" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"><StackPanel>
        <UniformGrid Columns="4" Margin="0,0,0,4">
         <Border Style="{StaticResource Card}" Margin="0,0,10,10"><StackPanel><TextBlock Text="{ui:Tr Latency}" Style="{StaticResource Caption}"/><TextBlock Text="{Binding CurrentLatency}" Style="{StaticResource Metric}" FontSize="20"/></StackPanel></Border>
         <Border Style="{StaticResource Card}" Margin="0,0,10,10"><StackPanel><TextBlock Text="{ui:Tr Jitter}" Style="{StaticResource Caption}"/><TextBlock Text="{Binding Jitter}" Style="{StaticResource Metric}" FontSize="20"/></StackPanel></Border>
@@ -232,16 +233,15 @@
        </UniformGrid>
        <TextBlock Text="{ui:Tr QualityScope}" Style="{StaticResource Hint}"/>
        <TextBlock Text="{ui:Tr RecentMeasurements}" Style="{StaticResource H2}" Margin="0,4,0,0"/><TextBlock Text="{ui:Tr MeasurementsHint}" Style="{StaticResource Hint}"/>
-      </StackPanel>
-       <StackPanel DockPanel.Dock="Bottom" Margin="0,16,0,0"><TextBlock Text="{ui:Tr RouteChanges}" Style="{StaticResource H2}" Margin="0,0,0,8"/><ListBox ItemsSource="{Binding Changes}" Height="130"/></StackPanel>
-       <DataGrid ItemsSource="{Binding Measurements}"><DataGrid.Columns>
+       <DataGrid x:Name="MeasurementsTable" Height="260" RowHeight="28" ItemsSource="{Binding Measurements}"><DataGrid.Columns>
         <DataGridTextColumn Header="{ui:Tr Time}" Binding="{Binding Time}" Width="110"/>
         <DataGridTextColumn Header="{ui:Tr CurrentRoute}" Binding="{Binding Route}" Width="*"/>
         <DataGridTextColumn Header="{ui:Tr Latency}" Binding="{Binding Rtt}" Width="130"/>
         <DataGridTextColumn Header="{ui:Tr Jitter}" Binding="{Binding Jitter}" Width="130"/>
         <DataGridTextColumn Header="{ui:Tr PacketLoss}" Binding="{Binding Loss}" Width="130"/>
        </DataGrid.Columns></DataGrid>
-      </DockPanel>
+       <StackPanel Margin="0,16,0,0"><TextBlock Text="{ui:Tr RouteChanges}" Style="{StaticResource H2}" Margin="0,0,0,8"/><ListBox ItemsSource="{Binding Changes}" Height="130"/></StackPanel>
+      </StackPanel></ScrollViewer>
 
       <ScrollViewer x:Name="LocalStrategies" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"><StackPanel MaxWidth="900" HorizontalAlignment="Left">
        <WrapPanel><Button Content="{ui:Tr DiscordPreset}" Tag="discord" Click="QuickPreset"/><Button Content="{ui:Tr YouTubePreset}" Tag="youtube" Click="QuickPreset"/></WrapPanel>

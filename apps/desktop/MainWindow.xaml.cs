@@ -316,46 +316,52 @@ public partial class MainWindow : Window
             Mode.SelectedValue = row.Profile.Mode;
             ProfileFallback.SelectedValue=row.Profile.Fallback ?? "";
             RelayChoice.SelectedValue = row.Profile.RelayId;
+            SelectDefaultRelay();
         }
     }
     void ModeChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (RelayChoice is not null)
+        if (RelayChoice is not null) {
             RelayChoice.IsEnabled = (string?)Mode.SelectedValue == "MANUAL";
+            SelectDefaultRelay();
+        }
+    }
+    void SelectDefaultRelay()
+    {
+        if (RelayChoice.IsEnabled && RelayChoice.SelectedIndex < 0 && RelayChoice.HasItems)
+            RelayChoice.SelectedIndex = 0;
     }
     bool autoRunning;
     async void UseAuto(object sender, RoutedEventArgs e)
     {
         if (AppGrid.SelectedItem is not ApplicationRow row) { ShowMessage("SelectApplication"); return; }
-        if(IsChrome(row.Profile)||BrowserCatalog.IsEdge(row.Profile)) {
-            await Execute(async()=>{if(await model.SetProfileAsync(row.Profile,"AUTO",row.Profile.RelayId,lifetime.Token))await EnableOptimizationAsync();});return;
-        }
-        if(autoRunning)return;autoRunning=true;model.SetNotice(Text.Get("AutoChecking"));
-        try { await Execute(async () => {
-            await model.SetProfileAsync(row.Profile, "AUTO", row.Profile.RelayId, lifetime.Token);
-            await model.OptimizeAsync(true, lifetime.Token);
-            var script=Path.Combine(AppContext.BaseDirectory,"tools","windows","auto-optimize.ps1");
-            if(!File.Exists(script)) { script=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"../../../../../tools/windows/auto-optimize.ps1")); }
-            if(!File.Exists(script))throw new InvalidOperationException(Text.Get("AutoToolsMissing"));
-            var output=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"VELIQ","auto-output");Directory.CreateDirectory(output);
-            var start=new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"WindowsPowerShell","v1.0","powershell.exe")){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
-            foreach(var value in new[]{"-NoProfile","-ExecutionPolicy","Bypass","-File",script,"-ProfileId",row.Profile.Id})start.ArgumentList.Add(value);
-            using var process=System.Diagnostics.Process.Start(start) ?? throw new InvalidOperationException(Text.Get("AutoStartFailed"));
-            using var deadline=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);deadline.CancelAfter(TimeSpan.FromMinutes(10));
-            var stdout=ReadAutoOutput(process.StandardOutput,deadline.Token);var stderr=ReadAutoOutput(process.StandardError,deadline.Token);
-            try { await process.WaitForExitAsync(deadline.Token); } catch { if(!process.HasExited)process.Kill(true);throw; }
-            await File.WriteAllTextAsync(Path.Combine(output,"latest.stdout.txt"),await stdout,lifetime.Token);
-            await File.WriteAllTextAsync(Path.Combine(output,"latest.stderr.txt"),await stderr,lifetime.Token);
-            if(process.ExitCode!=0)throw new InvalidOperationException(Text.Get("AutoProbeFailed")+" "+output);
-            await model.RefreshAsync(lifetime.Token);
-            model.SetNotice(Text.Get("AutoConfigured"));
-        }); } finally { autoRunning=false; }
+        if (autoRunning) return;
+        autoRunning = true;
+        try {
+            await Execute(async () => {
+                if (IsChrome(row.Profile) || BrowserCatalog.IsEdge(row.Profile)) {
+                    await EnableOptimizationAsync();
+                    if (!model.Optimizing) return;
+                    if (await model.SetProfileAsync(row.Profile, "AUTO", null, lifetime.Token))
+                        await model.EnableNativeBrowserAsync(row.Profile, lifetime.Token);
+                    return;
+                }
+                await model.ApplyApplicationAutoAsync(row.Profile, lifetime.Token);
+            });
+        } finally { autoRunning = false; }
     }
-    static async Task<string> ReadAutoOutput(StreamReader reader,CancellationToken ct)
+    void RouteGridWheel(object sender, System.Windows.Input.MouseWheelEventArgs e)
     {
-        var saved=new System.Text.StringBuilder();var buffer=new char[4096];bool truncated=false;int n;
-        while((n=await reader.ReadAsync(buffer.AsMemory(),ct))>0){int keep=Math.Min(n,1024*1024-saved.Length);if(keep>0)saved.Append(buffer,0,keep);if(keep<n)truncated=true;}
-        if(truncated)saved.Append("\n[diagnostic output truncated at 1 MiB]\n");return saved.ToString();
+        if (sender is DataGrid grid && ScrollRoutes(grid, System.Windows.Input.Keyboard.Modifiers, e.Delta))
+            e.Handled = true;
+    }
+    internal static bool ScrollRoutes(DataGrid grid, System.Windows.Input.ModifierKeys modifiers, int delta)
+    {
+        if (!modifiers.HasFlag(System.Windows.Input.ModifierKeys.Shift) || delta == 0 ||
+            grid.Template.FindName("DG_ScrollViewer", grid) is not ScrollViewer scroll || scroll.ScrollableWidth <= 0)
+            return false;
+        scroll.ScrollToHorizontalOffset(scroll.HorizontalOffset - delta);
+        return true;
     }
     async void ApplyMode(object sender, RoutedEventArgs e)
     {

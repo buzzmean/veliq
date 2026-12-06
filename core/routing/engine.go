@@ -386,9 +386,10 @@ func (e *Engine) OpenTCP(ctx context.Context, f Flow) (net.Conn, error) {
 			return nil, fmt.Errorf("%w: %w", ErrFleetPolicy, err)
 		}
 		e.pinRoute(k, Route{RelayID: id})
-		return e.download(f, &trackedTCP{Conn: conn, e: e, k: k, fleetBound: true}), nil
+		return e.download(f, &trackedTCP{Conn: conn, e: e, k: k, relayID: id, fleetBound: true}), nil
 	}
 	var c net.Conn
+	var relayID string
 	if !p.Route.Direct() {
 		routes := append([]Route{p.Route}, p.Backups...)
 		for i, route := range routes {
@@ -410,6 +411,7 @@ func (e *Engine) OpenTCP(ctx context.Context, f Flow) (net.Conn, error) {
 			stop()
 			if err == nil && c != nil {
 				e.pinRoute(k, route)
+				relayID = route.RelayID
 				break
 			}
 			c = nil
@@ -427,7 +429,7 @@ func (e *Engine) OpenTCP(ctx context.Context, f Flow) (net.Conn, error) {
 		e.remove(k)
 		return nil, err
 	}
-	return e.download(f, &trackedTCP{Conn: c, e: e, k: k}), nil
+	return e.download(f, &trackedTCP{Conn: c, e: e, k: k, relayID: relayID}), nil
 }
 
 type trackedUDP struct {
@@ -520,11 +522,14 @@ func (f *directUDP) Close() error { return f.c.Close() }
 
 type trackedTCP struct {
 	net.Conn
+	relayID    string
 	e          *Engine
 	k          Key
 	once       sync.Once
 	fleetBound bool
 }
+
+func (f *trackedTCP) BoundRelayID() string { return f.relayID }
 
 func (f *trackedTCP) FleetRelayBound() bool { return f.fleetBound }
 

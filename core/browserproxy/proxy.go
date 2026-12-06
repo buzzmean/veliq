@@ -644,6 +644,9 @@ func (s *Server) handle(c net.Conn, acceptedAt time.Time) {
 	}
 	s.mu.Lock()
 	openedRecord := s.records[id]
+	if actual, ok := upstream.(interface{ BoundRelayID() string }); ok && plan.Policy.Source == "force_relay" && e == nil {
+		openedRecord.Plan.Policy.RelayID = actual.BoundRelayID()
+	}
 	openedRecord.OpenDurationMS = time.Since(openStarted).Milliseconds()
 	openedRecord.FirstByteMode = firstByteMode(plan)
 	s.records[id] = openedRecord

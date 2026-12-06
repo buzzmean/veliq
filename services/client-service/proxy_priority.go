@@ -1,11 +1,13 @@
 package clientservice
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/buzzmean/veliq/core/browserproxy"
@@ -123,12 +125,105 @@ func (c *Controller) openForceRelay(ctx context.Context, q browserproxy.Request,
 	if !c.activationNetworkAllowed() || routing.LocalDestination(dst.Addr()) || !c.forceRelayHost(q.Host) || q.Owner.PID == 0 || q.Owner.Exe == "" || q.Owner.Profile == "" {
 		return nil, errors.New("force relay unavailable")
 	}
+	if network == "" {
+		network = c.gameMeasurementNetwork()
+	}
 	c.relayPrimary.mu.Lock()
 	address := c.relayPrimary.primary
 	c.relayPrimary.mu.Unlock()
-	if address == "" {
-		return nil, errors.New("primary relay not configured")
+	type node struct{ id, address string }
+	nodes := []node{}
+	if address != "" {
+		nodes = append(nodes, node{primaryRelayID, address})
 	}
-	return c.Engine.OpenTCP(ctx, routing.Flow{PID: q.Owner.PID, ProcessPath: q.Owner.Exe, ApplicationID: q.Owner.Profile, Source: q.Source, Destination: dst, OriginDomain: q.Host, OriginReason: reason, Network: network,
-		PinnedPolicy: &routing.Policy{Route: routing.Route{RelayID: primaryRelayID}, ExactRelay: true, RelayAddress: address, BlockOnFailure: true}})
+	for _, score := range c.Selector.HealthyRelays(time.Now(), network) {
+		if score.ID != primaryRelayID && score.Measurement.RouteAddress != "" {
+			nodes = append(nodes, node{score.ID, score.Measurement.RouteAddress})
+		}
+	}
+	host := strings.TrimSuffix(strings.ToLower(q.Host), ".")
+	var failures error
+	for _, n := range nodes {
+		key := relayCooldownKey{network, host, n.id, n.address}
+		if c.forceRelayCooldown.active(key, time.Now()) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !c.activationNetworkAllowed() {
+			return nil, errors.New("force relay unavailable")
+		}
+		attempt, cancel := context.WithTimeout(ctx, 2*time.Second)
+		conn, err := c.Engine.OpenTCP(attempt, routing.Flow{PID: q.Owner.PID, ProcessPath: q.Owner.Exe, ApplicationID: q.Owner.Profile, Source: q.Source, Destination: dst, OriginDomain: q.Host, OriginReason: reason, Network: network,
+			PinnedPolicy: &routing.Policy{Route: routing.Route{RelayID: n.id}, ExactRelay: true, RelayAddress: n.address, BlockOnFailure: true}})
+		cancel()
+		if err == nil {
+			if !q.Secure && reason == "force_relay" && q.Ingress != "NATIVE_TCP" {
+				return &httpRelayConn{Conn: conn, relayID: n.id, onLimited: func() { c.forceRelayCooldown.record(key, time.Now()) }}, nil
+			}
+			return conn, nil
+		}
+		if errors.Is(err, routing.ErrFlowExists) || errors.Is(err, routing.ErrLimit) {
+			return nil, err
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		c.forceRelayCooldown.record(key, time.Now())
+		failures = errors.Join(failures, err)
+	}
+	return nil, errors.Join(errors.New("force relay unavailable"), failures)
+}
+
+type relayCooldownKey struct{ network, host, id, address string }
+type relayCooldowns struct {
+	mu    sync.Mutex
+	until map[relayCooldownKey]time.Time
+}
+
+func (c *relayCooldowns) active(key relayCooldownKey, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return now.Before(c.until[key])
+}
+func (c *relayCooldowns) record(key relayCooldownKey, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.until == nil {
+		c.until = make(map[relayCooldownKey]time.Time)
+	}
+	if len(c.until) >= 256 {
+		var oldest relayCooldownKey
+		var expiry time.Time
+		for k, t := range c.until {
+			if expiry.IsZero() || t.Before(expiry) {
+				oldest, expiry = k, t
+			}
+		}
+		delete(c.until, oldest)
+	}
+	c.until[key] = now.Add(time.Minute)
+}
+
+// Читаем только начало открытого HTTP-ответа; запрос и ответ передаются один раз.
+type httpRelayConn struct {
+	net.Conn
+	relayID   string
+	prefix    [13]byte
+	used      int
+	onLimited func()
+}
+
+func (c *httpRelayConn) BoundRelayID() string { return c.relayID }
+
+func (c *httpRelayConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if c.used < len(c.prefix) {
+		c.used += copy(c.prefix[c.used:], p[:n])
+		if c.used == len(c.prefix) && (bytes.Equal(c.prefix[:], []byte("HTTP/1.1 429 ")) || bytes.Equal(c.prefix[:], []byte("HTTP/1.0 429 "))) {
+			c.onLimited()
+		}
+	}
+	return n, err
 }

@@ -36,6 +36,22 @@ public sealed class FakeService : IServiceClient
 public sealed class ViewModelTests
 {
     [Fact]
+    public async Task AutoAppliesSelectedProfileBeforeEnablingService()
+    {
+        var client = new FakeService();
+        var profile = client.State.Profiles[0];
+        profile.Mode = "MANUAL";
+        profile.RelayId = "VPS-01";
+        var vm = new DesktopViewModel(client);
+        await vm.RefreshAsync();
+        await vm.ApplyApplicationAutoAsync(profile);
+        var actions = client.Calls.Where(c => c.method is "profile.set" or "optimize").ToArray();
+        Assert.Equal(new[]{"profile.set","optimize"},actions.Select(c=>c.method));
+        var saved=Assert.IsType<Profile>(actions[0].payload);
+        Assert.Equal("AUTO",saved.Mode);
+        Assert.Null(saved.RelayId);
+    }
+    [Fact]
     public async Task ActiveAppsUseDisplayNameExecutableOrOtherWithoutExposingInternalIDs()
     {
         var service = new FakeService();

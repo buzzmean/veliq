@@ -243,6 +243,15 @@ internal static partial class Program
             foreach (string name in new[] { "AppAdvanced", "GameUdpAdvanced", "BrowserAdvanced" })
                 ((Expander)main.FindName(name)).IsExpanded = false;
         }
+        main.ShowPage("Diagnostics"); main.ShowDiagnosticsTab("Statistics"); Pump();
+        var statistics=(ScrollViewer)main.FindName("Statistics");
+        var measurements=(DataGrid)main.FindName("MeasurementsTable");
+        Require(measurements.ActualHeight >= 8 * measurements.RowHeight + 32 && statistics.ScrollableHeight > 0, "Недостаточно места для измерений");
+        main.ShowDiagnosticsTab("Routes"); Pump();
+        var routes=(DataGrid)main.FindName("RoutesTable");
+        Require(!MainWindow.ScrollRoutes(routes, ModifierKeys.None,-120), "Обычное колесо перехвачено");
+        Require(MainWindow.ScrollRoutes(routes, ModifierKeys.Shift,-120), "Shift+колесо пропущено"); Pump();
+        Require(((ScrollViewer)routes.Template.FindName("DG_ScrollViewer", routes)).HorizontalOffset > 0, "Таблица не прокрутилась");
         main.Exit(); Pump();
         Pass("Services keep selectable application rows while diagnostics grow, at default and minimum window sizes");
     }
@@ -441,7 +450,9 @@ internal static partial class Program
             }
             finally { fixtureApp.Shutdown(); }
         }
-        var app = new App(); app.InitializeComponent(); app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        // Реальный запуск и проверку единственного экземпляра выполняет отдельный дочерний тест.
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/VELIQ;component/Assets/Theme.xaml", UriKind.Relative) });
         try {
             SetupUpdateBarrierChecks(); WelcomeUiChecks.Run(); CabinetUiChecks.Run(); EmergencyUiChecks.Run(); FreshPCSetupChecks.Run(); ChromeProxyValue(); ChromeRecoveryGuard(); ChromePolicyRecoveryLifecycle(); Picker(); StrategiesNull(); Lifecycle(); ServicesLayout(); Dropdowns(); BrowserAndPrompt(); ManualUpdateButton(); Pass("native WPF desktop regression suite"); return 0;
         }

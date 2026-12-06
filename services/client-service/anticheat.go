@@ -299,7 +299,7 @@ func (c *Controller) safeCaptureDecision(id wp.ProcessIdentity, d wp.Decision) w
 		return d
 	}
 	if d.Block || d.BlockOnFailure {
-		if !d.Block && d.Route.RelayID != "" && d.GameUDP == nil && !d.Deferred && !d.ProbeDirect && d.OpenDeferred == nil && d.ResolveDomain == nil {
+		if !d.Block && d.Route.RelayID != "" && d.Local == nil && d.LocalStrategyID == "" && d.DNSExchange == nil && d.GameUDP == nil && !d.Deferred && !d.ProbeDirect && d.OpenDeferred == nil && d.ResolveDomain == nil {
 			d.Flow.UDPFakePrelude, d.Flow.UDPFakeCutoff = 0, 0
 			return d
 		}
