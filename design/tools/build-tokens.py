@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Собирает design/tokens/tokens.css и icons.js из tokens.json и sprite.svg
-и раскладывает общие файлы (токены, шрифт, иконки, логотипы) в website/ и app-ui/.
+и раскладывает общие файлы (токены, шрифт, иконки, логотипы) в website/.
 
 Запуск из корня репозитория:  python3 design/tools/build-tokens.py
 Зависимостей нет (только стандартная библиотека).
@@ -113,12 +113,7 @@ def main() -> None:
     (DESIGN / "tokens" / "tokens.css").write_text(css, encoding="utf-8")
     (DESIGN / "icons" / "icons.js").write_text(js, encoding="utf-8")
 
-    targets = {
-        ROOT / "website" / "assets": "website",
-        ROOT / "app-ui" / "assets": "app-ui",
-        DESIGN / "assets": "design",
-    }
-    for dest in targets:
+    for dest in [ROOT / "website" / "assets"]:
         (dest / "fonts").mkdir(parents=True, exist_ok=True)
         (dest / "img").mkdir(parents=True, exist_ok=True)
         (dest / "tokens.css").write_text(css, encoding="utf-8")

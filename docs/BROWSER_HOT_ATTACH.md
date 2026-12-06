@@ -198,7 +198,7 @@ refresh — результат асинхронного запроса GP в п�
 
 | Метка | Что действительно наблюдалось |
 |---|---|
-| `PAC_CONNECT` | Browser owner/SID прошёл CONNECT, frontend принял upstream/handoff. Не подтверждает внешний TLS/HTTP |
+| `PAC_CONNECT` | Browser owner/SID прошёл CONNECT, frontend принял передачу соединения. Не подтверждает внешний TLS/HTTP |
 | `PAC_RECOVERY` | Запрос пришёл через отдельно авторизованный owner recovery helper |
 | `PAC_NATIVE_UPSTREAM` | Только точный новый service-owned upstream делегирован в WinDivert; native worker действительно открыл выбранный DIRECT/DIRECT+/authenticated RELAY; завершённый handoff подтверждают байты в обе стороны |
 | `NATIVE_TCP` | Внешнее новое TCP-соединение самого браузера принято прозрачным native capture; SNI/Host или opaque relay |

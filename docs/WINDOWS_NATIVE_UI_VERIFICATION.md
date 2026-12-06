@@ -1,7 +1,7 @@
 # Русский нативный Windows-клиент: проверка
 
 Среда: Linux x64, .NET SDK 8.0.425, Go 1.25.1, PostgreSQL 17.
-Ветка: `codex/windows-native-russian-ui`, поверх `codex/windows-real-e2e` / PR #3.
+Исходная проверка опиралась на Windows-проверки из PR #3.
 
 | Проверка | Результат |
 |---|---|

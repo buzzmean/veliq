@@ -8,7 +8,7 @@ INK=(10,10,11)
 def svg(path,w):
   png=subprocess.run(['rsvg-convert','-w',str(w),path],capture_output=True,check=True).stdout
   return Image.open(io.BytesIO(png)).convert('RGBA')
-wm=root+'/app-ui/assets/img/veliq-wordmark-dark.svg'
+wm=root+'/brand/logo/veliq-wordmark-dark.svg'
 # Логотип на цельной тёмной боковой панели начала и завершения.
 for scale,(w,h) in zip([100,125,150,175,200,225,250],[(164,314),(192,386),(246,459),(273,556),(328,604),(355,700),(410,797)]):
   img=Image.new('RGB',(w,h),INK); k=w/164

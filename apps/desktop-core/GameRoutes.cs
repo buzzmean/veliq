@@ -1,6 +1,6 @@
 using System.Collections.ObjectModel;
 namespace Veliq.Desktop;
-// «Игры» as Q badges (app-ui shape) with a route strip; labels are the community names, not forced codes.
+// «Игры» as Q badges with a route strip; labels are the community names, not forced codes.
 public sealed partial class GameCard
 {
     static readonly Dictionary<string,string> Badges=new(){["valorant"]="Valorant",["lol"]="LoL",["cs2"]="CS2",["dota2"]="Dota 2",["pubg"]="PUBG",

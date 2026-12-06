@@ -19,7 +19,7 @@
    </DrawingGroup>
   </DrawingImage.Drawing>
  </DrawingImage>
- <!-- Exact wordmark geometry from approved app-ui/assets/img/veliq-wordmark-dark.svg (viewBox -10 -45 438 200). -->
+ <!-- Exact wordmark geometry from approved brand/logo/veliq-wordmark-dark.svg (viewBox -10 -45 438 200). -->
  <DrawingImage x:Key="VeliqWordmark">
   <DrawingImage.Drawing>
    <DrawingGroup>

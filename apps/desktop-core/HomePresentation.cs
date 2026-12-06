@@ -1,5 +1,4 @@
 namespace Veliq.Desktop;
-// Home screen texts per app-ui/index.html states: off / connecting / on / error.
 public sealed partial class DesktopViewModel
 {
     public string BenefitSummary {

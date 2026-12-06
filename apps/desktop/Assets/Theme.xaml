@@ -1,5 +1,5 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:ui="clr-namespace:Veliq.Desktop">
- <!-- VELIQ dark theme. Values mirror design/tokens/tokens.json (dark scheme) and app-ui/assets/components.css. -->
+ <!-- VELIQ dark theme. Values mirror design/tokens/tokens.json (dark scheme) and design/components.css. -->
  <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="/VELIQ;component/Assets/Icons.xaml"/><ResourceDictionary Source="/VELIQ;component/Assets/VeliqBrand.xaml"/></ResourceDictionary.MergedDictionaries>
  <FontFamily x:Key="VeliqFont">./Fonts/#Onest, Segoe UI</FontFamily>
  <FontFamily x:Key="MonoFont">Cascadia Mono, Consolas</FontFamily>
