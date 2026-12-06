@@ -5,9 +5,12 @@ package clientservice
 import (
 	"bytes"
 	"errors"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -21,7 +24,27 @@ func warzoneHostsPath() (string, error) {
 	return filepath.Join(dir, "drivers", "etc", "hosts"), nil
 }
 
+var warzoneHostsMu sync.Mutex
+
 func updateWarzoneHosts(path string, on bool, flush func() error) error {
+	warzoneHostsMu.Lock()
+	defer warzoneHostsMu.Unlock()
+	for attempt := 0; ; attempt++ {
+		err := replaceWarzoneHosts(path, on, flush)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_LOCK_VIOLATION) || attempt >= 5 {
+			return err
+		}
+		delay := min(100*time.Millisecond<<attempt, 800*time.Millisecond)
+		slog.Warn("Повтор изменения hosts для Warzone", "attempt", attempt+1, "delay", delay, "enabled", on, "error", err)
+		time.Sleep(delay)
+	}
+}
+
+// Каждая попытка заново читает файл и закрывает все дескрипторы до повтора.
+func replaceWarzoneHosts(path string, on bool, flush func() error) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err

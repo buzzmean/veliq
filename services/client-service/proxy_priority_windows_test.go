@@ -19,6 +19,7 @@ import (
 
 	"github.com/buzzmean/veliq/core/browserproxy"
 	"github.com/buzzmean/veliq/core/flowpolicy"
+	"github.com/buzzmean/veliq/core/optimizer"
 	"github.com/buzzmean/veliq/core/originpolicy"
 	wp "github.com/buzzmean/veliq/platform/windows"
 )
@@ -69,8 +70,11 @@ func TestProxyPriorityBrowser(t *testing.T) {
 	}
 	c.BrowserResolver = continuityResolver(t, [4]byte{192, 168, 0, 2})
 	q.Host = "api.openai.com"
+	c.BrowserAlternativeDNS = func(context.Context, string, browserproxy.DNSOpen) (browserproxy.DNSAnswer, error) {
+		return browserproxy.DNSAnswer{Addresses: []netip.Addr{netip.MustParseAddr("1.1.1.1")}}, nil
+	}
 	p, err := c.browserPlan(context.Background(), q)
-	if err != nil || p.Policy.Source != "local_direct" {
+	if err != nil || p.Policy.Source != "force_relay" || p.Destination.Addr().String() != "1.1.1.1" {
 		t.Fatal(p, err)
 	}
 }
@@ -101,11 +105,25 @@ func (r *priorityFixtureRelay) OpenTCP(ctx context.Context, dst netip.AddrPort) 
 }
 
 func TestInstagramCONNECTWithFailedSystemDNS(t *testing.T) {
-	const host = "www.instagram.com"
+	testOwnerConnectWithFailedSystemDNS(t, "www.instagram.com", false)
+}
+
+func TestAntiCheatChatGPTUsesRelayWithCaptureStopped(t *testing.T) {
+	testOwnerConnectWithFailedSystemDNS(t, "chatgpt.com", true)
+}
+
+func testOwnerConnectWithFailedSystemDNS(t *testing.T, host string, suspended bool) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	c := New(ctx)
-	defer c.Close()
+	c, _, _ := safeFixture(t, suspended)
+	if suspended {
+		c.antiCheat.observe(c, time.Now(), []string{"cod.exe"}, nil)
+		waitAntiCheatStop(t, c.antiCheat)
+		if c.Backend.Status().Ready || !c.antiCheat.view.Load().Unloaded {
+			t.Fatal("захват остался включён")
+		}
+	}
 	self, err := wp.NewDiscovery().Lookup(uint32(os.Getpid()))
 	if err != nil {
 		t.Fatal(err)
@@ -229,5 +247,79 @@ func TestProxyPrioritySystemOwner(t *testing.T) {
 		if err != nil || p.Policy.Action != flowpolicy.Direct {
 			t.Fatal(host, p, err)
 		}
+	}
+}
+
+func TestForceRelayHTTP429NextConnection(t *testing.T) {
+	c := New(context.Background())
+	defer c.Close()
+	primary, origin := net.Pipe()
+	defer origin.Close()
+	c.relayPrimary.primary = "primary:443"
+	c.Engine.SetExactRelay(primaryRelayID, "primary:443", qosPipeRelay{stream: primary})
+	backup, server := net.Pipe()
+	defer server.Close()
+	c.Engine.SetExactRelay("NL", "nl:443", qosPipeRelay{stream: backup})
+	now := time.Now()
+	for i := 4; i > 0; i-- {
+		c.Selector.Observe(optimizer.RouteMeasurement{RouteID: "NL", RouteAddress: "nl:443", Network: "test", Available: true, ObservedAt: now.Add(-time.Duration(i) * time.Second), RTT: 25 * time.Millisecond, Samples: 5, Stability: 1})
+	}
+	q := browserproxy.Request{Owner: browserproxy.Owner{PID: 7, Exe: "browser.exe", Profile: "browser"}, Source: netip.MustParseAddrPort("127.0.0.1:45000"), Host: "www.instagram.com", Port: 80}
+	dst := netip.MustParseAddrPort("9.9.9.9:80")
+	open := func() net.Conn {
+		conn, err := c.openForceRelay(context.Background(), q, dst, "test", "force_relay")
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.SetDeadline(time.Now().Add(time.Second))
+		return conn
+	}
+	first := open()
+	go func() { origin.Write([]byte("HTTP/1.")); origin.Write([]byte("1 429 Too Many Requests\r\n")) }()
+	buf := make([]byte, len("HTTP/1.1 429 Too Many Requests\r\n"))
+	if _, err := io.ReadFull(first, buf); err != nil || string(buf) != "HTTP/1.1 429 Too Many Requests\r\n" {
+		t.Fatal(string(buf), err)
+	}
+	first.Close()
+	key := relayCooldownKey{"test", q.Host, primaryRelayID, "primary:443"}
+	if !c.forceRelayCooldown.active(key, time.Now()) || c.forceRelayCooldown.active(key, time.Now().Add(2*time.Minute)) {
+		t.Fatal("неверный срок паузы")
+	}
+	key.host = "other.example"
+	if c.forceRelayCooldown.active(key, time.Now()) {
+		t.Fatal("пауза чужого домена")
+	}
+	second := open()
+	defer second.Close()
+	if got := second.(interface{ BoundRelayID() string }).BoundRelayID(); got != "NL" {
+		t.Fatal(got)
+	}
+	go func() { server.Write([]byte("NL")) }()
+	if _, err := io.ReadFull(second, buf[:2]); err != nil || string(buf[:2]) != "NL" {
+		t.Fatal(err, string(buf[:2]))
+	}
+}
+
+func TestForceRelayCONNECTFallbackOnOpenFailure(t *testing.T) {
+	c := New(context.Background())
+	defer c.Close()
+	c.relayPrimary.primary = "primary:443"
+	bad := new(unwantedGameRelay)
+	c.Engine.SetExactRelay(primaryRelayID, "primary:443", bad)
+	client, server := net.Pipe()
+	defer server.Close()
+	c.Engine.SetExactRelay("FI", "fi:443", qosPipeRelay{stream: client})
+	now := time.Now()
+	for i := 1; i <= 4; i++ {
+		c.Selector.Observe(optimizer.RouteMeasurement{RouteID: "FI", RouteAddress: "fi:443", Network: "test", Available: true, ObservedAt: now.Add(time.Duration(i-5) * time.Second), RTT: 25 * time.Millisecond, Samples: 5, Stability: 1})
+	}
+	q := browserproxy.Request{Owner: browserproxy.Owner{PID: 7, Exe: "browser.exe", Profile: "browser"}, Source: netip.MustParseAddrPort("127.0.0.1:45000"), Host: "www.instagram.com", Port: 443, Secure: true}
+	conn, err := c.openForceRelay(context.Background(), q, netip.MustParseAddrPort("9.9.9.9:443"), "test", "force_relay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, inspected := conn.(*httpRelayConn); inspected || conn.(interface{ BoundRelayID() string }).BoundRelayID() != "FI" || bad.calls.Load() != 1 {
+		t.Fatal("неверный маршрут CONNECT")
 	}
 }

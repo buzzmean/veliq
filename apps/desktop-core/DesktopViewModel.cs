@@ -179,6 +179,7 @@ public sealed partial class DesktopViewModel : Observable
         ActiveServices.CollectionChanged += (_, _) => NotifyVisibleServices();
     }
     public static bool Fresh(Route route) => route.Status == "healthy" && route.ObservedAt != default && DateTimeOffset.UtcNow - route.ObservedAt < TimeSpan.FromSeconds(90) && route.ObservedAt <= DateTimeOffset.UtcNow.AddSeconds(5);
+    static bool SelectableRelay(Route r) => r.Id.Length > 0 && r.Id != "DIRECT" && (Fresh(r) || r.TransportConnected);
     string Metric(Route? route, Func<Route, string> format) => Available && route is not null && Fresh(route) ? format(route) : Text.Get("NoData");
     static void Replace<T>(ObservableCollection<T> target, IEnumerable<T> source)
     {
@@ -275,7 +276,7 @@ public sealed partial class DesktopViewModel : Observable
             row.Update(profile, processes, capture);
         }
         Replace(Routes, status.Routes.Select(r => new RouteRow(r.Id, Text.Route(r.Id), Text.Get(Fresh(r) ? "Available" : "Unavailable"), Metric(r, x => Text.Milliseconds(x.RttMs)), Metric(r, x => Text.Milliseconds(x.JitterMs)), r.Quality?.NetworkSampleCount > 0 ? Text.Percent(r.Quality.ProbeLoss) : Metric(r, x => Text.Percent(x.Loss)), Fresh(r) && r.Score.HasValue ? r.Score.Value.ToString("F1", Text.Russian) : Text.Get("NoData"), r.Id == status.Primary ? Text.Get("Primary") : r.Id == status.Secondary || r.Id == status.Tertiary ? Text.Get("Backup") : "", r.Quality)));
-        var availableRelays = status.Routes.Where(r => r.Id != "DIRECT" && Fresh(r)).Select(r => new Choice(r.Id, Text.Route(r.Id))).ToArray();
+        var availableRelays = status.Routes.Where(SelectableRelay).Select(r => new Choice(r.Id, Text.Route(r.Id))).ToArray();
         if (!Relays.SequenceEqual(availableRelays))
             Replace(Relays, availableRelays);
         RenderHistory(status.History);
@@ -347,6 +348,11 @@ public sealed partial class DesktopViewModel : Observable
             return false;
         }
         finally { Busy = false; gate.Release(); }
+    }
+    public async Task ApplyApplicationAutoAsync(Profile profile, CancellationToken ct = default)
+    {
+        if (await SetProfileAsync(profile, "AUTO", null, ct))
+            await OptimizeAsync(true, ct);
     }
     public async Task OptimizeAsync(bool enabled, CancellationToken ct = default)
     {
@@ -437,7 +443,7 @@ public sealed partial class DesktopViewModel : Observable
             Error = Text.Get("CommandRejected");
             return false;
         }
-        if (mode == "MANUAL" && !(Snapshot?.Routes.Any(r => r.Id == relay && r.Id != "DIRECT" && Fresh(r)) == true))
+        if (mode == "MANUAL" && !(Snapshot?.Routes.Any(r => r.Id == relay && SelectableRelay(r)) == true))
         {
             Error = Text.Get("NoRelay");
             return false;

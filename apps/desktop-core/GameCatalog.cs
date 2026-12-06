@@ -42,7 +42,7 @@ public sealed partial class GameCard(GameDefinition definition):Observable {
     public string Id=>Definition.Id;public string Name=>Definition.Name;public string Icon=>Definition.Icon;
     public string Launcher=>Definition.Launcher;public string AntiCheat=>"Античит: "+Definition.AntiCheat;
     public bool CanRepair=>Definition.LauncherNeedsBypass;
-    public string Compatibility=>Definition.AntiCheat.Contains("Vanguard")||Definition.AntiCheat.Contains("FACEIT") ? "У игры строгий античит, поэтому VELIQ меняет её маршрут только по вашему выбору." : "";
+    public string Compatibility=>Definition.AntiCheat.Contains("Vanguard")||Definition.AntiCheat.Contains("FACEIT")||Definition.AntiCheat.Contains("Ricochet") ? "В режиме совместимости VELIQ автоматически защищает трафик игры от локальных модификаций. Со строгим античитом игра может использовать прямой маршрут." : "";
     string mode="DIRECT";
     public string Mode {get=>mode;set{if(Set(ref mode,value))RouteChanged();}}
     public Profile? Profile {get;set;}

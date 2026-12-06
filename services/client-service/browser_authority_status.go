@@ -13,6 +13,7 @@ type browserAuthorityView struct {
 	State           string                  `json:"state"`
 	Reason          string                  `json:"reason,omitempty"`
 	Applied         bool                    `json:"system_proxy_applied"`
+	verifiedAt      time.Time
 	AppliedAt       time.Time               `json:"applied_at"`
 	ChromeRequests  int                     `json:"chrome_requests"`
 	EdgeRequests    int                     `json:"edge_requests"`
@@ -92,6 +93,7 @@ func (c *Controller) authorityStatus() browserAuthorityView {
 	v.Reason = s.reason
 	v.Applied = s.applied
 	v.AppliedAt = s.appliedAt
+	v.verifiedAt = s.verifiedAt
 	listeners := s.listeners
 	if len(listeners) == 0 && s.server != nil {
 		listeners = []authorityListenerPublished{{Role: "primary", Address: s.server.Address(), Server: s.server}}

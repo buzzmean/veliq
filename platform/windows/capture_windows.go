@@ -265,6 +265,11 @@ func (b *WinDivertBackend) stopLocked() error {
 	b.cancel()
 	b.status.Ready = false
 	b.dll = nil
+	for _, f := range b.flows {
+		f.once.Do(func() { close(f.done) })
+	}
+	b.mu.Unlock()
+	// b.life сохраняет владение хэндлами во время нативного shutdown.
 	d.shutdown.Call(b.network, 1)
 	d.shutdown.Call(b.flow, 1)
 	d.shutdown.Call(b.socket, 1)
@@ -275,10 +280,6 @@ func (b *WinDivertBackend) stopLocked() error {
 	if b.gameReplies != 0 {
 		d.shutdown.Call(b.gameReplies, 1)
 	}
-	for _, f := range b.flows {
-		f.once.Do(func() { close(f.done) })
-	}
-	b.mu.Unlock()
 	b.tcp.stop()
 	b.wg.Wait()
 	d.close.Call(b.network)

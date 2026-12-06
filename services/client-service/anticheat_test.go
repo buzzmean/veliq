@@ -16,7 +16,9 @@ import (
 
 	"github.com/buzzmean/veliq/core/browserproxy"
 	"github.com/buzzmean/veliq/core/flowpolicy"
+	"github.com/buzzmean/veliq/core/ipc"
 	"github.com/buzzmean/veliq/core/profiles"
+	"github.com/buzzmean/veliq/core/routing"
 	wp "github.com/buzzmean/veliq/platform/windows"
 )
 
@@ -52,6 +54,20 @@ func safeFixture(t *testing.T, on bool) (*Controller, *safeModeBackend, *atomic.
 	t.Cleanup(c.Close)
 	return c, b, calls
 }
+func waitAntiCheatStop(t *testing.T, a *antiCheat) {
+	t.Helper()
+	a.mu.Lock()
+	done := a.stopping
+	a.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("не завершена остановка захвата")
+		}
+	}
+}
+
 func TestAntiCheatUnloadKeepsProxy(t *testing.T) {
 	c, b, calls := safeFixture(t, true)
 	proxy, err := browserproxy.Listen(c.ctx, browserproxy.Config{
@@ -99,6 +115,7 @@ func TestAntiCheatUnloadKeepsProxy(t *testing.T) {
 	check()
 	c.antiCheat.list = func() ([]string, error) { return []string{"easyanticheat_eos.exe", "COD.EXE"}, nil }
 	c.StartAntiCheatMonitor()
+	waitAntiCheatStop(t, c.antiCheat)
 	s := c.Snapshot()
 	if !s.AntiCheat.Active || s.AntiCheat.Mode != "driver_unloaded" || !s.AntiCheat.Unloaded || s.AntiCheat.Trigger != "cod.exe" || b.ready.Load() || calls.Load() != 1 || s.CaptureBlockedReason != "SUSPENDED_BY_ANTICHEAT" {
 		t.Fatal(s.AntiCheat)
@@ -125,6 +142,7 @@ func TestAntiCheatCooldown(t *testing.T) {
 		names []string
 	}{{0, []string{"custom.exe"}}, {1, nil}, {5, nil}, {5, []string{"cod.exe"}}, {6, nil}, {10, nil}, {11, nil}} {
 		a.observe(c, now.Add(p.at*time.Second), p.names, nil)
+		waitAntiCheatStop(t, c.antiCheat)
 		if b.ready.Load() != (p.at == 11) {
 			t.Fatal(p)
 		}
@@ -138,6 +156,7 @@ func TestAntiCheatRepeatedWarzonePoll(t *testing.T) {
 	c, b, unloads := safeFixture(t, true)
 	for range 3 {
 		c.antiCheat.observe(c, time.Now(), []string{"cod.exe"}, nil)
+		waitAntiCheatStop(t, c.antiCheat)
 	}
 	if unloads.Load() != 1 || b.stops.Load() != 1 || !c.Snapshot().AntiCheat.Unloaded {
 		t.Fatal("expected one capture teardown per suspension")
@@ -156,6 +175,7 @@ func TestAntiCheatStrict(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.antiCheat.observe(c, time.Now(), []string{"EasyAntiCheat_EOS.exe"}, nil)
+	waitAntiCheatStop(t, c.antiCheat)
 	for _, proto := range []string{"tcp", "udp"} {
 		d := c.Classify(id, policyTuple(proto, 4444))
 		if d.Local != nil || d.GameUDP != nil || d.Deferred || d.Flow.UDPFakePrelude != 0 || !d.Route.Direct() || d.Policy.Source != "anticheat_safe_mode" {
@@ -166,17 +186,32 @@ func TestAntiCheatStrict(t *testing.T) {
 		t.Fatal(c.Snapshot().AntiCheat)
 	}
 }
+func TestAntiCheatSafeRelayWithoutLocalStrategy(t *testing.T) {
+	c, _, _ := safeFixture(t, true)
+	c.antiCheat.observe(c, time.Now(), []string{"vgc.exe"}, nil)
+	id := wp.ProcessIdentity{PID: 7, CreationTime: 1, Path: "game.exe"}
+	d := wp.Decision{Route: routing.Route{RelayID: "approved"}, BlockOnFailure: true}
+	if got := c.safeCaptureDecision(id, d); got.Block || got.Route != d.Route {
+		t.Fatal(got)
+	}
+	d.LocalStrategyID = "unapproved"
+	if got := c.safeCaptureDecision(id, d); !got.Block || got.LocalStrategyID != "" {
+		t.Fatal(got)
+	}
+}
 func TestAntiCheatManualOffDuringPause(t *testing.T) {
 	c, b, _ := safeFixture(t, true)
 	a := c.antiCheat
 	now := time.Now()
 	a.observe(c, now, []string{"cod.exe"}, nil)
+	waitAntiCheatStop(t, c.antiCheat)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		for range 8 {
 			a.observe(c, now, []string{"cod.exe"}, nil)
+			waitAntiCheatStop(t, c.antiCheat)
 		}
 	}()
 	go func() {
@@ -187,7 +222,9 @@ func TestAntiCheatManualOffDuringPause(t *testing.T) {
 	}()
 	wg.Wait()
 	a.observe(c, now, nil, nil)
+	waitAntiCheatStop(t, c.antiCheat)
 	a.observe(c, now.Add(6*time.Second), nil, nil)
+	waitAntiCheatStop(t, c.antiCheat)
 	if b.ready.Load() || b.starts.Load() != 0 || c.Snapshot().Optimizing {
 		t.Fatal("неожиданный возврат после OFF")
 	}
@@ -205,13 +242,17 @@ func TestAntiCheatUnconfirmed(t *testing.T) {
 	a.unload = func(context.Context) error { return errors.New("busy") }
 	now := time.Now()
 	a.observe(c, now, []string{"cod.exe"}, nil)
+	waitAntiCheatStop(t, c.antiCheat)
 	s := c.Snapshot().AntiCheat
 	if s.Unloaded || s.Mode == "driver_unloaded" || s.Error == "" {
 		t.Fatal(s)
 	}
 	a.observe(c, now, nil, nil)
+	waitAntiCheatStop(t, c.antiCheat)
 	a.observe(c, now.Add(time.Minute), nil, errors.New("scan"))
+	waitAntiCheatStop(t, c.antiCheat)
 	a.observe(c, now.Add(2*time.Minute), nil, nil)
+	waitAntiCheatStop(t, c.antiCheat)
 	if b.ready.Load() {
 		t.Fatal("неполный снимок засчитан в cooldown")
 	}
@@ -223,6 +264,7 @@ func TestAntiCheatLatestCaptureIntent(t *testing.T) {
 	now := time.Now()
 	for _, enable := range []bool{false, true} {
 		a.observe(c, now, []string{"cod.exe"}, nil)
+		waitAntiCheatStop(t, c.antiCheat)
 		if err := c.stopCapture(); err != nil {
 			t.Fatal(err)
 		}
@@ -238,10 +280,99 @@ func TestAntiCheatLatestCaptureIntent(t *testing.T) {
 			t.Fatal("преждевременный старт")
 		}
 		a.observe(c, now, nil, nil)
+		waitAntiCheatStop(t, c.antiCheat)
 		a.observe(c, now.Add(6*time.Second), nil, nil)
+		waitAntiCheatStop(t, c.antiCheat)
 		if b.ready.Load() != enable {
 			t.Fatal("устаревшее намерение захвата")
 		}
 		now = now.Add(10 * time.Second)
+	}
+}
+
+type blockedCapture struct {
+	*safeModeBackend
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockedCapture) Stop() error {
+	close(b.entered)
+	<-b.release
+	return b.safeModeBackend.Stop()
+}
+func TestAntiCheatIPCWhileCaptureStopHangs(t *testing.T) {
+	c, b, unloads := safeFixture(t, true)
+	h := &blockedCapture{b, make(chan struct{}), make(chan struct{})}
+	c.Backend = h
+	a := c.antiCheat
+	a.stopTimeout = 100 * time.Millisecond
+	defer func() { close(h.release); waitAntiCheatStop(t, a); c.Backend = b }()
+	a.observe(c, time.Now(), []string{"cod.exe"}, nil)
+	select {
+	case <-h.entered:
+	case <-time.After(time.Second):
+		t.Fatal("Stop не вызван")
+	}
+	token := strings.Repeat("a", 32)
+	server, err := ipc.New(token, c.Handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, peer := net.Pipe()
+	defer client.Close()
+	go func() { defer peer.Close(); _ = server.Serve(c.ctx, peer) }()
+	client.SetDeadline(time.Now().Add(time.Second))
+	if err := ipc.Write(client, ipc.Request{Version: ipc.Version, ID: "stop-hung", Token: token, Method: "status", SentAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	var response ipc.Response
+	if err := ipc.Read(client, &response); err != nil || !response.OK {
+		t.Fatal(err, response.Error)
+	}
+	if err := c.startCapture(c.Classify, true); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for a.view.Load().Error != "CAPTURE_STOP_TIMEOUT" {
+		if time.Now().After(deadline) {
+			t.Fatal(a.view.Load())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	a.observe(c, time.Now(), []string{"cod.exe"}, nil)
+	if unloads.Load() != 0 || a.view.Load().Unloaded {
+		t.Fatal("неподтверждённая выгрузка")
+	}
+}
+
+func TestAntiCheatRetainsOwnerSystemProxyWithoutBrowserProfile(t *testing.T) {
+	c, backend, _ := safeFixture(t, true)
+	path, _, state, exchange := authorityLeaseFixture(t)
+	c.customPath, c.BrowserOwnerSID = path, "owner"
+	c.browser.authority.exchange = exchange
+	c.settings.Automatic = true
+	c.retryBrowserAuthority(true)
+	installed := *state
+	if installed.Server == "" || !c.authorityStatus().Applied {
+		t.Fatal("системный прокси не готов до остановки захвата", c.authorityStatus().Reason)
+	}
+	c.antiCheat.observe(c, time.Now(), []string{"cod.exe"}, nil)
+	waitAntiCheatStop(t, c.antiCheat)
+	c.retryBrowserAuthority(true)
+	if backend.Status().Ready || *state != installed || !c.authorityStatus().Applied || !c.browser.authority.server.Snapshot().Listening {
+		t.Fatal("остановка драйвера нарушила прокси владельца")
+	}
+	c.mu.Lock()
+	c.enabled = false
+	c.mu.Unlock()
+	c.retryBrowserAuthority(true)
+	if *state != installed || !c.authorityGuardPending() {
+		t.Fatal("временная недоступность AUTO сняла защиту")
+	}
+	c.activation.stopAutomatic.Store(true)
+	c.retryBrowserAuthority(true)
+	if *state == installed {
+		t.Fatal("явное выключение не восстановило исходные настройки")
 	}
 }

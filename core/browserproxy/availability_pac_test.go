@@ -88,6 +88,12 @@ func TestAvailabilityPACUpgradesV1AndClosedRecoveryWithoutDirect(t *testing.T) {
 	}
 	// Historical all-host availability framing from the owner journal. A new
 	// relay-floor family may already return only DIRECT in this recovery PAC.
+	// Фиксируем старые метаданные: в текущем генераторе anthropic.com уже защищён.
+	_, body, ok := strings.Cut(string(script), "\n")
+	if !ok {
+		t.Fatal("missing recovery PAC header")
+	}
+	script = []byte("var protectedSuffixes=[\"openai.com\"]; var strictProxy=false;\n" + body)
 	script = append(script, []byte(`
 // VELIQ_AVAILABILITY_V1
 FindProxyForURL=(function(route){return function(url,host){var p=route(url,host);return /(^|;\s*)DIRECT\s*$/.test(p)?p:p+'; DIRECT';};})(FindProxyForURL);`)...)

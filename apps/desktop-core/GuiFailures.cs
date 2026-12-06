@@ -12,11 +12,12 @@ public sealed partial class DesktopViewModel {
   LastGuiFailure=new(phase,error.GetType().Name,DateTimeOffset.UtcNow,error is EdgeActivationException edge?edge.Code:error is ChromeActivationException chrome?chrome.Code:error is BrowserPreparationDeferredException?"BROWSER_PREPARATION_DEFERRED":error is ServiceException ipc?(BrowserPhase(phase)&&NativeBrowserErrorCode(error) is var nativeCode&&nativeCode!="NATIVE_ACTIVATION_FAILED"?nativeCode:"IPC_"+ipc.Failure.ToString().ToUpperInvariant()):"");
   GuiFailureReported?.Invoke(LastGuiFailure);Changed(nameof(LastGuiFailure));
  }
+ public string AuxiliaryDiagnostic {get; private set;} = "";
  public void ReportAuxiliaryFailure(Exception error,string phase){
   if(BrowserPhase(phase)){ReportBrowserPreparationFailure(error,phase);return;}
   RecordGuiFailure(error,phase);
-  Notice="Некоторые сведения временно недоступны. Повторная проверка выполняется автоматически.";
-  Changed(nameof(LastGuiFailure));
+  AuxiliaryDiagnostic=$"Последний сбой: {phase} · {(LastGuiFailure!.Code.Length>0?LastGuiFailure.Code:LastGuiFailure.ExceptionType)}";
+  Changed(nameof(AuxiliaryDiagnostic));
  }
  public void ReportActionFailure(Exception error){
   if(error is EdgeActivationException edgeFailure){ReportBrowserPreparationFailure(error,edgeFailure.Phase);return;}

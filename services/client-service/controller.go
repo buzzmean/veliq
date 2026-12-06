@@ -38,6 +38,7 @@ import (
 )
 
 type RouteView struct {
+	TransportConnected bool `json:"transport_connected,omitempty"`
 	ID          string             `json:"id"`
 	RTTMS       float64            `json:"rtt_ms"`
 	JitterMS    float64            `json:"jitter_ms"`
@@ -126,6 +127,7 @@ type Controller struct {
 	catalog           *clientCatalog
 	clubConfig        atomic.Pointer[clubConfiguration]
 	clubProbe         atomic.Pointer[ClubRelayCheck]
+	forceRelayCooldown relayCooldowns
 	autopilot         *domainRoutes
 	adaptiveSplitV1   bool
 	clubDampingV1     bool
@@ -693,9 +695,15 @@ func (c *Controller) Snapshot() Snapshot {
 			latest[id] = optimizer.RouteMeasurement{RouteID: id, ObservedAt: q.ObservedAt}
 		}
 	}
+	connectedRelays := c.gameRelayAddresses()
+	for id := range connectedRelays {
+		if _, found := latest[id]; !found {
+			latest[id] = optimizer.RouteMeasurement{RouteID: id}
+		}
+	}
 	views := []RouteView{}
 	for _, m := range latest {
-		view := RouteView{ID: m.RouteID, RTTMS: float64(m.RTT) / float64(time.Millisecond), JitterMS: float64(m.Jitter) / float64(time.Millisecond), Loss: m.Loss, FailureRate: m.FailureRate, Status: "unavailable", ObservedAt: m.ObservedAt}
+		view := RouteView{TransportConnected: connectedRelays[m.RouteID] != "", ID: m.RouteID, RTTMS: float64(m.RTT) / float64(time.Millisecond), JitterMS: float64(m.Jitter) / float64(time.Millisecond), Loss: m.Loss, FailureRate: m.FailureRate, Status: "unavailable", ObservedAt: m.ObservedAt}
 		if q, ok := qualities[m.RouteID]; ok {
 			view.Quality = &q
 			view.RTTMS = float64(q.LatestRTT) / float64(time.Millisecond)

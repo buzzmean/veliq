@@ -317,6 +317,13 @@ func (s *RouteSelector) RecentReply(now time.Time, network string) bool {
 	return false
 }
 
+// HealthyRelays возвращает свежие оценки без изменения основного маршрута.
+func (s *RouteSelector) HealthyRelays(now time.Time, network string) []RouteScore {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rankedLocked(now, network, true, s.spread.Enabled, s.TrafficProfile)
+}
+
 // BestRelay выбирает только среди свежих измерений релеев текущей сети.
 // Выбор для одного домена не меняет общий маршрут и состояние FlapGuard.
 func (s *RouteSelector) BestRelay(now time.Time, network string, spread SpreadConfig) RouteMeasurement {

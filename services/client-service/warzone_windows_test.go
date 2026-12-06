@@ -7,12 +7,16 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"github.com/buzzmean/veliq/core/optimizer"
+	wp "github.com/buzzmean/veliq/platform/windows"
+	"golang.org/x/sys/windows"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -91,6 +95,13 @@ func TestWarzoneRejectsForeignOrNonTLS(t *testing.T) {
 }
 
 func TestWarzoneWorkerPanicRestoresHosts(t *testing.T) {
+	testWarzoneFailureRestoresHosts(t, func(context.Context, net.Conn, string) (net.Conn, error) { panic("fixture") })
+}
+func TestWarzonePrimaryFailureRestoresHosts(t *testing.T) {
+	testWarzoneFailureRestoresHosts(t, func(context.Context, net.Conn, string) (net.Conn, error) { return nil, context.DeadlineExceeded })
+}
+func testWarzoneFailureRestoresHosts(t *testing.T, open func(context.Context, net.Conn, string) (net.Conn, error)) {
+	t.Helper()
 	file := filepath.Join(t.TempDir(), "hosts")
 	original := []byte("127.0.0.1 localhost\r\n")
 	if err := os.WriteFile(file, original, 0600); err != nil {
@@ -103,7 +114,7 @@ func TestWarzoneWorkerPanicRestoresHosts(t *testing.T) {
 	w := warzoneForwarder{
 		listen: func() (net.Listener, error) { return ln, nil },
 		hosts:  func(on bool) error { return updateWarzoneHosts(file, on, func() error { return nil }) },
-		open:   func(context.Context, net.Conn, string) (net.Conn, error) { panic("fixture") },
+		open:   open,
 	}
 	if err := w.set(context.Background(), true); err != nil {
 		t.Fatal(err)
@@ -185,5 +196,95 @@ func TestWarzoneHostsLifecycle(t *testing.T) {
 		if err := hosts(true); err == nil || string(read()) != bad {
 			t.Fatal("unsafe edit", bad, err)
 		}
+	}
+}
+
+func TestWarzoneFailedPrimaryUsesHealthyRelayForDNSAndOrigin(t *testing.T) {
+	c := New(context.Background())
+	defer c.Close()
+	network := strings.Repeat("a", 64)
+	now := time.Now()
+	c.network.Store(&wp.NetworkContext{Fingerprint: network, ObservedAt: now})
+	c.relayPrimary.primary = "primary:443"
+	bad := new(unwantedGameRelay)
+	c.Engine.SetExactRelay(primaryRelayID, c.relayPrimary.primary, bad)
+	origin, _ := youtubeTLSHTTPFixture(t, warzoneDomains[0], http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	relay := &priorityFixtureRelay{doh: netip.MustParseAddrPort("8.8.8.8:443"), origin: netip.MustParseAddrPort("1.1.1.1:443"), tlsOrigin: origin.Listener.Addr().String()}
+	c.Engine.SetExactRelay("FI", "fi:443", relay)
+	for i := 1; i <= 4; i++ {
+		c.Selector.Observe(optimizer.RouteMeasurement{RouteID: "FI", RouteAddress: "fi:443", Network: network, Available: true, ObservedAt: now.Add(time.Duration(i-5) * time.Second), RTT: 25 * time.Millisecond, Samples: 5, Stability: 1})
+	}
+	lookup := func(ctx context.Context, host string, open browserproxy.DNSOpen) (browserproxy.DNSAnswer, error) {
+		conn, err := open(ctx, relay.doh)
+		if err != nil {
+			return browserproxy.DNSAnswer{}, err
+		}
+		conn.Close()
+		return browserproxy.DNSAnswer{Addresses: []netip.Addr{relay.origin.Addr()}}, nil
+	}
+	conn, err := c.openWarzoneOrigin(context.Background(), netip.MustParseAddrPort("127.0.0.1:56123"), browserproxy.Owner{PID: 7, Exe: "cod.exe"}, warzoneDomains[0], lookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if bad.calls.Load() != 1 || len(relay.targets) != 2 || relay.targets[0] != relay.doh || relay.targets[1] != relay.origin {
+		t.Fatal(bad.calls.Load(), relay.targets)
+	}
+}
+
+func TestWarzoneHostsRetriesSharingViolation(t *testing.T) {
+	for _, transient := range []bool{true, false} {
+		t.Run(map[bool]string{true: "temporary", false: "persistent"}[transient], func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "hosts")
+			original := []byte("127.0.0.1 localhost\r\n")
+			if err := os.WriteFile(file, original, 0600); err != nil {
+				t.Fatal(err)
+			}
+			name, err := windows.UTF16PtrFromString(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handle, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			closed := false
+			defer func() {
+				if !closed {
+					windows.CloseHandle(handle)
+				}
+			}()
+			done := make(chan error, 1)
+			flushes := 0
+			go func() { done <- updateWarzoneHosts(file, true, func() error { flushes++; return nil }) }()
+			if transient {
+				select {
+				case err := <-done:
+					t.Fatalf("повтор завершился до освобождения файла: %v", err)
+				case <-time.After(250 * time.Millisecond):
+				}
+				windows.CloseHandle(handle)
+				closed = true
+			}
+			err = <-done
+			data, readErr := os.ReadFile(file)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if transient {
+				if err != nil || flushes != 1 || !bytes.Contains(data, []byte(warzoneBegin)) {
+					t.Fatal(err, flushes)
+				}
+				if err := updateWarzoneHosts(file, false, func() error { return nil }); err != nil {
+					t.Fatal(err)
+				}
+			} else if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || flushes != 0 || !bytes.Equal(data, original) {
+				t.Fatal(err, flushes, string(data))
+			}
+			files, err := filepath.Glob(filepath.Join(filepath.Dir(file), ".veliq-warzone-*"))
+			if err != nil || len(files) != 0 {
+				t.Fatal("остатки временных файлов", files, err)
+			}
+		})
 	}
 }
