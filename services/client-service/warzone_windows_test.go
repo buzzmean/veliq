@@ -91,6 +91,13 @@ func TestWarzoneRejectsForeignOrNonTLS(t *testing.T) {
 }
 
 func TestWarzoneWorkerPanicRestoresHosts(t *testing.T) {
+	testWarzoneFailureRestoresHosts(t, func(context.Context, net.Conn, string) (net.Conn, error) { panic("fixture") })
+}
+func TestWarzonePrimaryFailureRestoresHosts(t *testing.T) {
+	testWarzoneFailureRestoresHosts(t, func(context.Context, net.Conn, string) (net.Conn, error) { return nil, context.DeadlineExceeded })
+}
+func testWarzoneFailureRestoresHosts(t *testing.T, open func(context.Context, net.Conn, string) (net.Conn, error)) {
+	t.Helper()
 	file := filepath.Join(t.TempDir(), "hosts")
 	original := []byte("127.0.0.1 localhost\r\n")
 	if err := os.WriteFile(file, original, 0600); err != nil {
@@ -103,7 +110,7 @@ func TestWarzoneWorkerPanicRestoresHosts(t *testing.T) {
 	w := warzoneForwarder{
 		listen: func() (net.Listener, error) { return ln, nil },
 		hosts:  func(on bool) error { return updateWarzoneHosts(file, on, func() error { return nil }) },
-		open:   func(context.Context, net.Conn, string) (net.Conn, error) { panic("fixture") },
+		open:   open,
 	}
 	if err := w.set(context.Background(), true); err != nil {
 		t.Fatal(err)

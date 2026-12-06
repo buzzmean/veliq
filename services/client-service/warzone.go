@@ -3,6 +3,7 @@ package clientservice
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -132,7 +133,10 @@ func (w *warzoneForwarder) forward(ctx context.Context, conn net.Conn, cancelFor
 	upstream, err := w.open(attempt, conn, host)
 	cancel()
 	if err != nil {
-		slog.Debug("Warzone relay open failed", "domain", host, "error", err)
+		if ctx.Err() == nil && !errors.Is(err, errWarzoneOwner) {
+			slog.Warn("Отмена перенаправления обновлений Warzone", "domain", host, "relay", primaryRelayID, "error", err)
+			cancelForwarder()
+		}
 		return
 	}
 	defer upstream.Close()
@@ -158,11 +162,13 @@ func (w *warzoneForwarder) forward(ctx context.Context, conn net.Conn, cancelFor
 	<-done
 }
 
+var errWarzoneOwner = errors.New("Warzone connection owner unavailable")
+
 func (c *Controller) openWarzone(ctx context.Context, conn net.Conn, host string) (net.Conn, error) {
 	src := conn.RemoteAddr().(*net.TCPAddr).AddrPort()
 	owner, err := c.authorityOwner(ctx, src, conn.LocalAddr().(*net.TCPAddr).AddrPort())
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(errWarzoneOwner, err)
 	}
 	return c.openWarzoneOrigin(ctx, src, owner, host, browserproxy.NewDoHResolver().Lookup)
 }
@@ -187,7 +193,7 @@ func (c *Controller) openWarzoneOrigin(ctx context.Context, src netip.AddrPort, 
 	// Resolve outside the machine's hosts file and from the relay's network.
 	answer, err := lookup(ctx, host, open)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("DNS через основной релей: %w", err)
 	}
 	if len(answer.Addresses) == 0 {
 		return nil, errors.New("Warzone DNS returned no origin address")
@@ -202,5 +208,5 @@ func (c *Controller) openWarzoneOrigin(ctx context.Context, src netip.AddrPort, 
 			return upstream, nil
 		}
 	}
-	return nil, err
+	return nil, fmt.Errorf("соединение с сервером обновлений: %w", err)
 }

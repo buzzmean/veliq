@@ -3,6 +3,7 @@ package clientservice
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"path"
 	"strings"
 	"sync"
@@ -31,6 +32,8 @@ type antiCheat struct {
 	unload                     func(context.Context) error
 	suspended, wanted, refresh bool
 	clearSince                 time.Time
+	stopping                   chan struct{}
+	stopTimeout                time.Duration
 }
 
 func exeName(s string) string { return path.Base(strings.ToLower(strings.ReplaceAll(s, "\\", "/"))) }
@@ -47,7 +50,7 @@ func newAntiCheat(m Manifest) *antiCheat {
 	if !m.AntiCheatSafeModeV1 {
 		return nil
 	}
-	a := &antiCheat{hard: processSet("cod.exe bootstrapper.exe", m.AntiCheatUnloadProcesses), strict: processSet("faceit.exe faceitclient.exe faceitservice.exe vgc.exe vgtray.exe easyanticheat.exe easyanticheat_eos.exe beservice.exe beservice_x64.exe valorant.exe valorant-win64-shipping.exe spacemarine2.exe warhammer40000spacemarine2.exe", m.AntiCheatStrictProcesses), list: wp.ProcessImageNames, unload: func(ctx context.Context) error { return wp.StopCaptureDriver(ctx, m.Driver) }}
+	a := &antiCheat{stopTimeout: 4 * time.Second, hard: processSet("cod.exe bootstrapper.exe", m.AntiCheatUnloadProcesses), strict: processSet("faceit.exe faceitclient.exe faceitservice.exe vgc.exe vgtray.exe easyanticheat.exe easyanticheat_eos.exe beservice.exe beservice_x64.exe valorant.exe valorant-win64-shipping.exe spacemarine2.exe warhammer40000spacemarine2.exe", m.AntiCheatStrictProcesses), list: wp.ProcessImageNames, unload: func(ctx context.Context) error { return wp.StopCaptureDriver(ctx, m.Driver) }}
 	a.view.Store(&AntiCheatStatus{Mode: "none"})
 	return a
 }
@@ -85,6 +88,9 @@ func (a *antiCheat) observe(c *Controller, now time.Time, names []string, scanEr
 		return
 	}
 	old := *a.view.Load()
+	if a.stopping != nil {
+		return
+	}
 	if scanErr != nil {
 		a.clearSince = time.Time{}
 		old.Error = "PROCESS_LIST_UNAVAILABLE"
@@ -113,21 +119,8 @@ func (a *antiCheat) observe(c *Controller, now time.Time, names []string, scanEr
 			a.suspended = true
 		}
 		state := AntiCheatStatus{Active: true, Suspended: true, Mode: "strict_bypass", Trigger: hard}
-		if !old.Suspended {
-			a.publish(state)
-		}
-		if err := stopForAntiCheat(c.Backend.Stop); err != nil {
-			state.Error = "CAPTURE_STOP_FAILED"
-		} else if err := a.unload(c.ctx); err != nil {
-			state.Error = "DRIVER_STOP_UNCONFIRMED"
-			if d := c.diagnostics.Load(); d != nil && d.smart != nil {
-				d.note("WINDIVERT", "DRIVER_STATE", "failed", state.Error, 0, "")
-			}
-		} else {
-			state.Mode = "driver_unloaded"
-			state.Unloaded = true
-		}
 		a.publish(state)
+		a.beginStop(c, &state)
 		return
 	}
 	if a.suspended {
@@ -155,11 +148,8 @@ func (a *antiCheat) observe(c *Controller, now time.Time, names []string, scanEr
 	}
 	if a.refresh {
 		if c.Backend.Status().Ready {
-			if err := c.Backend.Stop(); err != nil {
-				state.Error = "CAPTURE_STOP_FAILED"
-				a.publish(state)
-				return
-			}
+			a.beginStop(c, nil)
+			return
 		}
 		if a.wanted && c.activationNetworkAllowed() && !c.emergencyStopped.Load() && c.ctx.Err() == nil {
 			if err := c.Backend.Start(c.ctx, c.Classify); err != nil {
@@ -171,6 +161,68 @@ func (a *antiCheat) observe(c *Controller, now time.Time, names []string, scanEr
 		a.refresh = false
 		a.wanted = false
 	}
+}
+
+// До фактического завершения Stop запрещены второй вызов и повторный Start.
+func (a *antiCheat) beginStop(c *Controller, state *AntiCheatStatus) <-chan error {
+	done := make(chan struct{})
+	reported := make(chan error, 1)
+	a.stopping = done
+	go func() {
+		timedOut := false
+		var err error
+		var trigger string
+		if state != nil {
+			trigger = state.Trigger
+		}
+		result := make(chan error, 1)
+		go func() { result <- stopForAntiCheat(c.Backend.Stop) }()
+		timer := time.NewTimer(a.stopTimeout)
+		defer timer.Stop()
+		select {
+		case err = <-result:
+			if err != nil {
+				slog.Warn("Ошибка остановки захвата", "process", trigger, "error", err)
+			}
+			if state != nil {
+				switch {
+				case err != nil:
+					state.Error = "CAPTURE_STOP_FAILED"
+				case c.ctx.Err() != nil:
+					state.Error = "CAPTURE_STOP_CANCELLED"
+				default:
+					if err = a.unload(c.ctx); err != nil {
+						state.Error = "DRIVER_STOP_UNCONFIRMED"
+						if d := c.diagnostics.Load(); d != nil && d.smart != nil {
+							d.note("WINDIVERT", "DRIVER_STATE", "failed", state.Error, 0, "")
+						}
+					} else {
+						state.Mode = "driver_unloaded"
+						state.Unloaded = true
+					}
+				}
+				a.publish(*state)
+			}
+		case <-timer.C:
+			err = errors.New("CAPTURE_STOP_TIMEOUT")
+			if state != nil {
+				state.Error = err.Error()
+				a.publish(*state)
+			}
+			slog.Warn("Истёк срок остановки захвата", "process", trigger, "timeout", a.stopTimeout)
+			reported <- err
+			timedOut = true
+			<-result
+		}
+		a.mu.Lock()
+		a.stopping = nil
+		close(done)
+		a.mu.Unlock()
+		if !timedOut {
+			reported <- err
+		}
+	}()
+	return reported
 }
 
 // Keep the control plane and user-mode proxy available on a Go-level
@@ -195,6 +247,9 @@ func (c *Controller) startCapture(classify wp.Classifier, deferDuringPause bool)
 			a.wanted = true
 			return nil
 		}
+		if a.stopping != nil {
+			return errors.New("CAPTURE_STOP_PENDING")
+		}
 		if c.ctx.Err() != nil {
 			return c.ctx.Err()
 		}
@@ -207,9 +262,19 @@ func (c *Controller) startCapture(classify wp.Classifier, deferDuringPause bool)
 func (c *Controller) stopCapture() error {
 	if a := c.antiCheat; a != nil {
 		a.mu.Lock()
-		defer a.mu.Unlock()
 		a.wanted = false
 		a.refresh = false
+		if a.stopping != nil {
+			a.mu.Unlock()
+			return errors.New("CAPTURE_STOP_PENDING")
+		}
+		if a.view.Load().Unloaded {
+			a.mu.Unlock()
+			return nil
+		}
+		reported := a.beginStop(c, nil)
+		a.mu.Unlock()
+		return <-reported
 	}
 	return c.Backend.Stop()
 }
