@@ -38,10 +38,12 @@ try {
   'veliq-service.exe'='./services/client-service/cmd/service';'test-game.exe'='./tools/windows-test-client';
   'tcp-selected.exe'='./tools/tcp-test-client';'enroll.exe'='./tools/enroll';'vps-provision.exe'='./tools/vps-provision'
  }
- # The service carries the monotonic build sequence its auto-updater compares
-# against signed release manifests (git commit count of the build commit).
-$sequence=(& git -C $root rev-list --count HEAD).Trim();if($LASTEXITCODE -or $sequence -notmatch '^[0-9]+$'){$sequence='0'}
-$ldflags='-X github.com/buzzmean/veliq/services/client-service.BuildSequence='+$sequence
+ # Версия и совместимый номер обновления берутся только из VERSION.
+. (Join-Path $PSScriptRoot 'release-version.ps1')
+$release=Get-VeliqReleaseVersion $root
+$sequence=$release.Build
+& (Join-Path $PSScriptRoot 'service-version-resource.ps1') -Repository $root
+$ldflags='-X github.com/buzzmean/veliq/services/client-service.BuildSequence='+$sequence+' -X github.com/buzzmean/veliq/services/client-service.ReleaseVersion='+$release.Version
 foreach($name in $targets.Keys){& go build -trimpath -ldflags $ldflags -o (Join-Path $Output $name) $targets[$name];if($LASTEXITCODE){throw "Build failed: $name"}}
  & go test -c -o (Join-Path $Output 'lease-acceptance.exe') ./tests/integration
  if($LASTEXITCODE){throw 'Lease acceptance build failed'}

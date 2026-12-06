@@ -168,6 +168,9 @@ func (s *silentUpdateManager) status(v UpdateStatus) silentUpdateStatus {
 		s.readAt = time.Now()
 	}
 	out := silentUpdateStatus{Enabled: true, State: "idle", CurrentVersion: "0.3." + v.Current, LastCheck: s.lastCheck, LastError: v.Error, RollbackCount: s.rollbackCount}
+	if ReleaseVersion != "" {
+		out.CurrentVersion = ReleaseVersion
+	}
 	if v.Available > current {
 		out.PendingVersion = v.Version
 	}

@@ -24,9 +24,19 @@ import (
 	"github.com/buzzmean/veliq/core/security"
 )
 
-// BuildSequence is the git commit count of this build (set with -ldflags -X).
+// BuildSequence — совместимый числовой номер обновления из VERSION (-ldflags -X).
 // "0" (developer build) never auto-updates.
 var BuildSequence = "0"
+
+// ReleaseVersion задаётся сборкой строго из корневого VERSION.
+var ReleaseVersion string
+
+func currentReleaseVersion() string {
+	if ReleaseVersion != "" {
+		return ReleaseVersion
+	}
+	return "0.3." + BuildSequence
+}
 
 const updateRepository = "buzzmean/veliq"
 const updateInterval = 6 * time.Hour
@@ -204,11 +214,12 @@ func (u *updater) check(ctx context.Context) {
 		u.set("CHECK_FAILED", e.Error(), nil)
 		return
 	}
-	if u.silent != nil && (!semver.IsValid("v"+m.Version) || m.Version != fmt.Sprintf("0.3.%d", m.Build)) {
+	expectedBuild, versionErr := release.VersionBuild(m.Version)
+	if u.silent != nil && (!semver.IsValid("v"+m.Version) || versionErr != nil || m.Build != expectedBuild) {
 		u.set("CHECK_FAILED", "UPDATE_BUILD_VERSION_MISMATCH", &m)
 		return
 	}
-	if m.Build <= u.current || u.silent != nil && semver.Compare("v"+m.Version, "v0.3."+u.status.Current) <= 0 {
+	if m.Build <= u.current || u.silent != nil && semver.Compare("v"+m.Version, "v"+currentReleaseVersion()) <= 0 {
 		u.set("UP_TO_DATE", "", &m)
 		return
 	}

@@ -65,8 +65,8 @@ jobs:
           R1_EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           & ./tools/windows/package-r1-service.ps1 -ExpectedCommit $env:R1_EXPECTED_COMMIT -OutputDirectory (Join-Path $PWD 'bin/r1-service-ps7')
-          $sequence=& git rev-list --count HEAD
-          if ($LASTEXITCODE -ne 0) { throw 'R1_PACKAGE_SEQUENCE_CHECK_FAILED' }
+          . ./tools/windows/release-version.ps1
+          $sequence=(Get-VeliqReleaseVersion $PWD).Build
           $expected=@('build-info.txt','manifest.json','README.md','SHA256SUMS','veliq-service.exe') | Sort-Object
           foreach ($folder in @('bin/r1-service-ps51','bin/r1-service-ps7')) {
             $files=@(Get-ChildItem -LiteralPath $folder | Select-Object -ExpandProperty Name | Sort-Object)

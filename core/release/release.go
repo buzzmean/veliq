@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"regexp"
+	"strconv"
+	"strings"
 )
 
 const Domain = "release"
@@ -21,13 +23,33 @@ const SetupAsset = "VELIQ-Setup.exe"
 const MaxSetupSize = 512 << 20
 
 type Manifest struct {
-	// Build is monotonic (git commit count of the release commit); clients
+	// Build — совместимый монотонный номер из VERSION; clients
 	// install only a strictly newer build than their own.
 	Build       uint64 `json:"build"`
 	Version     string `json:"version"`
 	Commit      string `json:"commit"`
 	SetupSize   int64  `json:"setup_size"`
 	SetupSHA256 string `json:"setup_sha256"`
+}
+
+// VersionBuild сохраняет номера 0.3.x и поддерживает следующие ветки semver.
+func VersionBuild(version string) (uint64, error) {
+	parts := strings.Split(version, ".")
+	if len(parts) != 3 {
+		return 0, errors.New("invalid release version")
+	}
+	var n [3]uint64
+	for i, p := range parts {
+		v, err := strconv.ParseUint(p, 10, 16)
+		if err != nil || strconv.FormatUint(v, 10) != p {
+			return 0, errors.New("invalid release version")
+		}
+		n[i] = v
+	}
+	if n[0] == 0 && n[1] == 3 {
+		return n[2], nil
+	}
+	return n[0]*10000000000 + n[1]*100000 + n[2], nil
 }
 
 var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)

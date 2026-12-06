@@ -9,6 +9,7 @@ func ForceRelaySuffixes() []string {
 		"copilot.microsoft.com", "cursor.sh", "cursor.com", "spotify.com", "scdn.co",
 		"instagram.com", "cdninstagram.com", "fbcdn.net", "facebook.com", "fb.com",
 		"x.com", "twitter.com", "twimg.com",
+		"accounts.youtube.com", "accounts.google.com", "oauth2.googleapis.com",
 		"discord.com", "discord.gg", "discordapp.com", "discordapp.net",
 	}
 }

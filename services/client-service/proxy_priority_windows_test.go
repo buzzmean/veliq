@@ -108,6 +108,12 @@ func TestInstagramCONNECTWithFailedSystemDNS(t *testing.T) {
 	testOwnerConnectWithFailedSystemDNS(t, "www.instagram.com", false)
 }
 
+func TestYouTubeLoginCONNECTWithFailedSystemDNS(t *testing.T) {
+	for _, host := range []string{"accounts.youtube.com", "accounts.google.com", "oauth2.googleapis.com"} {
+		t.Run(host, func(t *testing.T) { testOwnerConnectWithFailedSystemDNS(t, host, false) })
+	}
+}
+
 func TestAntiCheatChatGPTUsesRelayWithCaptureStopped(t *testing.T) {
 	testOwnerConnectWithFailedSystemDNS(t, "chatgpt.com", true)
 }
@@ -301,6 +307,13 @@ func TestForceRelayHTTP429NextConnection(t *testing.T) {
 }
 
 func TestForceRelayCONNECTFallbackOnOpenFailure(t *testing.T) {
+	for _, host := range []string{"www.instagram.com", "accounts.youtube.com", "accounts.google.com", "oauth2.googleapis.com"} {
+		t.Run(host, func(t *testing.T) { testForceRelayCONNECTFallback(t, host) })
+	}
+}
+
+func testForceRelayCONNECTFallback(t *testing.T, host string) {
+	t.Helper()
 	c := New(context.Background())
 	defer c.Close()
 	c.relayPrimary.primary = "primary:443"
@@ -313,7 +326,7 @@ func TestForceRelayCONNECTFallbackOnOpenFailure(t *testing.T) {
 	for i := 1; i <= 4; i++ {
 		c.Selector.Observe(optimizer.RouteMeasurement{RouteID: "FI", RouteAddress: "fi:443", Network: "test", Available: true, ObservedAt: now.Add(time.Duration(i-5) * time.Second), RTT: 25 * time.Millisecond, Samples: 5, Stability: 1})
 	}
-	q := browserproxy.Request{Owner: browserproxy.Owner{PID: 7, Exe: "browser.exe", Profile: "browser"}, Source: netip.MustParseAddrPort("127.0.0.1:45000"), Host: "www.instagram.com", Port: 443, Secure: true}
+	q := browserproxy.Request{Owner: browserproxy.Owner{PID: 7, Exe: "browser.exe", Profile: "browser"}, Source: netip.MustParseAddrPort("127.0.0.1:45000"), Host: host, Port: 443, Secure: true}
 	conn, err := c.openForceRelay(context.Background(), q, netip.MustParseAddrPort("9.9.9.9:443"), "test", "force_relay")
 	if err != nil {
 		t.Fatal(err)

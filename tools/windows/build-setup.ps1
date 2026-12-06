@@ -44,7 +44,7 @@ Copy-Item -LiteralPath (Join-Path $trust 'ca.pem') -Destination (Join-Path $publ
 try{
  & (Join-Path $repo 'installer\build.ps1') -PublicTrustDirectory $public -ControlPlaneUrl $ControlPlaneUrl -ProbeTarget $ProbeTarget -TCPProbeTarget $TCPProbeTarget -Compiler $resolved -Output (Join-Path $stage 'compiled')
  $out=[IO.Path]::GetFullPath($Output);[void][IO.Directory]::CreateDirectory($out)
- foreach($name in @('VELIQ-Setup.exe','SHA256SUMS')){
+ foreach($name in @('VELIQ-Setup.exe','SHA256SUMS','versions.json')){
   $source=Join-Path $stage ('compiled\output\'+$name);$target=Join-Path $out $name;$temp=$target+'.pending'
   Copy-Item -LiteralPath $source -Destination $temp -Force
   if(Test-Path -LiteralPath $target){[IO.File]::Replace($temp,$target,[NullString]::Value)}else{[IO.File]::Move($temp,$target)}

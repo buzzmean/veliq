@@ -20,13 +20,14 @@ $handlers=(Handler 'function RequestedVeliqOperation()' 'procedure LockNoRestart
  (Handler 'procedure CurPageChanged(' 'function ShouldSkipPage(').Replace('procedure CurPageChanged(','procedure ActualPageChanged(')+"`n"+
  (Handler 'function NextButtonClick(' 'function DiagnosticFile(').Replace('function NextButtonClick(','function ActualNextButtonClick(')
 $appearance=@((Section 'Setup') -split "`r?`n" | Where-Object {$_ -match '^(WizardStyle|WizardSizePercent|WizardImageFile|WizardSmallImageFile|WizardImageStretch|DisableWelcomePage)='}) -join "`n"
-$build=(& git -C $repo rev-list --count HEAD).Trim();if($LASTEXITCODE){throw 'VISUAL_SOURCE_VERSION_FAILED'}
+. (Join-Path $repo 'tools/windows/release-version.ps1')
+$build=(Get-VeliqReleaseVersion $repo).Version
 $output=Join-Path $repo 'bin/installer-visual';$null=New-Item $output -ItemType Directory -Force
 $directory=Join-Path ([IO.Path]::GetTempPath()) ('veliq-inert-design-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item $directory -ItemType Directory
 Copy-Item -LiteralPath (Join-Path $repo 'installer/assets') -Destination $directory -Recurse
 $fixture=@'
-#define AppVersion "0.3.{BUILD}"
+#define AppVersion "{BUILD}"
 [Setup]
 AppName=VELIQ visual fixture
 AppVersion=1

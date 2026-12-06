@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['installer/**', '.github/workflows/installer.yml']
+    paths: ['VERSION', 'installer/**', 'tools/windows/*version*.ps1', '.github/workflows/installer.yml']
 permissions:
   contents: read
 jobs:
@@ -27,6 +27,7 @@ jobs:
           & python -m unittest discover -s tests/installer -v
           if($LASTEXITCODE){throw 'INSTALLER_CONTRACT_FAILED'}
           & .\tests\windows-tools\installer-package-checks.ps1
+          & .\tests\windows-tools\release-version-checks.ps1
       - name: Install pinned official build compiler only on disposable runner
         shell: powershell
         run: |
@@ -66,6 +67,18 @@ jobs:
           New-Item bin/public-trust -ItemType Directory -Force|Out-Null
           [IO.File]::WriteAllText((Join-Path $PWD 'bin/public-trust/ca.pem'),$env:PUBLIC_CA,[Text.UTF8Encoding]::new($false))
           & .\installer\build.ps1 -PublicTrustDirectory .\bin\public-trust -ControlPlaneUrl $env:CP_URL -ProbeTarget $env:PROBE -Compiler $env:INNO_COMPILER
+      - name: Verify embedded release versions before upload
+        if: ${{ vars.VELIQ_PUBLIC_CA_PEM != '' }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          . ./tools/windows/release-version.ps1
+          $release=Get-VeliqReleaseVersion $PWD
+          foreach($file in @('bin/installer/output/VELIQ-Setup.exe','bin/installer/payload/gui/VELIQ.exe','bin/installer/payload/service/veliq-service.exe')) {
+            Assert-VeliqEmbeddedVersion $file $release.Version
+          }
+          $receipt=Get-Content bin/installer/output/versions.json -Raw|ConvertFrom-Json
+          if($receipt.version -ne $release.Version -or $receipt.build -ne $release.Build){throw 'RELEASE_MANIFEST_VERSION_MISMATCH'}
       - uses: actions/upload-artifact@v4
         if: ${{ vars.VELIQ_PUBLIC_CA_PEM != '' && (github.head_ref || github.ref_name) != 'feat/youtube-local-beta' && (github.head_ref || github.ref_name) != 'feat/unified-auto-beta' }}
         with:

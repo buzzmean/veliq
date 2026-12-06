@@ -59,3 +59,4 @@ CLAUDE.md
 .codex/
 .cursor/
 /handoff/
+/services/client-service/cmd/service/version_windows_amd64.syso

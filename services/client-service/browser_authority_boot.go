@@ -59,7 +59,17 @@ func (c *Controller) restoreAuthorityListenerLocked(a *browserAuthorityRuntime, 
 		server, err := c.listenOwnerAuthority(address)
 		if err != nil {
 			a.endpoints[0].Error = "AUTHORITY_LISTENER_UNAVAILABLE"
-			return errors.New("AUTHORITY_LISTENER_UNAVAILABLE")
+			// Не оставляем WinINET направленным на отсутствующий слушатель.
+			exchange := a.exchange
+			if exchange == nil {
+				exchange = exchangeOwnerProxy
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			cleanupErr := releaseOwnerProxy(ctx, c.authorityLeasePath(), c.BrowserOwnerSID, exchange)
+			a.applied = false
+			a.verifiedAt = time.Time{}
+			return errors.Join(errors.New("AUTHORITY_LISTENER_UNAVAILABLE"), cleanupErr)
 		}
 		if endpoints == nil {
 			endpoints = &ownerAuthorityEndpoints{Version: 1, Owner: c.BrowserOwnerSID, Primary: server.Address()}

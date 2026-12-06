@@ -3,6 +3,11 @@
   <OutputType>WinExe</OutputType><TargetFramework>net8.0-windows</TargetFramework><UseWPF>true</UseWPF><UseWindowsForms>true</UseWindowsForms><EnableWindowsTargeting>true</EnableWindowsTargeting>
   <Nullable>enable</Nullable><ImplicitUsings>disable</ImplicitUsings><AssemblyName>VELIQ</AssemblyName><RootNamespace>Veliq.Desktop</RootNamespace><Product>VELIQ</Product><Description>Клиент оптимизации соединения VELIQ</Description>
   <ApplicationIcon>Assets/VELIQ.ico</ApplicationIcon><ApplicationManifest>app.manifest</ApplicationManifest>
+  <VeliqReleaseVersion>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)..\..\VERSION').Trim())</VeliqReleaseVersion>
+  <Version>$(VeliqReleaseVersion)</Version><FileVersion>$(VeliqReleaseVersion).0</FileVersion><AssemblyVersion>$(VeliqReleaseVersion).0</AssemblyVersion>
  </PropertyGroup>
+ <Target Name="ValidateVeliqVersion" BeforeTargets="BeforeBuild">
+  <Error Condition="'$(Version)' != '$(VeliqReleaseVersion)'" Text="RELEASE_VERSION_OVERRIDE_REFUSED"/>
+ </Target>
  <ItemGroup><ProjectReference Include="../desktop-core/Veliq.Client.csproj"/><Resource Include="Assets/VELIQ.ico"/><Resource Include="Assets/Tray/*.ico"/><Resource Include="Assets/Fonts/*.ttf"/></ItemGroup>
 </Project>

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,6 +50,7 @@ func RunBrowserPolicyWatchdog(ctx context.Context, manifestPath string) error {
 		}
 
 		if status == nil && recovery.failures >= 3 {
+			_ = cleanupDeadOwnerProxy(ctx, m, exchangeOwnerProxy)
 			_ = recoverPolicyWatchdog(m, manifestPath, &recovery)
 		}
 		select {
@@ -57,6 +59,37 @@ func RunBrowserPolicyWatchdog(ctx context.Context, manifestPath string) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+// IPC может временно не отвечать при живом прокси. Очищаем только настройку
+// из журнала владельца, когда её точный локальный слушатель недоступен.
+func cleanupDeadOwnerProxy(ctx context.Context, m Manifest, exchange ownerProxyExchange) error {
+	path := filepath.Join(m.StateDirectory, "browser-owner-proxy.json")
+	lease, err := readOwnerProxyLease(path, m.OwnerSID)
+	if err != nil {
+		return err
+	}
+	address := authorityLeaseEndpoint(lease)
+	if address == "" {
+		ep, err := readAuthorityEndpoints(m.StateDirectory, m.OwnerSID)
+		if err != nil || ep == nil {
+			return err
+		}
+		address = ep.Primary
+	}
+	probe, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(probe, "tcp", address)
+	if err == nil {
+		conn.Close()
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	attempt, stop := context.WithTimeout(ctx, 8*time.Second)
+	defer stop()
+	return releaseOwnerProxy(attempt, path, m.OwnerSID, exchange)
 }
 func readPolicyWatchdogStatus(ctx context.Context, m Manifest) (Snapshot, error) {
 	var out Snapshot

@@ -5,8 +5,10 @@ $root=(Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 if(!(Get-Command dotnet -ErrorAction SilentlyContinue)){throw 'Install .NET SDK 8 to build the desktop app.'}
 New-Item $Output -ItemType Directory -Force|Out-Null
 $Output=(Resolve-Path $Output).Path
-# Same numbering as publish-release.ps1 (0.3.<commit count>), so the About screen shows the release version.
-if(!$Version){$count=(& git -C $root rev-list --count HEAD 2>$null);$Version=if($LASTEXITCODE -eq 0 -and $count){'0.3.'+$count.Trim()}else{'0.3.0'}}
+. (Join-Path $PSScriptRoot 'release-version.ps1')
+$release=Get-VeliqReleaseVersion $root
+if($Version -and $Version -ne $release.Version){throw 'RELEASE_VERSION_OVERRIDE_REFUSED'}
+$Version=$release.Version
 & dotnet publish (Join-Path $root 'apps\desktop\Veliq.Desktop.csproj') -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishTrimmed=false -p:DebugType=None -p:DebugSymbols=false -p:Version=$Version -o $Output --nologo
 if($LASTEXITCODE){throw 'VELIQ desktop build failed.'}
 if(!(Test-Path (Join-Path $Output 'VELIQ.exe'))){throw 'VELIQ executable was not created.'}

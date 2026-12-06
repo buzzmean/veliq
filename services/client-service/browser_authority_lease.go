@@ -205,12 +205,26 @@ func clearSavedOwnerEndpoint(ctx context.Context, dir, owner string, exchange ow
 		return err
 	}
 	address := authorityServerAddress(current.Server)
-	if address == "" || current.PAC != "" || (address != ep.Primary && !slices.Contains(ep.Compatibility, address)) {
+	if current.Server != "" && address == "" {
+		return nil
+	}
+	if current.PAC != "" {
+		if !validAuthorityPAC(current.PAC) {
+			return nil
+		}
+		pacAddress := authorityAddress(current.PAC)
+		if address != "" && address != pacAddress {
+			return nil
+		}
+		address = pacAddress
+	}
+	if address == "" || (address != ep.Primary && !slices.Contains(ep.Compatibility, address)) {
 		return nil
 	}
 	desired := current
-	desired.Flags = (desired.Flags &^ 2) | 1
+	desired.Flags = (desired.Flags &^ 6) | 1
 	desired.Server = ""
+	desired.PAC = ""
 	actual, err := exchange(ctx, wp.OwnerProxyCommand{Owner: owner, Expected: &current, Desired: &desired})
 	if err == nil && actual != desired {
 		return errors.New("OWNER_PROXY_RESTORE_READBACK_MISMATCH")

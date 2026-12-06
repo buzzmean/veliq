@@ -11,7 +11,10 @@ Assert-VeliqPublicCA (Join-Path $trust 'ca.pem')
 $ca=[Security.Cryptography.X509Certificates.X509Certificate2]::new((Join-Path $trust 'ca.pem'))
 $hash=[Security.Cryptography.SHA256]::Create();try{$pin=([BitConverter]::ToString($hash.ComputeHash($ca.RawData))).Replace('-','').ToLowerInvariant()}finally{$hash.Dispose();$ca.Dispose()}
 $head=(& git -C $repo rev-parse HEAD).Trim();if($LASTEXITCODE -or $head -notmatch '^[0-9a-f]{40}$'){throw 'EXACT_BUILD_COMMIT_REQUIRED'}
-$sequence=(& git -C $repo rev-list --count HEAD).Trim();if($LASTEXITCODE -or $sequence -notmatch '^[0-9]+$'){throw 'EXACT_BUILD_VERSION_REQUIRED'}
+. (Join-Path $repo 'tools/windows/release-version.ps1')
+$release=Get-VeliqReleaseVersion $repo
+Assert-VeliqEmbeddedVersion (Join-Path $repo 'bin/windows-e2e/veliq-service.exe') $release.Version
+Assert-VeliqEmbeddedVersion (Join-Path $repo 'bin/release/VELIQ.exe') $release.Version
 $payload=Join-Path $Output 'payload';if(Test-Path $payload){throw 'OUTPUT_ALREADY_EXISTS'}
 foreach($dir in @('service','gui','driver','public','installer','tools\windows')){[void][IO.Directory]::CreateDirectory((Join-Path $payload $dir))}
 Copy-Item (Join-Path $repo 'bin\windows-e2e\veliq-service.exe') (Join-Path $payload 'service')
@@ -24,6 +27,8 @@ Copy-Item (Join-Path $trust 'ca.pem') (Join-Path $payload 'public')
 $files=@(Get-ChildItem -LiteralPath $payload -Recurse -File|ForEach-Object {@{path=$_.FullName.Substring([IO.Path]::GetFullPath($payload).Length+1).Replace('\','/');sha256=(Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}})
 @{product='VELIQ';commit=$head;files=$files}|ConvertTo-Json -Depth 5|Set-Content (Join-Path $payload 'package.json') -Encoding UTF8
 . (Join-Path $PSScriptRoot 'package-contract.ps1');Assert-VeliqPackage $payload -ForPackaging
-& $Compiler ('/DStageRoot='+[IO.Path]::GetFullPath($Output)) ('/DAppVersion=0.3.'+$sequence) (Join-Path $PSScriptRoot 'setup.iss')
+& $Compiler ('/DStageRoot='+[IO.Path]::GetFullPath($Output)) ('/DAppVersion='+$release.Version) (Join-Path $PSScriptRoot 'setup.iss')
 if($LASTEXITCODE){throw 'INNO_BUILD_FAILED'}
+$versions=@(Assert-VeliqEmbeddedVersion (Join-Path $Output 'output/VELIQ-Setup.exe') $release.Version; Assert-VeliqEmbeddedVersion (Join-Path $payload 'service/veliq-service.exe') $release.Version; Assert-VeliqEmbeddedVersion (Join-Path $payload 'gui/VELIQ.exe') $release.Version)
+@{version=$release.Version;build=$release.Build;commit=$head;files=$versions}|ConvertTo-Json -Depth 5|Set-Content (Join-Path $Output 'output/versions.json') -Encoding UTF8
 Get-FileHash (Join-Path $Output 'output\VELIQ-Setup.exe') -Algorithm SHA256|ForEach-Object {($_.Hash.ToLowerInvariant()+'  VELIQ-Setup.exe')}|Set-Content (Join-Path $Output 'output\SHA256SUMS') -Encoding ASCII

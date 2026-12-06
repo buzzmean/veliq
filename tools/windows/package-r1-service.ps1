@@ -31,12 +31,12 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'R1_PACKAGE_GIT_UNAVAILABLE; reinstall Git for Windows' }
     $commit=& git rev-parse HEAD
     if ($LASTEXITCODE -ne 0 -or $commit -ne $ExpectedCommit) { throw 'R1_PACKAGE_COMMIT_MISMATCH' }
-    $shallow=& git rev-parse --is-shallow-repository
-    if ($LASTEXITCODE -ne 0 -or $shallow -ne 'false') { throw 'R1_PACKAGE_FULL_HISTORY_REQUIRED; use checkout fetch-depth: 0' }
     $dirty=@(& git status --porcelain --untracked-files=no)
     if ($LASTEXITCODE -ne 0 -or $dirty.Count -ne 0) { throw 'R1_PACKAGE_TRACKED_CHANGES; commit tracked changes before packaging' }
-    $sequence=& git rev-list --count HEAD
-    if ($LASTEXITCODE -ne 0 -or $sequence -notmatch '^[1-9][0-9]*$') { throw 'R1_PACKAGE_BUILD_SEQUENCE_FAILED' }
+    . (Join-Path $PSScriptRoot 'release-version.ps1')
+    $release=Get-VeliqReleaseVersion $root
+    $sequence=$release.Build
+    & (Join-Path $PSScriptRoot 'service-version-resource.ps1') -Repository $root
     $goVersion=& go version
     if ($LASTEXITCODE -ne 0 -or $goVersion -notmatch '^go version go\S+ windows/amd64$') {
         throw 'R1_PACKAGE_GO_UNAVAILABLE; install Windows x64 Go 1.25.x from https://go.dev/dl/'
@@ -53,7 +53,7 @@ try {
     & (Join-Path $PSScriptRoot 'test-windivert-filters.ps1') -TestExecutable $filterTests
 
     $executable=Join-Path $payload 'veliq-service.exe'
-    $ldflags='-X github.com/buzzmean/veliq/services/client-service.BuildSequence='+$sequence
+    $ldflags='-X github.com/buzzmean/veliq/services/client-service.BuildSequence='+$sequence+' -X github.com/buzzmean/veliq/services/client-service.ReleaseVersion='+$release.Version
     & go build -trimpath -buildvcs=true -ldflags $ldflags -o $executable ./services/client-service/cmd/service
     if ($LASTEXITCODE -ne 0) { throw 'R1_PACKAGE_SERVICE_BUILD_FAILED' }
     # Inspect PE build metadata without executing the service entry point.
