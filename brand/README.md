@@ -19,7 +19,7 @@
 ```bash
 node design/tools/render-assets.mjs   # PNG из SVG и HTML (нужен playwright)
 python3 design/tools/make-ico.py      # ICO из PNG (нужен Pillow)
-python3 design/tools/build-tokens.py  # разложить свежие файлы по website/ и app-ui/
+python3 design/tools/build-tokens.py  # разложить свежие файлы по website/
 ```
 
 ## Правила логотипа

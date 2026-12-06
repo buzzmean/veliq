@@ -62,9 +62,7 @@ AUTO использует cache по network fingerprint + config/strategy revis
 
 ```powershell
 $ErrorActionPreference='Stop'
-git switch codex/direct-plus-flowseal
 if($LASTEXITCODE){throw 'git switch failed'}
-git pull --ff-only origin codex/direct-plus-flowseal
 if($LASTEXITCODE){throw 'git pull failed'}
 Expand-Archive .\windows-real-e2e-tools.zip .\bin\windows-e2e -Force
 Expand-Archive .\VELIQ-win-x64.zip .\.e2e\gui-update -Force
@@ -172,8 +170,6 @@ UNAVAILABLE, а не выдуманным CLIENTHELLO_INCOMPLETE/SNI_NOT_FOUND.
 Rerun в elevated PowerShell при Happ **полностью OFF**, закрыв все Chrome processes:
 
 ```powershell
-git switch codex/direct-plus-flowseal
-git pull --ff-only origin codex/direct-plus-flowseal
 .\tools\windows\strategy-tester-v2.ps1 `
   -AppPath 'C:\Program Files\Google\Chrome\Application\chrome.exe' `
   -Preset youtube -URL 'https://www.youtube.com/'
@@ -235,8 +231,6 @@ HEAD; распакуйте, например в `C:\VELIQ-artifacts\reassembly`.
 Закройте Chrome, выключите Happ полностью. В elevated PowerShell из checkout:
 
 ```powershell
-git switch codex/direct-plus-flowseal
-git pull --ff-only origin codex/direct-plus-flowseal
 $replacement=(Resolve-Path 'C:\VELIQ-artifacts\reassembly\veliq-service.exe').Path
 $svc=Get-CimInstance Win32_Service -Filter "Name='VELIQ'"
 if(!$svc){throw 'Требуется установленная служба VELIQ'}
@@ -372,8 +366,6 @@ CDP/INSTRUMENTATION_FAILURE и network timeout и не записывается 
 выше (credentials/config/ACL сохраняются). Chrome закрыт, Happ полностью OFF:
 
 ```powershell
-git switch codex/direct-plus-flowseal
-git pull --ff-only origin codex/direct-plus-flowseal
 .\tools\windows\strategy-tester-v2.ps1 `
   -AppPath 'C:\Program Files\Google\Chrome\Application\chrome.exe' `
   -Preset youtube -URL 'https://www.youtube.com/' `

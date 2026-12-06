@@ -49,7 +49,7 @@ func TestTelegramAggregatorPostgresProjection(t *testing.T) {
 	run := func(code string, input []byte) []byte {
 		t.Helper()
 		cmd := exec.Command(python, "-B", "-c", code, owner)
-		cmd.Dir = filepath.Join("..", "..", "handoff", "capacity-alerts-20261126")
+		cmd.Dir = filepath.Join("..", "..", "tools", "capacity-alerts")
 		cmd.Stdin = bytes.NewReader(input)
 		out, err := cmd.CombinedOutput()
 		if err != nil {

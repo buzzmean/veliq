@@ -35,3 +35,27 @@ observe-result*.json
 observe-result*.csv
 observe-result*.zip
 observe-result*.log
+
+# Local build and diagnostic output
+*.log
+*.tmp
+*.dmp
+*.etl
+*.pcap
+*.pcapng
+*.swp
+*.bak
+/.scratch/
+/scratch/
+/outputs/
+.vs/
+.pytest_cache/
+
+# Local tooling and task notes
+AGENTS.md
+CLAUDE.md
+.cursorrules
+.claude/
+.codex/
+.cursor/
+/handoff/

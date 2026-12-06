@@ -3,7 +3,7 @@
 ## Включение на отдельном тестовом контуре
 
 1. Сначала обновить тестовый Control Plane до версии, принимающей подписанное поле `resources` у событий `RESOURCE_WATCHDOG`. Используется существующая таблица `club_health_persistent_events` из миграции 013.
-2. Обновить технический worker и проектор. В действующем JSON-конфиге **обоих** процессов задать `"enable_smart_telemetry_v1": true`. В конфиге worker задать `"smart_telemetry_window_seconds": 300`. Применить настройки при штатном запуске процессов. Скопировать актуальные параметры владельца, разрешённых получателей и каталогов из конфигурации данного тестового контура. Форматы приведены в [примере worker](../../handoff/capacity-alerts-20261126/worker.config.example.json) и [примере проектора](../../handoff/capacity-alerts-20261126/sources/config.example.json).
+2. Обновить технический worker и проектор. В действующем JSON-конфиге **обоих** процессов задать `"enable_smart_telemetry_v1": true`. В конфиге worker задать `"smart_telemetry_window_seconds": 300`. Применить настройки при штатном запуске процессов. Скопировать актуальные параметры владельца, разрешённых получателей и каталогов из конфигурации данного тестового контура. Форматы приведены в [примере worker](../../tools/capacity-alerts/worker.config.example.json) и [примере проектора](../../tools/capacity-alerts/sources/config.example.json).
 3. В существующий объект `%ProgramData%\VELIQ\service.json` тестового ПК добавить следующие поля. Служба читает их при старте.
 
 ```json
@@ -49,4 +49,4 @@ go test -race -v -count=1 -timeout 300s -run "TestSmartTelemetry|TestResourceWat
 go vet ./...
 ```
 
-Сборка под Windows выполняется командой `go build ./...` с `GOOS=windows`, `GOARCH=amd64`, `CGO_ENABLED=0`. Тест сводки с подменным транспортом запускается в `handoff/capacity-alerts-20261126` командой `python -B -m unittest -v test_smart_telemetry`.
+Сборка под Windows выполняется командой `go build ./...` с `GOOS=windows`, `GOARCH=amd64`, `CGO_ENABLED=0`. Тест сводки с подменным транспортом запускается в `tools/capacity-alerts` командой `python -B -m unittest -v test_smart_telemetry`.

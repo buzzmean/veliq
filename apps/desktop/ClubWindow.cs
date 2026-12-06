@@ -8,7 +8,6 @@ namespace Veliq.Desktop;
 // Club UI has no ordinary routing mutations. Emergency stop is independently
 // password-authorized by the service; password setup requires the elevated owner.
 // Actual authorization is enforced by the service, independently of this window.
-// Layout follows the «Режим клуба» screen of app-ui/index.html.
 public sealed class ClubWindow : Window
 {
     readonly System.Windows.Forms.NotifyIcon tray=new();
