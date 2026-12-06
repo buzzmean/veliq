@@ -9,6 +9,7 @@ import (
 	"errors"
 	"github.com/buzzmean/veliq/core/optimizer"
 	wp "github.com/buzzmean/veliq/platform/windows"
+	"golang.org/x/sys/windows"
 	"io"
 	"net"
 	"net/http"
@@ -228,5 +229,62 @@ func TestWarzoneFailedPrimaryUsesHealthyRelayForDNSAndOrigin(t *testing.T) {
 	defer conn.Close()
 	if bad.calls.Load() != 1 || len(relay.targets) != 2 || relay.targets[0] != relay.doh || relay.targets[1] != relay.origin {
 		t.Fatal(bad.calls.Load(), relay.targets)
+	}
+}
+
+func TestWarzoneHostsRetriesSharingViolation(t *testing.T) {
+	for _, transient := range []bool{true, false} {
+		t.Run(map[bool]string{true: "temporary", false: "persistent"}[transient], func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "hosts")
+			original := []byte("127.0.0.1 localhost\r\n")
+			if err := os.WriteFile(file, original, 0600); err != nil {
+				t.Fatal(err)
+			}
+			name, err := windows.UTF16PtrFromString(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handle, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			closed := false
+			defer func() {
+				if !closed {
+					windows.CloseHandle(handle)
+				}
+			}()
+			done := make(chan error, 1)
+			flushes := 0
+			go func() { done <- updateWarzoneHosts(file, true, func() error { flushes++; return nil }) }()
+			if transient {
+				select {
+				case err := <-done:
+					t.Fatalf("повтор завершился до освобождения файла: %v", err)
+				case <-time.After(250 * time.Millisecond):
+				}
+				windows.CloseHandle(handle)
+				closed = true
+			}
+			err = <-done
+			data, readErr := os.ReadFile(file)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if transient {
+				if err != nil || flushes != 1 || !bytes.Contains(data, []byte(warzoneBegin)) {
+					t.Fatal(err, flushes)
+				}
+				if err := updateWarzoneHosts(file, false, func() error { return nil }); err != nil {
+					t.Fatal(err)
+				}
+			} else if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || flushes != 0 || !bytes.Equal(data, original) {
+				t.Fatal(err, flushes, string(data))
+			}
+			files, err := filepath.Glob(filepath.Join(filepath.Dir(file), ".veliq-warzone-*"))
+			if err != nil || len(files) != 0 {
+				t.Fatal("остатки временных файлов", files, err)
+			}
+		})
 	}
 }
