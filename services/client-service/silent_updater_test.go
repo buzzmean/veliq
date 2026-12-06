@@ -194,7 +194,9 @@ func TestSilentUpdaterApplyAndRollback(t *testing.T) {
 			u, _ := silentReleaseFixture(t, release.SilentDomain, false)
 			u.silent.safe = func() bool { return true }
 			u.launchManaged = func(string) error {
-				cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", filepath.Join(root, "tests", "windows-tools", "silent-update-fixture.ps1"), "-Repository", root, "-Sandbox", filepath.Dir(u.dir), "-Mode", mode)
+				// Проверяем канонизацию пути стенда так же, как при коротком TEMP runner.
+				sandbox := filepath.Dir(u.dir) + string(os.PathSeparator) + "unused" + string(os.PathSeparator) + ".."
+				cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", filepath.Join(root, "tests", "windows-tools", "silent-update-fixture.ps1"), "-Repository", root, "-Sandbox", sandbox, "-Mode", mode)
 				out, err := cmd.CombinedOutput()
 				if err != nil {
 					t.Fatalf("helper: %v\n%s", err, out)

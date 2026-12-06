@@ -4,6 +4,9 @@ $ErrorActionPreference='Stop'
 trap {Write-Output $_.ScriptStackTrace; throw $_}
 $env:PSModulePath=[IO.Path]::Combine($PSHOME,'Modules')+';'+[Environment]::GetEnvironmentVariable('PSModulePath','Machine')
 # Процессы SCM/IPC заменены объектами в памяти. Все файлы находятся в t.TempDir.
+# Windows PowerShell раскрывает короткие пути runner (RUNNER~1). Журнал
+# стенда должен использовать ту же нормализацию, что и настоящая транзакция.
+$Sandbox=[IO.Path]::GetFullPath($Sandbox).TrimEnd('\')
 $env:ProgramData=$Sandbox
 $updates=Join-Path $Sandbox 'VELIQ\updates'
 $version='0.3.120'
