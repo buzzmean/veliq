@@ -11,8 +11,12 @@ function Get-VeliqReleaseVersion([string]$Repository) {
 function Assert-VeliqEmbeddedVersion([string]$Path,[string]$Expected) {
  $info=[Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path -LiteralPath $Path).Path)
  foreach($field in @('FileVersion','ProductVersion')){
-  $actual=([string]$info.$field -split '\+')[0]
+  # Inno Setup дополняет текстовые поля PE пробелами до фиксированной длины.
+  $actual=(([string]$info.$field -split '\+')[0]).Trim()
   if($actual -ne $Expected -and $actual -ne ($Expected+'.0')){throw "RELEASE_VERSION_MISMATCH $Path $field=$actual expected=$Expected"}
  }
+ $numericFile='{0}.{1}.{2}.{3}' -f $info.FileMajorPart,$info.FileMinorPart,$info.FileBuildPart,$info.FilePrivatePart
+ $numericProduct='{0}.{1}.{2}.{3}' -f $info.ProductMajorPart,$info.ProductMinorPart,$info.ProductBuildPart,$info.ProductPrivatePart
+ if($numericFile -ne ($Expected+'.0') -or $numericProduct -ne ($Expected+'.0')){throw "RELEASE_FIXED_VERSION_MISMATCH $Path file=$numericFile product=$numericProduct expected=$Expected"}
  [pscustomobject]@{File=[IO.Path]::GetFileName($Path);FileVersion=$info.FileVersion;ProductVersion=$info.ProductVersion;SHA256=(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()}
 }
