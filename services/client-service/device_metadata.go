@@ -20,7 +20,7 @@ func (c *Controller) runDeviceMetadata(ctx context.Context, cp deviceMetadataSou
 	if err != nil {
 		return
 	}
-	version := "0.3." + BuildSequence
+	version := currentReleaseVersion()
 	if BuildSequence == "0" {
 		version = "0.3.0-dev"
 	}

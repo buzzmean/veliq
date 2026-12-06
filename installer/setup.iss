@@ -3,12 +3,16 @@
  #define StageRoot "..\bin\installer"
 #endif
 #ifndef AppVersion
- #define AppVersion "0.3.0"
+ #error AppVersion must be supplied from VERSION by installer/build.ps1
 #endif
 [Setup]
 AppId={{E18D91DB-2E64-4405-A05E-AB15A4192318}
 AppName=VELIQ
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}
+VersionInfoTextVersion={#AppVersion}
+VersionInfoProductVersion={#AppVersion}
+VersionInfoProductTextVersion={#AppVersion}
 AppPublisher=VELIQ
 DefaultDirName={autopf}\VELIQ
 UsePreviousAppDir=no

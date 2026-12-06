@@ -133,7 +133,7 @@ func (c *Controller) ConfigurePersistentDiagnostics(m Manifest) {
 	}
 	d := &persistentDiagnostics{done: make(chan struct{}), input: make(chan diagnosticInput, clubhealth.InputEvents), uploads: make(chan diagnosticUpload, 1),
 		clubInputs: make(chan diagnosticInput, 2*clubLinkPeers), uploadWake: make(chan struct{}, 1),
-		base: clubhealth.Diagnostic{PC: pc, Version: "0.3." + BuildSequence, Source: source, Session: session, ServicePID: uint32(os.Getpid())}}
+		base: clubhealth.Diagnostic{PC: pc, Version: currentReleaseVersion(), Source: source, Session: session, ServicePID: uint32(os.Getpid())}}
 	if m.SmartTelemetryV1 {
 		d.smart = newSmartClientFilter(time.Now(), windowsUptime())
 	}
