@@ -57,6 +57,18 @@ func TestProbeObservationsUseBoundedClassesAndPreserveErrors(t *testing.T) {
 	}
 }
 
+func TestMetadataProbeIgnoresMalformedOptionalCapability(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"supported":true,"observability_v1":{"unexpected":true}}`)
+	}))
+	defer srv.Close()
+	c := &Client{BaseURL: srv.URL}
+	ok, available, class, err := c.ProbeDeviceMetadata(context.Background())
+	if !ok || available || class != "" || err != nil {
+		t.Fatalf("optional data changed metadata availability: %v %v %q %v", ok, available, class, err)
+	}
+}
+
 type observationTransport func(*http.Request) (*http.Response, error)
 
 func (f observationTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

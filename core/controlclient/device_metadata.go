@@ -26,9 +26,18 @@ func (c *Client) probeDeviceMetadata(ctx context.Context, observation requestObs
 	if err != nil {
 		return deviceMetadataCapability{}, err
 	}
-	var out deviceMetadataCapability
-	if err := json.Unmarshal(raw, &out); err != nil {
+	// Preserve the legacy decision even if an intermediary or future server
+	// emits a malformed optional observation field.
+	var wire struct {
+		Supported     bool            `json:"supported"`
+		Observability json.RawMessage `json:"observability_v1"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
 		return deviceMetadataCapability{}, err
+	}
+	out := deviceMetadataCapability{Supported: wire.Supported}
+	if observation.failure != nil {
+		_ = json.Unmarshal(wire.Observability, &out.Observability)
 	}
 	return out, nil
 }
