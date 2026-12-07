@@ -21,6 +21,7 @@ var errDiagnosticOwner = errors.New("DIAGNOSTIC_OWNER_REQUIRED")
 var errDiagnosticConflict = errors.New("DIAGNOSTIC_EVENT_CONFLICT")
 
 func (a *API) persistentClubHealth(w http.ResponseWriter, r *http.Request) {
+	started := a.contactStart()
 	var q clubhealth.PersistentRequest
 	if body(r, &q) != nil || q.Batch.Validate(time.Now()) != nil || q.Proof.RelayID != q.Batch.Audience() {
 		a.fail(w, 400, "DIAGNOSTIC_BATCH_INVALID")
@@ -46,6 +47,14 @@ func (a *API) persistentClubHealth(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, 503, "DIAGNOSTIC_STORAGE_UNAVAILABLE")
 	default:
 		respond(w, 200, clubhealth.Receipt{Protocol: 1, Committed: true, Digest: q.Batch.Audience()})
+		if !started.IsZero() {
+			version := ""
+			if q.Batch.Reporter != nil {
+				version = q.Batch.Reporter.Version
+			}
+			a.observeContact(started, d.ID, "club_health", version, http.StatusOK)
+		}
+
 	}
 }
 

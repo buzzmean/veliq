@@ -40,6 +40,7 @@ func statusFor(ent Entitlement, enforced bool, now time.Time) SubscriptionStatus
 
 // subscriptionStatus answers a signed, single-use device proof bound to its own audience.
 func (a *API) subscriptionStatus(w http.ResponseWriter, r *http.Request) {
+	started := a.contactStart()
 	var p security.Proof
 	if body(r, &p) != nil || p.RelayID != security.SubscriptionAudience {
 		a.fail(w, 400, "invalid subscription proof")
@@ -65,9 +66,11 @@ func (a *API) subscriptionStatus(w http.ResponseWriter, r *http.Request) {
 	ent, e := a.Store.DeviceEntitlement(r.Context(), d.ID)
 	if e != nil {
 		a.fail(w, 503, "SUBSCRIPTION_UNAVAILABLE")
+		a.observeContact(started, d.ID, "subscription_status", "", http.StatusServiceUnavailable)
 		return
 	}
 	respond(w, 200, statusFor(ent, a.Settings.EnforceSubscription || ent.AccountBound, time.Now()))
+	a.observeContact(started, d.ID, "subscription_status", "", http.StatusOK)
 }
 
 // adminSubscriptions: GET list, GET ?cutoff=1 preview of devices enforcement
