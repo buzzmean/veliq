@@ -15,7 +15,7 @@ type deviceMetadataSource interface {
 	DeviceMetadata(context.Context, deviceinfo.Details) error
 }
 
-func (c *Controller) runDeviceMetadata(ctx context.Context, cp deviceMetadataSource) {
+func (c *Controller) runDeviceMetadata(ctx context.Context, cp deviceMetadataSource, stateDirectory string) {
 	name, err := os.Hostname()
 	if err != nil {
 		return
@@ -33,7 +33,7 @@ func (c *Controller) runDeviceMetadata(ctx context.Context, cp deviceMetadataSou
 	if os.Getenv("VELIQ_OBSERVABILITY") == "1" {
 		if source, ok := cp.(observedDeviceMetadataSource); ok {
 			observed = source
-			observation = &metadataObservationState{}
+			observation = &metadataObservationState{stateDirectory: stateDirectory}
 		}
 	}
 	supported := false

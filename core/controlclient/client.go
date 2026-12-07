@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"github.com/buzzmean/veliq/core/deviceinfo"
 	"github.com/buzzmean/veliq/core/security"
 	"io"
 	"net"
@@ -64,7 +65,7 @@ func (c *Client) requestObserved(ctx context.Context, method, path string, value
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if observation.header != "" {
-		req.Header.Set("Veliq-Contact-Observation", observation.header)
+		req.Header.Set(deviceinfo.ObservationHeader, observation.header)
 	}
 
 	if token != "" {

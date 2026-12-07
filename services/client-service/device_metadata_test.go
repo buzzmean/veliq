@@ -33,7 +33,7 @@ func TestDeviceMetadataWorkerRespectsCapabilityAndCancellation(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		f := &metadataFixture{supported: supported, cancel: cancel}
 		c := &Controller{}
-		c.runDeviceMetadata(ctx, f)
+		c.runDeviceMetadata(ctx, f, "")
 		cancel()
 		if supported {
 			hostname, err := os.Hostname()
