@@ -66,6 +66,7 @@ type API struct {
 	loginIP                                   *limiter
 	fleetTickets                              *limiter
 	loginDeliveries                           chan struct{}
+	contactJournal                            *contactJournal
 }
 
 func New(s *Store, c Settings) (*API, error) {

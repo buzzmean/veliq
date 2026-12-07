@@ -3,7 +3,7 @@ CREATE TABLE IF NOT EXISTS client_contact_history (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     observed_at timestamptz NOT NULL,
     device_id text NOT NULL,
-    contact_type text NOT NULL CHECK (contact_type = 'device_metadata'),
+    contact_type text NOT NULL CHECK (contact_type IN ('device_metadata','subscription_status','club_health')),
     client_version text CHECK (client_version IS NULL OR length(client_version) <= 32),
     http_status integer NOT NULL CHECK (http_status BETWEEN 100 AND 599),
     duration_ms integer NOT NULL CHECK (duration_ms >= 0),

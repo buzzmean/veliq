@@ -31,6 +31,7 @@ func deviceConnection(lastSeen, heartbeat *time.Time, disabled bool, now time.Ti
 }
 
 func (a *API) deviceDetails(w http.ResponseWriter, r *http.Request) {
+	started := a.contactStart()
 	var q deviceinfo.Request
 	if body(r, &q) != nil || !q.Details.Valid() || q.Proof.RelayID != q.Details.Audience() {
 		a.fail(w, http.StatusBadRequest, "DEVICE_DETAILS_INVALID")
@@ -55,6 +56,7 @@ func (a *API) deviceDetails(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, http.StatusOK, map[string]bool{"recorded": true})
+	a.observeContact(started, d.ID, "device_metadata", q.Details.Version, http.StatusOK)
 }
 
 func (s *Store) RecordDeviceDetails(ctx context.Context, proof security.Proof, details deviceinfo.Details) error {
