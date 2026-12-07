@@ -37,6 +37,7 @@ func TestDeviceConnectionRequiresFreshEvidence(t *testing.T) {
 
 func TestDeviceDetailsStoredWithReplayAndPayloadProtection(t *testing.T) {
 	a, s, _ := accountAPI(t, true)
+	a.contactJournal = &contactJournal{queue: make(chan clientContact, 4)}
 	pub, key, _ := ed25519.GenerateKey(rand.Reader)
 	id, _ := security.NewID()
 	if err := s.Register(context.Background(), Device{ID: id, Name: "VELIQ device", PublicKey: base64.RawURLEncoding.EncodeToString(pub)}); err != nil {
@@ -82,6 +83,15 @@ func TestDeviceDetailsStoredWithReplayAndPayloadProtection(t *testing.T) {
 	if got := call(q); got != 401 {
 		t.Fatalf("Отозванное устройство: %d", got)
 	}
+	if len(a.contactJournal.queue) != 1 {
+		t.Fatal("only committed, authenticated metadata should produce a contact")
+	}
+	entry := <-a.contactJournal.queue
+	if entry.DeviceID != id || entry.Kind != "device_metadata" || entry.Version != d.Version ||
+		entry.Status != 200 || entry.DurationMS < 0 || entry.ObservedAt.IsZero() {
+		t.Fatalf("unexpected contact: %+v", entry)
+	}
+
 }
 
 func TestDeviceLabelsStayWithinOwningAccount(t *testing.T) {
