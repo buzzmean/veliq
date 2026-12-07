@@ -2,9 +2,13 @@ package controlplane
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/buzzmean/veliq/core/deviceinfo"
 )
 
 const (
@@ -16,21 +20,48 @@ const (
 )
 
 type clientContact struct {
-	ObservedAt time.Time
-	DeviceID   string
-	Kind       string
-	Version    string
-	Status     int
-	DurationMS int
+	ObservedAt  time.Time
+	DeviceID    string
+	Kind        string
+	Version     string
+	Status      int
+	DurationMS  int
+	Observation deviceinfo.Observation
 }
 
 type contactWriter interface {
-	writeContact(context.Context, clientContact) error
+	saveContact(context.Context, clientContact) (bool, error)
 	pruneContacts(context.Context, time.Time) error
 }
 
 type contactJournal struct {
 	queue chan clientContact
+	ackMu sync.RWMutex
+	acks  map[contactReceipt]struct{}
+}
+
+type contactReceipt struct {
+	device      string
+	observation deviceinfo.Observation
+}
+
+func (j *contactJournal) hasReceipt(device string, o deviceinfo.Observation) bool {
+	if o.Failure == "" {
+		return false
+	}
+	j.ackMu.RLock()
+	defer j.ackMu.RUnlock()
+	_, ok := j.acks[contactReceipt{device, o}]
+	return ok
+}
+
+func (j *contactJournal) rememberReceipt(device string, o deviceinfo.Observation) {
+	j.ackMu.Lock()
+	defer j.ackMu.Unlock()
+	if len(j.acks) >= 4096 || j.acks == nil {
+		j.acks = make(map[contactReceipt]struct{})
+	}
+	j.acks[contactReceipt{device, o}] = struct{}{}
 }
 
 func (j *contactJournal) tryEnqueue(contact clientContact) bool {
@@ -80,44 +111,74 @@ func (j *contactJournal) run(ctx context.Context, writer contactWriter) {
 			select {
 			case contact := <-j.queue:
 				dbCtx, cancel := context.WithTimeout(ctx, contactDBTimeout)
-				_ = writer.writeContact(dbCtx, contact)
+				ack, err := writer.saveContact(dbCtx, contact)
 				cancel()
+				if err == nil && ack {
+					j.rememberReceipt(contact.DeviceID, contact.Observation)
+				}
 			default:
 			}
 		}
 	}
 }
 
-func (s *Store) writeContact(ctx context.Context, contact clientContact) error {
+func (s *Store) saveContact(ctx context.Context, contact clientContact) (bool, error) {
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback(ctx)
 	// Serialize only journal writers across replicas; never lock operational tables.
 	var locked bool
 	if err := tx.QueryRow(ctx, "SELECT pg_try_advisory_xact_lock(724220)").Scan(&locked); err != nil {
-		return err
+		return false, err
 	}
 	if !locked {
-		return errors.New("contact journal busy")
+		return false, errors.New("contact journal busy")
+	}
+	var start, failureAt *time.Time
+	var failure string
+	var alreadyStored bool
+	o := contact.Observation
+	if o.StartedMS > 0 {
+		t := time.UnixMilli(o.StartedMS).UTC()
+		start = &t
+		if o.Failure != "" {
+			event := time.UnixMilli(o.FailureMS).UTC()
+			err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM client_contact_history
+				WHERE device_id=$1 AND initial_api_failure_at=$2 AND service_started_at=$3 AND initial_api_failure=$4)`,
+				contact.DeviceID, event, t, o.Failure).Scan(&alreadyStored)
+			if err != nil {
+				return false, err
+			}
+			if !alreadyStored {
+				failureAt, failure = &event, o.Failure
+			}
+		}
 	}
 	var id *int64
 	err = tx.QueryRow(ctx, `WITH inserted AS (
-		INSERT INTO client_contact_history(observed_at,device_id,contact_type,client_version,http_status,duration_ms)
-		SELECT $1,$2,$3,NULLIF($4,''),$5,$6
+		INSERT INTO client_contact_history(observed_at,device_id,contact_type,client_version,http_status,duration_ms,
+			service_started_at,initial_api_failure,initial_api_failure_at)
+		SELECT $1,$2,$3,NULLIF($4,''),$5,$6,$8,NULLIF($9,''),$10
 		WHERE NOT EXISTS (SELECT 1 FROM client_contact_history
 			WHERE device_id=$2 AND contact_type=$3 AND observed_at >= $7)
 		RETURNING id
 	) SELECT max(id) FROM inserted`, contact.ObservedAt, contact.DeviceID, contact.Kind, contact.Version,
-		contact.Status, contact.DurationMS, contact.ObservedAt.Add(-contactMinInterval)).Scan(&id)
-	if err != nil || id == nil {
-		return err
+		contact.Status, contact.DurationMS, contact.ObservedAt.Add(-contactMinInterval), start, failure, failureAt).Scan(&id)
+	if err != nil {
+		return false, err
+	}
+	if id == nil {
+		return alreadyStored, nil
 	}
 	if _, err := tx.Exec(ctx, "DELETE FROM client_contact_history WHERE id <= $1", *id-contactHistoryMax); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return alreadyStored || failure != "", nil
 }
 
 func (s *Store) pruneContacts(ctx context.Context, cutoff time.Time) error {
@@ -149,9 +210,17 @@ func (a *API) contactStart() time.Time {
 }
 
 func (a *API) observeContact(started time.Time, deviceID, kind, version string, status int) {
-	if started.IsZero() {
+	a.observeContactWithDetails(started, deviceID, kind, version, status, deviceinfo.Observation{})
+}
+
+func (a *API) observeContactWithDetails(started time.Time, deviceID, kind, version string, status int, o deviceinfo.Observation) {
+	if started.IsZero() || len(deviceID) != 32 {
+		return
+	}
+	var id [16]byte
+	if _, err := hex.Decode(id[:], []byte(deviceID)); err != nil {
 		return
 	}
 	a.contactJournal.tryEnqueue(clientContact{ObservedAt: started.UTC(), DeviceID: deviceID, Kind: kind,
-		Version: contactVersion(version), Status: status, DurationMS: int(time.Since(started).Milliseconds())})
+		Version: contactVersion(version), Status: status, DurationMS: int(time.Since(started).Milliseconds()), Observation: o})
 }

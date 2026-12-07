@@ -55,8 +55,19 @@ func (a *API) deviceDetails(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, http.StatusServiceUnavailable, "DEVICE_DETAILS_UNAVAILABLE")
 		return
 	}
-	respond(w, http.StatusOK, map[string]bool{"recorded": true})
-	a.observeContact(started, d.ID, "device_metadata", q.Details.Version, http.StatusOK)
+	reply := map[string]bool{"recorded": true}
+	var o deviceinfo.Observation
+	if !started.IsZero() {
+		reply["observability_v1"] = true
+		if observed, valid := deviceinfo.ParseObservation(r.Header.Get(deviceinfo.ObservationHeader), q.Proof, key, time.Now()); valid {
+			o = observed
+			if a.contactJournal.hasReceipt(d.ID, o) {
+				reply["observation_recorded"] = true
+			}
+		}
+	}
+	respond(w, http.StatusOK, reply)
+	a.observeContactWithDetails(started, d.ID, "device_metadata", q.Details.Version, http.StatusOK, o)
 }
 
 func (s *Store) RecordDeviceDetails(ctx context.Context, proof security.Proof, details deviceinfo.Details) error {

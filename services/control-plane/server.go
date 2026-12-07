@@ -159,7 +159,13 @@ func (a *API) Handler() http.Handler {
 	m.HandleFunc("/api/v1/apps", a.apps)
 	m.HandleFunc("POST /api/v1/telemetry", a.telemetry)
 	m.HandleFunc("POST /api/v1/subscription/status", a.subscriptionStatus)
-	m.HandleFunc("GET /api/v1/device/details", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, map[string]bool{"supported": true}) })
+	m.HandleFunc("GET /api/v1/device/details", func(w http.ResponseWriter, r *http.Request) {
+		reply := map[string]bool{"supported": true}
+		if a.contactJournal != nil {
+			reply["observability_v1"] = true
+		}
+		respond(w, 200, reply)
+	})
 	m.HandleFunc("POST /api/v1/device/details", a.deviceDetails)
 	m.HandleFunc("POST /api/v1/club/health/persistent", a.persistentClubHealth)
 	m.HandleFunc("GET /api/v1/account/diagnostics", a.accountDiagnostics)

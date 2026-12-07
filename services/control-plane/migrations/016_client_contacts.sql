@@ -14,4 +14,5 @@ CREATE TABLE IF NOT EXISTS client_contact_history (
 );
 CREATE INDEX IF NOT EXISTS client_contact_history_age ON client_contact_history(observed_at, id);
 CREATE INDEX IF NOT EXISTS client_contact_history_device ON client_contact_history(device_id, observed_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS client_contact_history_failure ON client_contact_history(device_id, initial_api_failure_at) WHERE initial_api_failure_at IS NOT NULL;
 INSERT INTO schema_migrations(version) VALUES(16) ON CONFLICT DO NOTHING;

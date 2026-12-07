@@ -54,7 +54,7 @@ func TestContactJournalPostgresBoundsAndRetention(t *testing.T) {
 	base := clientContact{ObservedAt: now.Add(-8 * 24 * time.Hour), DeviceID: "device", Kind: "device_metadata", Version: "0.3.875", Status: 200, DurationMS: 2}
 	write := func(c clientContact) {
 		t.Helper()
-		if err := s.writeContact(ctx, c); err != nil {
+		if _, err := s.saveContact(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 	}
