@@ -11,29 +11,45 @@ import (
 	"github.com/buzzmean/veliq/core/security"
 )
 
+type deviceMetadataCapability struct {
+	Supported     bool `json:"supported"`
+	Observability bool `json:"observability_v1"`
+}
+
 func (c *Client) SupportsDeviceMetadata(ctx context.Context) (bool, error) {
-	raw, err := c.request(ctx, "GET", "/api/v1/device/details", nil, "")
+	out, err := c.probeDeviceMetadata(ctx, requestObservation{})
+	return out.Supported, err
+}
+
+func (c *Client) probeDeviceMetadata(ctx context.Context, observation requestObservation) (deviceMetadataCapability, error) {
+	raw, err := c.requestObserved(ctx, "GET", "/api/v1/device/details", nil, "", observation)
 	if err != nil {
-		return false, err
+		return deviceMetadataCapability{}, err
 	}
-	var out struct {
-		Supported bool `json:"supported"`
+	var out deviceMetadataCapability
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return deviceMetadataCapability{}, err
 	}
-	if err = json.Unmarshal(raw, &out); err != nil {
-		return false, err
-	}
-	return out.Supported, nil
+	return out, nil
 }
 
 // DeviceMetadata обновляет только сведения об этом устройстве.
 func (c *Client) DeviceMetadata(ctx context.Context, details deviceinfo.Details) error {
+	_, err := c.postDeviceMetadata(ctx, details, nil)
+	return err
+}
+
+func (c *Client) postDeviceMetadata(ctx context.Context, details deviceinfo.Details, header func(security.Proof) string) ([]byte, error) {
 	if !details.Valid() || len(c.DeviceKey) != ed25519.PrivateKeySize {
-		return errors.New("DEVICE_DETAILS_INVALID")
+		return nil, errors.New("DEVICE_DETAILS_INVALID")
 	}
 	proof, err := security.NewProof(c.DeviceID, details.Audience(), c.DeviceKey, time.Now())
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, err = c.request(ctx, "POST", "/api/v1/device/details", deviceinfo.Request{Details: details, Proof: proof}, "")
-	return err
+	var obs requestObservation
+	if header != nil {
+		obs.header = header(proof)
+	}
+	return c.requestObserved(ctx, "POST", "/api/v1/device/details", deviceinfo.Request{Details: details, Proof: proof}, "", obs)
 }

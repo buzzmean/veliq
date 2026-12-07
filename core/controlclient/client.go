@@ -37,6 +37,10 @@ type Client struct {
 }
 
 func (c *Client) request(ctx context.Context, method, path string, value any, token string) ([]byte, error) {
+	return c.requestObserved(ctx, method, path, value, token, requestObservation{})
+}
+
+func (c *Client) requestObserved(ctx context.Context, method, path string, value any, token string, observation requestObservation) ([]byte, error) {
 	u, e := url.Parse(c.BaseURL)
 	if e != nil || u.Host == "" || u.User != nil {
 		return nil, errors.New("invalid control plane URL")
@@ -59,6 +63,10 @@ func (c *Client) request(ctx context.Context, method, path string, value any, to
 		return nil, e
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if observation.header != "" {
+		req.Header.Set("Veliq-Contact-Observation", observation.header)
+	}
+
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -68,6 +76,9 @@ func (c *Client) request(ctx context.Context, method, path string, value any, to
 	}
 	response, e := client.Do(req)
 	if e != nil {
+		if observation.failure != nil {
+			observation.note(transportFailure(e))
+		}
 		return nil, errors.New("control plane request failed")
 	}
 	defer response.Body.Close()
@@ -77,7 +88,17 @@ func (c *Client) request(ctx context.Context, method, path string, value any, to
 	}
 	b, e := io.ReadAll(io.LimitReader(response.Body, int64(limit+1)))
 	if e != nil || len(b) > limit {
+		if observation.failure != nil {
+			if response.StatusCode >= 400 {
+				observation.note(httpFailure(response.StatusCode))
+			} else if e != nil {
+				observation.note(transportFailure(e))
+			}
+		}
 		return nil, errors.New("invalid control plane response size")
+	}
+	if observation.failure != nil && (response.StatusCode < 200 || response.StatusCode >= 300) {
+		observation.note(httpFailure(response.StatusCode))
 	}
 	if response.StatusCode == http.StatusTooManyRequests && strings.HasPrefix(path,"/api/v1/fleet/") {
 		seconds,err:=strconv.Atoi(response.Header.Get("Retry-After"))
