@@ -69,18 +69,19 @@ type GameUDPStatus struct {
 	Error    string                `json:"error,omitempty"`
 }
 type GameProfileStatus struct {
-	CS2DiskError  string                       `json:"cs2_preference_error,omitempty"`
-	CS2Auto       bool                         `json:"cs2_auto,omitempty"`
-	CS2Console    string                       `json:"cs2_console,omitempty"`
-	Activity      string                       `json:"activity"`
-	Ready         bool                         `json:"ready"`
-	ProfileID     string                       `json:"profile_id"`
-	Name          string                       `json:"name"`
-	State         string                       `json:"state"`
-	Reason        string                       `json:"reason"`
-	AntiCheat     string                       `json:"anti_cheat"`
-	Engine        gameudp.Snapshot             `json:"engine"`
-	TargetQuality *gameudp.TargetQualityStatus `json:"target_quality,omitempty"`
+	GameGuardCompatibility bool                         `json:"gameguard_compatibility,omitempty"`
+	CS2DiskError           string                       `json:"cs2_preference_error,omitempty"`
+	CS2Auto                bool                         `json:"cs2_auto,omitempty"`
+	CS2Console             string                       `json:"cs2_console,omitempty"`
+	Activity               string                       `json:"activity"`
+	Ready                  bool                         `json:"ready"`
+	ProfileID              string                       `json:"profile_id"`
+	Name                   string                       `json:"name"`
+	State                  string                       `json:"state"`
+	Reason                 string                       `json:"reason"`
+	AntiCheat              string                       `json:"anti_cheat"`
+	Engine                 gameudp.Snapshot             `json:"engine"`
+	TargetQuality          *gameudp.TargetQualityStatus `json:"target_quality,omitempty"`
 }
 
 func (c *Controller) loadGames() {
@@ -370,6 +371,9 @@ func (c *Controller) updateGamesGate() {
 		if !g.Enabled && !g.CS2Auto && !g.STUNAuto {
 			r = "DISABLED_BY_USER"
 		}
+		if c.gameGuardCompatibilityActive() && gameGuardProtected(g.Path) {
+			r = gameGuardCompatibilityReason
+		}
 		if n != nil {
 			g.Engine.SetNetwork(n.Fingerprint)
 		} else {
@@ -564,6 +568,15 @@ func (c *Controller) gameStatus() GameUDPStatus {
 			name = g.ProfileID
 		}
 		row := GameProfileStatus{CS2Auto: g.CS2Auto, ProfileID: g.ProfileID, Name: name, State: state, Reason: reason, AntiCheat: g.AntiCheat, Engine: s, Ready: s.Enabled && reason == "", Activity: activity}
+		if c.gameGuardCompatibilityActive() && gameGuardProtected(g.Path) {
+			row.GameGuardCompatibility = true
+			row.Ready = false
+			row.Reason = gameGuardCompatibilityReason
+			row.State = "COMPATIBILITY_PENDING"
+			if c.antiCheat.view.Load().Unloaded {
+				row.State = "COMPATIBILITY_DIRECT"
+			}
+		}
 		if g.CS2Auto {
 			row.CS2Console = c.games.consoleStatus
 			row.CS2DiskError = g.cs2DiskError
@@ -668,6 +681,10 @@ func (c *Controller) handleGameUDP(_ context.Context, method string, raw json.Ra
 		g = &gameEntry{ProfileID: p.ID, Name: p.Name, Path: p.Executables[0], Engine: c.newGameLadder(p.Executables[0]), AntiCheat: "runtime compatibility unverified"}
 		g.Engine.Configure(g.Path, false)
 		c.games.items[p.ID] = g
+	}
+	if *q.Enabled && ((c.gameGuardCompatibilityActive() && gameGuardProtected(g.Path)) || gameAntiCheatReason(g.Path, c.gameGuard()) == gameGuardCompatibilityReason) {
+		c.games.mu.Unlock()
+		return nil, errors.New(gameGuardCompatibilityReason)
 	}
 	if *q.Enabled && gameAntiCheatReason(g.Path, c.gameGuard()) != "" {
 		c.games.mu.Unlock()

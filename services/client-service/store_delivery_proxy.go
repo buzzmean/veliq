@@ -10,3 +10,7 @@ package clientservice
 const storeDeliveryProxyBypassV1 = "mp.microsoft.com;*.mp.microsoft.com;commerce.microsoft.com;*.commerce.microsoft.com;storeedge.microsoft.com;sfdataservice.microsoft.com;windowsupdate.com;*.windowsupdate.com;msftconnecttest.com;*.msftconnecttest.com;login.live.com;*.login.live.com;login.microsoftonline.com;device.login.microsoftonline.com"
 
 const storeDeliveryProxyBypass = storeDeliveryProxyBypassV1 + ";store-images.s-microsoft.com;watson.events.data.microsoft.com"
+
+// Anticheat system services must stay on the OS route, not gain access to the
+// owner-scoped listener. Keep previous lease strings recognizable on upgrade.
+const compatibilityProxyBypass = storeDeliveryProxyBypass + ";gameguard.ac;*.gameguard.ac"

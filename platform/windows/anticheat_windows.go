@@ -34,6 +34,19 @@ func ProcessImageNames() ([]string, error) {
 	return out, nil
 }
 
+// Reuse the read-only Toolhelp/SCM scan even when capture is stopped. Never
+// open anti-cheat process memory or stop/reconfigure an anti-cheat service.
+func GameGuardPresence() (bool, error) {
+	s := gameProcessGuard()
+	if s.GameGuardActive() {
+		return true, nil
+	}
+	if s.Error != "" || s.AntiCheatQueryError != "" {
+		return false, errors.New("GAMEGUARD_STATUS_UNAVAILABLE")
+	}
+	return false, nil
+}
+
 // SCM опрашивается с минимальными правами. Чужой образ драйвера не останавливаем.
 func StopCaptureDriver(ctx context.Context, f DriverFiles) error {
 	manager, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)

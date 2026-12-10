@@ -17,7 +17,7 @@ func TestStoreDeliveryBypassIsNarrowAndLeaseRecognized(t *testing.T) {
 	for _, v := range strings.Split(s.Bypass, ";") {
 		entries[v] = true
 	}
-	for _, v := range []string{"*.mp.microsoft.com", "*.commerce.microsoft.com", "*.windowsupdate.com", "*.msftconnecttest.com", "login.live.com", "device.login.microsoftonline.com", "store-images.s-microsoft.com", "watson.events.data.microsoft.com"} {
+	for _, v := range []string{"gameguard.ac", "*.gameguard.ac", "*.mp.microsoft.com", "*.commerce.microsoft.com", "*.windowsupdate.com", "*.msftconnecttest.com", "login.live.com", "device.login.microsoftonline.com", "store-images.s-microsoft.com", "watson.events.data.microsoft.com"} {
 		if !entries[v] {
 			t.Fatal("missing compatibility scope", v)
 		}
@@ -26,6 +26,10 @@ func TestStoreDeliveryBypassIsNarrowAndLeaseRecognized(t *testing.T) {
 		if entries[v] {
 			t.Fatal("bypass exceeds Store scope", v)
 		}
+	}
+	s.Bypass = storeDeliveryProxyBypass
+	if !ownedAuthorityProxy(s) {
+		t.Fatal("0.3.876 lease rejected")
 	}
 	s.Bypass = storeDeliveryProxyBypassV1
 	if !ownedAuthorityProxy(s) {
@@ -55,6 +59,12 @@ func TestStoreDeliveryLeaseRestoresOriginalAndPreservesForeignEdit(t *testing.T)
 			path := filepath.Join(t.TempDir(), "lease.json")
 			if err := acquireOwnerProxyState(context.Background(), path, "fixture", authorityFixedState("127.0.0.1:23456"), exchange); err != nil {
 				t.Fatal(err)
+			}
+			if state.Bypass != original.Bypass+";"+compatibilityProxyBypass {
+				t.Fatal("original bypass lost while active", state)
+			}
+			if err := acquireOwnerProxyState(context.Background(), path, "fixture", authorityFixedState("127.0.0.1:23456"), exchange); err != nil {
+				t.Fatal("journal reload failed", err)
 			}
 			if foreign {
 				state.Bypass += ";foreign.example"

@@ -12,6 +12,7 @@ public sealed partial class GameCatalogViewModel
         ? s.ReasonCode.Length>0?s.ReasonCode:s.Code.Length>0?s.Code:"IPC_"+s.Failure.ToString().ToUpperInvariant()
         :e is OperationCanceledException?"IPC_CANCELLED":"ROUTE_APPLY_FAILED";
     static string RouteFailure(Exception e)=>RouteReason(e) switch {
+        "GAMEGUARD_COMPATIBILITY_DIRECT"=>GameUdpMessages.Reason("GAMEGUARD_COMPATIBILITY_DIRECT"),
         "CLUB_ADMIN_MANAGED"=>"Настройками клуба управляет администратор.",
         "PROFILE_SAVE_FAILED"=>"Не удалось записать профиль на диск. Действующий профиль не изменён.",
         "PROFILE_CAPACITY"=>"Достигнут лимит профилей службы.",

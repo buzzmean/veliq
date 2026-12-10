@@ -12,6 +12,7 @@ public sealed class GameUdpGuard { public string DriverAntiCheat {get;set;}=""; 
 public sealed class GameUdpProfile
 {
     public string ProfileId {get;set;}="";
+    public bool GameguardCompatibility {get;set;}
     public bool Ready {get;set;}
     public string Activity {get;set;}="";
     public string Name {get;set;}="";
@@ -22,6 +23,9 @@ public sealed class GameUdpProfile
     public string ButtonLabel=>Engine.Enabled?"Выключить UDP-обход":"Включить UDP-обход";
     public string Summary {
         get {
+            if (GameguardCompatibility) return State=="COMPATIBILITY_DIRECT"
+                ? "Совместимость GameGuard: CS2 использует DIRECT, захват VELIQ остановлен. Пользовательский прокси работает; вход в матч ещё не проверен."
+                : "Совместимость GameGuard: отключаем захват VELIQ. Отсутствие перехвата пока не подтверждено.";
             if (!Engine.Enabled) return "Игровой UDP-обход выключен. Обычный маршрут приложения сохранён.";
             if(Engine.LocalOnly && Engine.Flows.Any(f=>f.Stage=="RELAY" && f.LastOutgoing!=default && DateTimeOffset.UtcNow-f.LastOutgoing<TimeSpan.FromSeconds(5)))return "Локальный режим выбран для новых подключений. Старый поток ещё идёт через VPS; переподключитесь к игровому серверу для проверки без VPS.";
             if (Reason!="") return "UDP-обход приостановлен: "+GameUdpMessages.Reason(Reason);
@@ -53,6 +57,7 @@ public sealed class GameUdpFlow {
 }
 public static class GameUdpMessages {
     public static string Reason(string code)=>code switch {
+        "GAMEGUARD_COMPATIBILITY_DIRECT"=>"активен GameGuard: CS2 переведена в режим совместимости, игровой UDP-обход недоступен",
         "DISABLED_BY_USER"=>"режим выключен",
         "GAME_UDP_LOCAL_ONLY_EXHAUSTED"=>"локальные варианты исчерпаны; VPS запрещён, новые потоки остаются DIRECT до следующего окна подбора",
         "OPTIMIZATION_DISABLED"=>"оптимизация выключена",

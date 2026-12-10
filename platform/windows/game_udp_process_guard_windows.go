@@ -44,7 +44,7 @@ func gameProcessGuard() (out GameUDPGuardStatus) {
 		return
 	}
 	defer windows.CloseServiceHandle(manager)
-	for _, name := range []string{"vgk", "vgc", "FACEIT", "FACEITService"} {
+	for _, name := range []string{"vgk", "vgc", "FACEIT", "FACEITService", "ggsvc", "acdrv"} {
 		serviceName, _ := windows.UTF16PtrFromString(name)
 		handle, err := windows.OpenService(manager, serviceName, windows.SERVICE_QUERY_STATUS)
 		if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {

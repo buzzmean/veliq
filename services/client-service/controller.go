@@ -544,6 +544,9 @@ func (c *Controller) selectorForProtocol(protocol string) *optimizer.RouteSelect
 	return c.Selector
 }
 func (c *Controller) Classify(identity windowsplatform.ProcessIdentity, t windowsplatform.Tuple) windowsplatform.Decision {
+	if d, ok := c.gameGuardDecision(identity); ok {
+		return d
+	}
 	if c.gameAuto != nil {
 		if d, ok := c.gameAutopilotDecision(identity, t); ok {
 			return d

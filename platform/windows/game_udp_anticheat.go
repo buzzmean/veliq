@@ -6,6 +6,8 @@ import "strings"
 // executable. Merely installed/stopped SCM entries never establish activity.
 func observeGameAntiCheatProcess(s *GameUDPGuardStatus, name string) {
 	switch strings.ToLower(name) {
+	case "ggsvc.exe", "gameguard.exe", "gamemon.des", "gamemon64.des":
+		s.GameGuardProcessRunning = true
 	case "vgc.exe":
 		s.VanguardClientRunning = true
 	case "faceit.exe", "faceitclient.exe", "faceitservice.exe":
@@ -18,6 +20,10 @@ func observeGameAntiCheatService(s *GameUDPGuardStatus, name string, running boo
 		return
 	}
 	switch strings.ToLower(name) {
+	case "ggsvc":
+		s.GameGuardServiceRunning = true
+	case "acdrv":
+		s.GameGuardDriverRunning = true
 	case "vgk":
 		s.VanguardDriverRunning = true
 	case "vgc":
@@ -30,6 +36,10 @@ func observeGameAntiCheatService(s *GameUDPGuardStatus, name string, running boo
 	updateGameAntiCheatPresence(s)
 }
 func updateGameAntiCheatPresence(s *GameUDPGuardStatus) {
+	if s.GameGuardActive() {
+		s.DriverAntiCheat = "GAMEGUARD"
+		return
+	}
 	if s.VanguardDriverRunning || s.VanguardClientRunning || s.FaceitDriverRunning || s.FaceitClientRunning {
 		s.DriverAntiCheat = "VANGUARD_OR_FACEIT"
 	}

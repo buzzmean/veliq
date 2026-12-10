@@ -36,16 +36,35 @@ func readOwnerProxyLease(path, owner string) (*ownerProxyLease, error) {
 	}
 	raw, err := os.ReadFile(path)
 	var lease ownerProxyLease
-	if err != nil || json.Unmarshal(raw, &lease) != nil || lease.Version != 1 || lease.Owner != owner || !freeOwnerProxy(lease.Original) || !ownedAuthorityProxy(lease.Installed) {
+	if err != nil || json.Unmarshal(raw, &lease) != nil || lease.Version != 1 || lease.Owner != owner || !freeOwnerProxy(lease.Original) || !ownedLeaseProxy(lease.Installed, lease.Original) {
 		return nil, errors.New("OWNER_PROXY_JOURNAL_INVALID")
 	}
-	if lease.Previous != nil && !ownedAuthorityProxy(*lease.Previous) {
+	if lease.Previous != nil && !ownedLeaseProxy(*lease.Previous, lease.Original) {
 		return nil, errors.New("OWNER_PROXY_JOURNAL_INVALID")
 	}
 	return &lease, nil
 }
+
+// Original bypass entries belong to the owner. Accept only the exact original
+// prefix recorded in our journal plus a known VELIQ suffix, never arbitrary
+// edits to the live registry as evidence of ownership.
+func ownedLeaseProxy(s, original wp.OwnerProxyState) bool {
+	if ownedAuthorityProxy(s) {
+		return true
+	}
+	if original.Bypass == "" {
+		return false
+	}
+	for _, suffix := range []string{compatibilityProxyBypass, storeDeliveryProxyBypass, storeDeliveryProxyBypassV1} {
+		if s.Bypass == original.Bypass+";"+suffix {
+			s.Bypass = suffix
+			return ownedAuthorityProxy(s)
+		}
+	}
+	return false
+}
 func ownedAuthorityProxy(s wp.OwnerProxyState) bool {
-	if s.Bypass != "" && s.Bypass != storeDeliveryProxyBypass && s.Bypass != storeDeliveryProxyBypassV1 {
+	if s.Bypass != "" && s.Bypass != compatibilityProxyBypass && s.Bypass != storeDeliveryProxyBypass && s.Bypass != storeDeliveryProxyBypassV1 {
 		return false
 	}
 	if s.Flags == 3 && s.PAC == "" {
@@ -64,7 +83,7 @@ func ownedAuthorityProxy(s wp.OwnerProxyState) bool {
 	return s.Flags == 7 && err == nil && address.Addr() == netip.MustParseAddr("127.0.0.1") && address.Port() != 0
 }
 func authorityFixedState(address string) wp.OwnerProxyState {
-	return wp.OwnerProxyState{Flags: 3, Server: "http=" + address + ";https=" + address, Bypass: storeDeliveryProxyBypass}
+	return wp.OwnerProxyState{Flags: 3, Server: "http=" + address + ";https=" + address, Bypass: compatibilityProxyBypass}
 }
 func authorityServerAddress(server string) string {
 	address := server
@@ -128,7 +147,11 @@ func acquireOwnerProxyState(ctx context.Context, path, owner string, desired wp.
 		// A failed/foreign/disabled proxy must not retain our exemption lease.
 		// An uncertain IPC outcome is reconciled first, never blindly rolled back.
 		current, err := exchange(ctx, wp.OwnerProxyCommand{Owner: owner})
-		if err == nil && (current.Flags&2 == 0 || !ownedAuthorityProxy(current)) {
+		owned := ownedAuthorityProxy(current)
+		if lease, readErr := readOwnerProxyLease(path, owner); readErr == nil && lease != nil {
+			owned = current == lease.Installed || (lease.Previous != nil && current == *lease.Previous)
+		}
+		if err == nil && (current.Flags&2 == 0 || !owned) {
 			for _, u := range loopbacks {
 				result = errors.Join(result, u.release())
 			}
@@ -152,6 +175,9 @@ func acquireOwnerProxyState(ctx context.Context, path, owner string, desired wp.
 		lease = &ownerProxyLease{Version: 1, Owner: owner, Original: current}
 	} else if current != lease.Installed && current != lease.Original && (lease.Previous == nil || current != *lease.Previous) {
 		return errOwnerProxyForeign
+	}
+	if desired.Flags == 3 && desired.Bypass != "" && lease.Original.Bypass != "" {
+		desired.Bypass = lease.Original.Bypass + ";" + desired.Bypass
 	}
 	if desired.Flags&2 != 0 && authorityServerAddress(desired.Server) != "" {
 		for _, u := range loopbacks {

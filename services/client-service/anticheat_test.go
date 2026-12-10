@@ -43,6 +43,7 @@ func safeFixture(t *testing.T, on bool) (*Controller, *safeModeBackend, *atomic.
 	c.enabled = true
 	calls := new(atomic.Int32)
 	if on {
+		c.antiCheat.gameGuard = func() (bool, error) { return false, nil }
 		c.antiCheat.unload = func(context.Context) error {
 			if b.ready.Load() {
 				t.Error("SCM до закрытия захвата")
@@ -69,6 +70,12 @@ func waitAntiCheatStop(t *testing.T, a *antiCheat) {
 }
 
 func TestAntiCheatUnloadKeepsProxy(t *testing.T) {
+	testAntiCheatUnloadKeepsProxy(t, "cod.exe")
+}
+func TestGameGuardUnloadKeepsProxy(t *testing.T) {
+	testAntiCheatUnloadKeepsProxy(t, "ggsvc.exe")
+}
+func testAntiCheatUnloadKeepsProxy(t *testing.T, trigger string) {
 	c, b, calls := safeFixture(t, true)
 	proxy, err := browserproxy.Listen(c.ctx, browserproxy.Config{
 		Authorize: func(context.Context, netip.AddrPort, netip.AddrPort) (browserproxy.Owner, error) {
@@ -113,11 +120,11 @@ func TestAntiCheatUnloadKeepsProxy(t *testing.T) {
 		}
 	}
 	check()
-	c.antiCheat.list = func() ([]string, error) { return []string{"easyanticheat_eos.exe", "COD.EXE"}, nil }
+	c.antiCheat.list = func() ([]string, error) { return []string{"easyanticheat_eos.exe", trigger}, nil }
 	c.StartAntiCheatMonitor()
 	waitAntiCheatStop(t, c.antiCheat)
 	s := c.Snapshot()
-	if !s.AntiCheat.Active || s.AntiCheat.Mode != "driver_unloaded" || !s.AntiCheat.Unloaded || s.AntiCheat.Trigger != "cod.exe" || b.ready.Load() || calls.Load() != 1 || s.CaptureBlockedReason != "SUSPENDED_BY_ANTICHEAT" {
+	if !s.AntiCheat.Active || s.AntiCheat.Mode != "driver_unloaded" || !s.AntiCheat.Unloaded || s.AntiCheat.Trigger != trigger || b.ready.Load() || calls.Load() != 1 || s.CaptureBlockedReason != "SUSPENDED_BY_ANTICHEAT" {
 		t.Fatal(s.AntiCheat)
 	}
 	check()

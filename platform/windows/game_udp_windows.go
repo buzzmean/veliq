@@ -13,6 +13,9 @@ func (b *WinDivertBackend) GameUDPGuardStatus() GameUDPGuardStatus {
 	p := b.gameProcessStatus()
 	s.Conflict = s.Conflict || p.Conflict
 	s.DriverAntiCheat = p.DriverAntiCheat
+	s.GameGuardServiceRunning = p.GameGuardServiceRunning
+	s.GameGuardDriverRunning = p.GameGuardDriverRunning
+	s.GameGuardProcessRunning = p.GameGuardProcessRunning
 	s.VanguardDriverRunning = p.VanguardDriverRunning
 	s.VanguardClientRunning = p.VanguardClientRunning
 	s.FaceitDriverRunning = p.FaceitDriverRunning

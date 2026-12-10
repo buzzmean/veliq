@@ -11,7 +11,10 @@ public sealed partial class DesktopViewModel
             if (s.FailoverCount > 0) lines.Add($"Подхваты связи: {s.FailoverCount}");
             if (s.UdpSessionsResumed > 0) lines.Add($"Возобновлено сессий: {s.UdpSessionsResumed}");
             if (s.AnticheatSafeMode is { Active: true } ac)
-                lines.Add(string.IsNullOrWhiteSpace(ac.TriggerProcess) ? "Совместимость с античитом" : $"Совместимость с античитом ({ac.TriggerProcess})");
+                lines.Add(ac.GameguardCompatibility
+                    ? ac.DriverUnloaded ? "GameGuard: CS2 — DIRECT; захват остановлен, пользовательский прокси работает"
+                        : "GameGuard: остановка захвата ещё не подтверждена" + (string.IsNullOrEmpty(ac.Error) ? "" : " · " + ac.Error)
+                    : string.IsNullOrWhiteSpace(ac.TriggerProcess) ? "Совместимость с античитом" : $"Совместимость с античитом ({ac.TriggerProcess})");
             if (lines.Count == 0) return !Optimizing ? Text.Get("OptimizationOff") :
                 s.RecoveredPackets is null && s.VoicePacketsRecovered is null && s.LocalQos is null && s.FailoverCount is null && s.UdpSessionsResumed is null && s.AnticheatSafeMode is null ? Text.Get("NoData") : "Защита активна · Всё стабильно";
             if (packets == 0 && (s.RecoveredPackets.HasValue || s.VoicePacketsRecovered.HasValue)) lines.Insert(0,"Потерь нет");

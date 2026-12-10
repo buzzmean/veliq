@@ -16,6 +16,7 @@ import (
 )
 
 type AntiCheatStatus struct {
+	GameGuard bool   `json:"gameguard_compatibility,omitempty"`
 	Active    bool   `json:"active"`
 	Suspended bool   `json:"capture_suspended,omitempty"`
 	Mode      string `json:"mode"`
@@ -29,6 +30,7 @@ type antiCheat struct {
 	view                       atomic.Pointer[AntiCheatStatus]
 	hard, strict               map[string]bool
 	list                       func() ([]string, error)
+	gameGuard                  func() (bool, error)
 	unload                     func(context.Context) error
 	suspended, wanted, refresh bool
 	clearSince                 time.Time
@@ -51,6 +53,10 @@ func newAntiCheat(m Manifest) *antiCheat {
 		return nil
 	}
 	a := &antiCheat{stopTimeout: 4 * time.Second, hard: processSet("cod.exe bootstrapper.exe", m.AntiCheatUnloadProcesses), strict: processSet("faceit.exe faceitclient.exe faceitservice.exe vgc.exe vgtray.exe easyanticheat.exe easyanticheat_eos.exe beservice.exe beservice_x64.exe valorant.exe valorant-win64-shipping.exe spacemarine2.exe warhammer40000spacemarine2.exe", m.AntiCheatStrictProcesses), list: wp.ProcessImageNames, unload: func(ctx context.Context) error { return wp.StopCaptureDriver(ctx, m.Driver) }}
+	a.gameGuard = wp.GameGuardPresence
+	for _, name := range []string{"ggsvc.exe", "gameguard.exe", "gamemon.des", "gamemon64.des", "gameguard-scm"} {
+		a.hard[name] = true
+	}
 	a.view.Store(&AntiCheatStatus{Mode: "none"})
 	return a
 }
@@ -61,7 +67,19 @@ func (c *Controller) StartAntiCheatMonitor() {
 	if a == nil {
 		return
 	}
-	tick := func() { names, err := a.list(); a.observe(c, time.Now(), names, err) }
+	tick := func() {
+		names, err := a.list()
+		active, guardErr := a.gameGuard()
+		if active {
+			names = append(names, "gameguard-scm")
+			err = nil
+		}
+		// A failed scan cannot clear a previously active compatibility gate.
+		if guardErr != nil && a.view.Load().GameGuard {
+			err = guardErr
+		}
+		a.observe(c, time.Now(), names, err)
+	}
 	tick()
 	c.wg.Add(1)
 	go func() {
@@ -98,8 +116,10 @@ func (a *antiCheat) observe(c *Controller, now time.Time, names []string, scanEr
 		return
 	}
 	var hard, strict string
+	gameGuard := false
 	for _, s := range names {
 		n := exeName(s)
+		gameGuard = gameGuard || gameGuardTrigger(n)
 		if a.hard[n] && (hard == "" || n < hard) {
 			hard = n
 		}
@@ -111,6 +131,7 @@ func (a *antiCheat) observe(c *Controller, now time.Time, names []string, scanEr
 		a.clearSince = time.Time{}
 		if old.Unloaded {
 			old.Trigger = hard
+			old.GameGuard = gameGuard
 			a.publish(old)
 			return
 		}
@@ -118,7 +139,7 @@ func (a *antiCheat) observe(c *Controller, now time.Time, names []string, scanEr
 			a.wanted = a.wanted || c.Backend.Status().Ready
 			a.suspended = true
 		}
-		state := AntiCheatStatus{Active: true, Suspended: true, Mode: "strict_bypass", Trigger: hard}
+		state := AntiCheatStatus{Active: true, Suspended: true, Mode: "strict_bypass", Trigger: hard, GameGuard: gameGuard}
 		a.publish(state)
 		a.beginStop(c, &state)
 		return
