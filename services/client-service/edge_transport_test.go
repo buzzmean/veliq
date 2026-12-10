@@ -105,7 +105,7 @@ func TestEdgeConfirmedProfilePublicationPreservesPAC(t *testing.T) {
 			c.browser.silent.Owned = []string{"isolated-chrome-policy"}
 			c.browser.chromeRemove = func(string, []string) error { chromeRemovals++; return nil }
 			prepare := func() string {
-				r, err := edgeCall(c, "edge.prepare", map[string]string{"profile_id": p.ID, "directory": t.TempDir(), "recovery_address": "127.0.0.1:17777"})
+				r, err := edgeCall(c, "edge.prepare", map[string]string{"profile_id": p.ID, "directory": t.TempDir(), "recovery_address": reservedRecoveryAddress(t)})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -198,7 +198,7 @@ func TestEdgePrepareIsolationAndNoSyntheticReadiness(t *testing.T) {
 		t.Fatal(err)
 	}
 	chromePAC, chromeAddress, chromeRecovery := c.browser.expectedPAC, c.browser.address, c.browser.recoveryAddress
-	result, err := edgeCall(c, "edge.prepare", map[string]string{"profile_id": p.ID, "directory": t.TempDir(), "recovery_address": "127.0.0.1:17777"})
+	result, err := edgeCall(c, "edge.prepare", map[string]string{"profile_id": p.ID, "directory": t.TempDir(), "recovery_address": reservedRecoveryAddress(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestEdgeBindFailureDoesNotBreakChrome(t *testing.T) {
 	}
 	defer occupied.Close()
 	c.browser.edge = &edgeRuntime{saved: edgeSaved{Address: occupied.Addr().String()}}
-	if _, err = edgeCall(c, "edge.prepare", map[string]string{"profile_id": p.ID, "directory": t.TempDir(), "recovery_address": "127.0.0.1:17777"}); err == nil {
+	if _, err = edgeCall(c, "edge.prepare", map[string]string{"profile_id": p.ID, "directory": t.TempDir(), "recovery_address": reservedRecoveryAddress(t)}); err == nil {
 		t.Fatal("bind failure ignored")
 	}
 	if c.enabled || c.browser.server != nil || c.browser.expectedPAC != "" {
@@ -556,7 +556,7 @@ func TestEdgeGuardPublicationFailureBeforeListenerStillAppearsInStatus(t *testin
 		t.Fatal(err)
 	}
 	c.customPath = filepath.Join(file, "profiles.json")
-	if _, err := edgeCall(c, "edge.prepare", map[string]string{"profile_id": "edge", "directory": t.TempDir(), "recovery_address": "127.0.0.1:17777"}); err == nil {
+	if _, err := edgeCall(c, "edge.prepare", map[string]string{"profile_id": "edge", "directory": t.TempDir(), "recovery_address": reservedRecoveryAddress(t)}); err == nil {
 		t.Fatal("guard write error hidden")
 	}
 	status, err := edgeCall(c, "edge.status", nil)
@@ -625,7 +625,7 @@ func TestEdgeGuardRequiresFreshNonceAndNoBrowserCannotConfirm(t *testing.T) {
 		return nil
 	}
 	prepare := func() string {
-		r, err := edgeCall(c, "edge.prepare", map[string]string{"profile_id": p.ID, "directory": t.TempDir(), "recovery_address": "127.0.0.1:17777"})
+		r, err := edgeCall(c, "edge.prepare", map[string]string{"profile_id": p.ID, "directory": t.TempDir(), "recovery_address": reservedRecoveryAddress(t)})
 		if err != nil {
 			t.Fatal(err)
 		}

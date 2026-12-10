@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,6 +15,16 @@ import (
 	"github.com/buzzmean/veliq/core/profiles"
 	wp "github.com/buzzmean/veliq/platform/windows"
 )
+
+func reservedRecoveryAddress(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	return listener.Addr().String()
+}
 
 func silentFixture(t *testing.T, edge bool) (*Controller, profiles.Profile, *string) {
 	t.Helper()
@@ -67,7 +78,9 @@ func silentFixture(t *testing.T, edge bool) (*Controller, profiles.Profile, *str
 		c.browser.chromeWrite = write
 		c.browser.chromeActive = active
 	}
-	raw, _ := json.Marshal(map[string]string{"profile_id": p.ID, "directory": t.TempDir(), "recovery_address": "127.0.0.1:54123"})
+	// Hold the recovery socket while the proxy binds. Choosing and closing a
+	// free port would reintroduce a TOCTOU collision with the proxy listener.
+	raw, _ := json.Marshal(map[string]string{"profile_id": p.ID, "directory": t.TempDir(), "recovery_address": reservedRecoveryAddress(t)})
 	var err error
 	if edge {
 		_, err = c.handleEdge(method, raw)

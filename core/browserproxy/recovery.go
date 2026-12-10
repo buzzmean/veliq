@@ -13,9 +13,11 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -53,7 +55,7 @@ func ListenRecovery(ctx context.Context, address string, authorize func(context.
 		return nil, err
 	}
 	r := &Recovery{direct: direct, token: hex.EncodeToString(nonce)}
-	s, err := Listen(ctx, Config{Address: address, TransportCheck: func() (string, string) {
+	cfg := Config{Address: address, TransportCheck: func() (string, string) {
 		r.mu.RLock()
 		defer r.mu.RUnlock()
 		if r.settings == nil {
@@ -84,7 +86,16 @@ func ListenRecovery(ctx context.Context, address string, authorize func(context.
 			return Plan{}, errors.New("RECOVERY_PROTECTED_ORIGIN_REJECTED")
 		}
 		return Plan{Policy: flowpolicy.Result{Action: flowpolicy.Direct, Reason: "recovery forwarding; primary route recorded by service"}, Probe: "PRIMARY_FORWARD_OR_ORDINARY_DIRECT"}, nil
-	}, OpenPlan: func(ctx context.Context, q Request, p Plan) (net.Conn, Plan, error) { return r.open(ctx, q, p) }})
+	}, OpenPlan: func(ctx context.Context, q Request, p Plan) (net.Conn, Plan, error) { return r.open(ctx, q, p) }}
+	s, err := Listen(ctx, cfg)
+	// A saved recovery port can be taken by the primary proxy after restart.
+	// Keep the occupied listener intact; bind a new socket, never probe/close a
+	// free port. The helper handshake reports this address to the supervising
+	// GUI, which compares it with service state before preparing the PAC again.
+	if errors.Is(err, syscall.EADDRINUSE) || runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10048)) { // WSAEADDRINUSE
+		cfg.Address = "127.0.0.1:0"
+		s, err = Listen(ctx, cfg)
+	}
 	if err != nil {
 		return nil, err
 	}
