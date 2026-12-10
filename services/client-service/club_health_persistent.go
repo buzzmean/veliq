@@ -32,6 +32,14 @@ func (c *Controller) observeProxyDiagnostic(r browserproxy.Record) {
 	if d == nil {
 		return
 	}
+	// Bounded Store compatibility evidence, without URLs, headers or payloads.
+	// This observer receives the already authenticated proxy owner; byte exchange
+	// proves proxy reachability, not HTTP/catalog success (TLS stays opaque).
+	if storeProxyExchanged(r) {
+		e := d.event("OWNER_PROXY", "UWP_PROXY", "observed", "UWP_PROXY_DATA_EXCHANGED")
+		e.PID, e.Birth, e.App, e.ProcessVerified = r.Owner.PID, r.Owner.Birth, "winstore.app.exe", true
+		d.offerRepeated(e)
+	}
 	switch r.Result {
 	case "ORIGIN_PLAN_FAILED", "UPSTREAM_OPEN_FAILED", "HTTP_WRITE_FAILED", "HTTP_READ_FAILED", "DIRECT_MIDSTREAM_STALL":
 	case "TUNNEL_ENDED":
@@ -54,6 +62,12 @@ func (c *Controller) observeProxyDiagnostic(r browserproxy.Record) {
 		e.ProcessVerified = e.PID != 0 && e.Birth != 0
 	}
 	d.offerRepeated(e)
+}
+
+func storeProxyExchanged(r browserproxy.Record) bool {
+	return strings.EqualFold(filepath.Base(r.Owner.Exe), "WinStore.App.exe") &&
+		r.Owner.PID != 0 && r.Owner.Birth != 0 && r.Sent > 0 && r.Received > 0 &&
+		(r.Result == "TUNNEL_CLOSED" || r.Result == "TUNNEL_ENDED" || r.Result == "HTTP_RESPONSE")
 }
 
 // ObserveDiagnosticError only accepts an internal fixed operation label.
