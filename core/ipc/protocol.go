@@ -25,12 +25,13 @@ type Request struct {
 	Payload json.RawMessage `json:"payload,omitempty"`
 }
 type Response struct {
-	Version int    `json:"version"`
-	ID      string `json:"id"`
-	OK      bool   `json:"ok"`
-	Data    any    `json:"data,omitempty"`
-	Code    string `json:"code,omitempty"`
-	Error   string `json:"error,omitempty"`
+	Version    int    `json:"version"`
+	ID         string `json:"id"`
+	OK         bool   `json:"ok"`
+	Data       any    `json:"data,omitempty"`
+	Code       string `json:"code,omitempty"`
+	ReasonCode string `json:"reason_code,omitempty"`
+	Error      string `json:"error,omitempty"`
 }
 
 func Read(r io.Reader, v any) error {
@@ -73,10 +74,10 @@ type Handler func(context.Context, string, json.RawMessage) (any, error)
 type Server struct {
 	// AfterReply observes a completed write, never an unacknowledged request.
 	AfterReply func(method string, response Response, writeError error)
-	Token  string
-	Handle Handler
-	mu     sync.Mutex
-	seen   map[string]time.Time
+	Token      string
+	Handle     Handler
+	mu         sync.Mutex
+	seen       map[string]time.Time
 }
 
 func New(token string, h Handler) (*Server, error) {
@@ -112,6 +113,7 @@ func (s *Server) Execute(ctx context.Context, q Request, now time.Time) Response
 	s.mu.Unlock()
 	data, e := s.Handle(ctx, q.Method, q.Payload)
 	if e != nil {
+		reply.ReasonCode = Reason(e)
 		return reject("request_failed", e.Error())
 	}
 	reply.OK = true
@@ -126,6 +128,8 @@ func (s *Server) Serve(ctx context.Context, rw io.ReadWriter) error {
 	defer clear(q.Payload)
 	reply := s.Execute(ctx, q, time.Now())
 	err := Write(rw, reply)
-	if s.AfterReply != nil {s.AfterReply(q.Method,reply,err)}
+	if s.AfterReply != nil {
+		s.AfterReply(q.Method, reply, err)
+	}
 	return err
 }

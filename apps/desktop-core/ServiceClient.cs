@@ -4,11 +4,17 @@ using System.Text.Json;
 namespace Veliq.Desktop;
 public enum ServiceFailure
 {
-    NotInstalled, Stopped, Unavailable, Incompatible, AccessDenied, Rejected
+    NotInstalled, Stopped, Unavailable, Incompatible, AccessDenied, Rejected, TimedOut
 }
-public sealed class ServiceException(ServiceFailure failure, string? detail = null) : Exception(detail ?? failure.ToString())
+public sealed class ServiceException(ServiceFailure failure, string? detail = null, string? code = null, string? reasonCode = null, string? requestId = null) : Exception(detail ?? failure.ToString())
 {
     public ServiceFailure Failure { get; } = failure;
+    public string Code { get; } = SafeCode(code);
+    public string ReasonCode { get; } = SafeCode(reasonCode ?? LegacyReason(detail));
+    public string RequestId { get; internal set; } = requestId ?? "";
+    public bool OutcomeUnknown => Failure is ServiceFailure.TimedOut or ServiceFailure.Unavailable or ServiceFailure.Incompatible;
+    static string SafeCode(string? s)=>s is {Length:>0 and <=80} && s.All(c=>char.IsAsciiLetterOrDigit(c)||c=='_')?s:"";
+    static string? LegacyReason(string? s)=>s is "CLUB_ADMIN_MANAGED" or "GAME_UDP_ANTICHEAT_COMPATIBILITY_UNVERIFIED" or "EMERGENCY_STOP_IN_PROGRESS"?s:null;
 }
 public interface IServiceClient
 {
@@ -29,6 +35,7 @@ public sealed class ServiceClient : IServiceClient
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(timeout);
         var ct = deadline.Token;
+        var id = Guid.NewGuid().ToString("N");
         try
         {
             if (!File.Exists(tokenFile))
@@ -36,7 +43,6 @@ public sealed class ServiceClient : IServiceClient
             var token = (await File.ReadAllTextAsync(tokenFile, ct)).Trim();
             if (string.IsNullOrWhiteSpace(token))
                 throw new ServiceException(ServiceFailure.Unavailable);
-            var id = Guid.NewGuid().ToString("N");
             request = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 version = 1,
@@ -66,16 +72,19 @@ public sealed class ServiceClient : IServiceClient
             if (!root.TryGetProperty("version", out var version) || version.GetInt32() != 1 || !root.TryGetProperty("id", out var responseId) || responseId.GetString() != id)
                 throw new ServiceException(ServiceFailure.Incompatible);
             if (!root.TryGetProperty("ok", out var ok) || !ok.GetBoolean())
-                throw new ServiceException(ServiceFailure.Rejected, root.TryGetProperty("error", out var error) ? error.GetString() : null);
+                throw new ServiceException(ServiceFailure.Rejected, root.TryGetProperty("error", out var error) ? error.GetString() : null,
+                    root.TryGetProperty("code",out var code)?code.GetString():null,
+                    root.TryGetProperty("reason_code",out var reason)?reason.GetString():null, id);
             return root.GetProperty("data").Deserialize<T>(WireJson.Options) ?? throw new ServiceException(ServiceFailure.Incompatible);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { throw new ServiceException(ServiceFailure.Unavailable); }
-        catch (UnauthorizedAccessException) { throw new ServiceException(ServiceFailure.AccessDenied); }
-        catch (IOException) { throw new ServiceException(ServiceFailure.Unavailable); }
-        catch (JsonException) { throw new ServiceException(ServiceFailure.Incompatible); }
-        catch (InvalidOperationException) { throw new ServiceException(ServiceFailure.Incompatible); }
-        catch (FormatException) { throw new ServiceException(ServiceFailure.Incompatible); }
-        catch (KeyNotFoundException) { throw new ServiceException(ServiceFailure.Incompatible); }
+        catch (ServiceException e) { e.RequestId=id; throw; }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { throw new ServiceException(ServiceFailure.TimedOut, code:"timeout", reasonCode:"IPC_TIMEOUT", requestId:id); }
+        catch (UnauthorizedAccessException) { throw new ServiceException(ServiceFailure.AccessDenied, requestId:id); }
+        catch (IOException) { throw new ServiceException(ServiceFailure.Unavailable, code:"transport_error", reasonCode:"IPC_IO_ERROR", requestId:id); }
+        catch (JsonException) { throw new ServiceException(ServiceFailure.Incompatible, requestId:id); }
+        catch (InvalidOperationException) { throw new ServiceException(ServiceFailure.Incompatible, requestId:id); }
+        catch (FormatException) { throw new ServiceException(ServiceFailure.Incompatible, requestId:id); }
+        catch (KeyNotFoundException) { throw new ServiceException(ServiceFailure.Incompatible, requestId:id); }
         finally { if (request is not null) System.Security.Cryptography.CryptographicOperations.ZeroMemory(request); }
     }
 }

@@ -4,10 +4,11 @@ namespace Veliq.Desktop;
 // Optional browser/recovery diagnostics and rejected UI actions cannot revoke an
 // already authenticated status or erase its profiles. Never persist exception
 // messages here: helper state/IPC exceptions may contain private runtime data.
-public sealed record GuiFailure(string Phase,string ExceptionType,DateTimeOffset At,string Code="");
+public sealed record GuiFailure(string Phase,string ExceptionType,DateTimeOffset At,string Code="",string CorrelationId="",string RequestId="");
 public sealed partial class DesktopViewModel {
  public GuiFailure? LastGuiFailure {get;private set;}
  public event Action<GuiFailure>? GuiFailureReported;
+ public void RecordGuiDiagnostic(GuiFailure diagnostic){LastGuiFailure=diagnostic;GuiFailureReported?.Invoke(diagnostic);Changed(nameof(LastGuiFailure));}
  public void RecordGuiFailure(Exception error,string phase){
   LastGuiFailure=new(phase,error.GetType().Name,DateTimeOffset.UtcNow,error is EdgeActivationException edge?edge.Code:error is ChromeActivationException chrome?chrome.Code:error is BrowserPreparationDeferredException?"BROWSER_PREPARATION_DEFERRED":error is ServiceException ipc?(BrowserPhase(phase)&&NativeBrowserErrorCode(error) is var nativeCode&&nativeCode!="NATIVE_ACTIVATION_FAILED"?nativeCode:"IPC_"+ipc.Failure.ToString().ToUpperInvariant()):"");
   GuiFailureReported?.Invoke(LastGuiFailure);Changed(nameof(LastGuiFailure));

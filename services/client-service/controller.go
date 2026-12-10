@@ -505,6 +505,13 @@ func (c *Controller) saveProfiles() error {
 		all = append(all, p)
 	}
 	c.mu.Unlock()
+	return c.saveProfileSnapshot(all)
+}
+
+func (c *Controller) saveProfileSnapshot(all []profiles.Profile) error {
+	if c.customPath == "" {
+		return nil
+	}
 	raw, e := json.Marshal(all)
 	if e != nil {
 		return e
@@ -518,9 +525,13 @@ func (c *Controller) saveProfiles() error {
 	}
 	name := f.Name()
 	defer os.Remove(name)
-	f.Chmod(0600)
-	_, e = f.Write(raw)
-	f.Close()
+	if e = f.Chmod(0600); e == nil {
+		_, e = f.Write(raw)
+	}
+	if e == nil {
+		e = f.Sync()
+	}
+	e = errors.Join(e, f.Close())
 	if e != nil {
 		return e
 	}

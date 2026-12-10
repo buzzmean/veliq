@@ -73,10 +73,10 @@ public sealed class LocalOnlyCatalogTests {
   }
  }
  [Theory][InlineData(false)][InlineData(true)]public async Task LocalSelectionNeverRetriesWithoutNoRelayPolicy(bool reject){
-  var s=new Service{Reject=reject};var vm=new GameCatalogViewModel(s);await vm.RefreshAsync();var card=vm.Games.Single(g=>g.Id=="cs2");card.Mode="DIRECT_PLUS";await vm.ApplyAsync(card);
+  var s=new Service{Reject=reject};var vm=new GameCatalogViewModel(s);await vm.RefreshAsync();var card=vm.Games.Single(g=>g.Id=="cs2");vm.Select(card);vm.ChooseRoute(vm.Routes.Single(r=>r.Mode=="DIRECT_PLUS"));await vm.ApplyAsync(card);
   var call=Assert.Single(s.Calls,c=>c.Method=="gameudp.set");Assert.True(JsonSerializer.SerializeToElement(call.Payload).GetProperty("local_only").GetBoolean());
   Assert.DoesNotContain(s.Calls,c=>c.Method=="profile.set");
-  Assert.Contains(reject?"не сохранён":"без VPS",vm.Notice);
+  Assert.Contains(reject?"не завершено":"Настройка маршрута сохранена",vm.Notice);
  }
  [Fact]public async Task AutomaticSTUNKeepsTheAutoLabel(){
   var vm=new GameCatalogViewModel(new Service{StunAuto=true});await vm.RefreshAsync();

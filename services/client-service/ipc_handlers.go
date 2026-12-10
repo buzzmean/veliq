@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/buzzmean/veliq/core/ipc"
 	"github.com/buzzmean/veliq/core/profiles"
 	"github.com/buzzmean/veliq/core/routing"
 	"github.com/buzzmean/veliq/core/security"
@@ -295,7 +296,24 @@ func (c *Controller) handleProfileSet(ctx context.Context, raw json.RawMessage) 
 		reconfigure = c.reconfigureBrowserNewConnections
 	}
 	if e := reconfigure(p.ID, func() error {
-		if e := c.Profiles.Upsert(p); e != nil {
+		// Build the proposed local file without mutating either live registry.
+		c.mu.Lock()
+		next := make([]profiles.Profile, 0, len(c.localProfiles)+1)
+		for id, old := range c.localProfiles {
+			if id != p.ID && old.Trial == nil {
+				next = append(next, old)
+			}
+		}
+		c.mu.Unlock()
+		if p.Trial == nil {
+			next = append(next, p)
+		}
+		if e := c.Profiles.UpsertWithCommit(p, func() error {
+			if err := c.saveProfileSnapshot(next); err != nil {
+				return ipc.WithReason("PROFILE_SAVE_FAILED", err)
+			}
+			return nil
+		}); e != nil {
 			return e
 		}
 		c.mu.Lock()
@@ -321,9 +339,6 @@ func (c *Controller) handleProfileSet(ctx context.Context, raw json.RawMessage) 
 			}
 		}
 		c.browser.mu.Unlock()
-	}
-	if err := c.saveProfiles(); err != nil {
-		return nil, err
 	}
 	if nativeBrowserProfile(p) && nativeActive {
 		c.browser.native.activateAt(p.ID, false, activationStarted)

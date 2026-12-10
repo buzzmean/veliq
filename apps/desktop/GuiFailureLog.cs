@@ -10,6 +10,11 @@ public partial class MainWindow {
     Directory.CreateDirectory(directory);
     var path=Path.Combine(directory,"gui-failure.json");var temp=path+".tmp";
     File.WriteAllText(temp,JsonSerializer.Serialize(failure,WireJson.Options));File.Move(temp,path,true);
+    if(failure.Phase.StartsWith("gamecatalog.apply.",StringComparison.Ordinal)){
+     var journal=Path.Combine(directory,"gui-route.jsonl");
+     if(File.Exists(journal)&&new FileInfo(journal).Length>256*1024)File.Move(journal,journal+".1",true);
+     File.AppendAllText(journal,JsonSerializer.Serialize(failure,WireJson.Options)+Environment.NewLine);
+    }
    }catch(IOException){}catch(UnauthorizedAccessException){}
   };
  }

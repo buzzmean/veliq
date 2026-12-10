@@ -14,8 +14,7 @@ public sealed partial class GameCard
     public bool IsCustom=>Mode is "MANUAL" or "DIRECT_PLUS";
     public string RouteKey=>Mode=="MANUAL"?"MANUAL:"+RelayId:Mode;
     public string RouteLabel=>Mode switch{"AUTO"=>"Авто","DIRECT_PLUS"=>"Локально","MANUAL"=>RelayId is {Length:>0} r?"Сервер "+Text.Route(r):"Через сервер",_=>"Напрямую"};
-    void RouteChanged(){Changed(nameof(RouteLabel));Changed(nameof(IsCustom));Changed(nameof(RouteKey));RouteKeyChanged?.Invoke();}
-    internal Action? RouteKeyChanged;
+    void RouteChanged(){Changed(nameof(RouteLabel));Changed(nameof(IsCustom));Changed(nameof(RouteKey));}
 }
 public sealed class RouteOption(string key,string mode,string? relayId,string label,string hint):Observable
 {
@@ -28,13 +27,18 @@ public sealed partial class GameCatalogViewModel
     GameCard? selected;
     public GameCard? Selected {get=>selected;private set{if(Set(ref selected,value))Changed(nameof(HasSelection));}}
     public bool HasSelection=>Selected is not null;
-    (string Mode,string? RelayId) savedRoute;
-    // A second click on the open game closes the strip.
-    public void Select(GameCard g){if(Selected==g){Close();return;}Close();g.IsSelected=true;g.RouteKeyChanged=MarkRoute;savedRoute=(g.Mode,g.RelayId);Selected=g;MarkRoute();}
-    // Closing without «Применить» drops the unsaved choice so the badge keeps showing the saved route.
-    public void Close(bool keepChoice=false){if(Selected is not {} g)return;if(!keepChoice){g.Mode=savedRoute.Mode;g.RelayId=savedRoute.RelayId;}g.IsSelected=false;g.RouteKeyChanged=null;Selected=null;}
-    public void ChooseRoute(RouteOption o){if(Selected is not {} g)return;g.RelayId=o.RelayId;g.Mode=o.Mode;MarkRoute();}
-    void MarkRoute(){foreach(var o in Routes)o.IsSelected=Selected?.RouteKey==o.Key;}
+    public string? DraftMode {get;private set;}
+    public string? DraftRelayId {get;private set;}
+    public void Select(GameCard g){
+        if(Busy)return;
+        Notice="";
+        if(Selected==g){CloseSelection();return;}
+        CloseSelection();g.IsSelected=true;Selected=g;DraftMode=g.Mode;DraftRelayId=g.RelayId;MarkRoute();
+    }
+    public void Close(bool keepChoice=false){if(Busy)return;CloseSelection();}
+    void CloseSelection(){if(Selected is {} g){g.IsSelected=false;Selected=null;}DraftMode=null;DraftRelayId=null;MarkRoute();}
+    public void ChooseRoute(RouteOption o){if(Busy||Selected is null)return;Notice="";DraftMode=o.Mode;DraftRelayId=o.RelayId;MarkRoute();}
+    void MarkRoute(){var key=Selected is null?null:DraftMode=="MANUAL"?"MANUAL:"+DraftRelayId:DraftMode;foreach(var o in Routes)o.IsSelected=key==o.Key;}
     // Only relays the service reports right now; nothing invented.
     async Task LoadRelaysAsync(CancellationToken ct){
         try{
