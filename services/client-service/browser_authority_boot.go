@@ -66,7 +66,7 @@ func (c *Controller) restoreAuthorityListenerLocked(a *browserAuthorityRuntime, 
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
-			cleanupErr := releaseOwnerProxy(ctx, c.authorityLeasePath(), c.BrowserOwnerSID, exchange)
+			cleanupErr := releaseOwnerProxy(ctx, c.authorityLeasePath(), c.BrowserOwnerSID, exchange, c.authorityLoopback())
 			a.applied = false
 			a.verifiedAt = time.Time{}
 			return errors.Join(errors.New("AUTHORITY_LISTENER_UNAVAILABLE"), cleanupErr)

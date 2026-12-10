@@ -89,7 +89,7 @@ func cleanupDeadOwnerProxy(ctx context.Context, m Manifest, exchange ownerProxyE
 	}
 	attempt, stop := context.WithTimeout(ctx, 8*time.Second)
 	defer stop()
-	return releaseOwnerProxy(attempt, path, m.OwnerSID, exchange)
+	return releaseOwnerProxy(attempt, path, m.OwnerSID, exchange, newNativeLoopback(m.StateDirectory))
 }
 func readPolicyWatchdogStatus(ctx context.Context, m Manifest) (Snapshot, error) {
 	var out Snapshot

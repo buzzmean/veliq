@@ -117,7 +117,20 @@ func writeOwnerProxyLease(path string, lease ownerProxyLease) error {
 func acquireOwnerProxy(ctx context.Context, path, owner, pac string, exchange ownerProxyExchange) error {
 	return acquireOwnerProxyState(ctx, path, owner, wp.OwnerProxyState{Flags: 5, PAC: pac}, exchange)
 }
-func acquireOwnerProxyState(ctx context.Context, path, owner string, desired wp.OwnerProxyState, exchange ownerProxyExchange) error {
+func acquireOwnerProxyState(ctx context.Context, path, owner string, desired wp.OwnerProxyState, exchange ownerProxyExchange, loopbacks ...*uwpLoopback) (result error) {
+	defer func() {
+		if result == nil || len(loopbacks) == 0 {
+			return
+		}
+		// A failed/foreign/disabled proxy must not retain our exemption lease.
+		// An uncertain IPC outcome is reconciled first, never blindly rolled back.
+		current, err := exchange(ctx, wp.OwnerProxyCommand{Owner: owner})
+		if err == nil && (current.Flags&2 == 0 || !ownedAuthorityProxy(current)) {
+			for _, u := range loopbacks {
+				result = errors.Join(result, u.release())
+			}
+		}
+	}()
 	if !ownedAuthorityProxy(desired) {
 		return errors.New("OWNER_PROXY_PAC_INVALID")
 	}
@@ -136,6 +149,13 @@ func acquireOwnerProxyState(ctx context.Context, path, owner string, desired wp.
 		lease = &ownerProxyLease{Version: 1, Owner: owner, Original: current}
 	} else if current != lease.Installed && current != lease.Original && (lease.Previous == nil || current != *lease.Previous) {
 		return errOwnerProxyForeign
+	}
+	if desired.Flags&2 != 0 && authorityServerAddress(desired.Server) != "" {
+		for _, u := range loopbacks {
+			if err := u.ensure(); err != nil {
+				return err
+			}
+		}
 	}
 	if current == desired {
 		return nil
@@ -158,7 +178,16 @@ func acquireOwnerProxyState(ctx context.Context, path, owner string, desired wp.
 	}
 	return nil
 }
-func releaseOwnerProxy(ctx context.Context, path, owner string, exchange ownerProxyExchange) error {
+func releaseOwnerProxy(ctx context.Context, path, owner string, exchange ownerProxyExchange, loopbacks ...*uwpLoopback) (result error) {
+	defer func() {
+		if result == nil || errors.Is(result, errOwnerProxyForeign) {
+			for _, u := range loopbacks {
+				if err := u.release(); err != nil {
+					result = err
+				}
+			}
+		}
+	}()
 	lease, err := readOwnerProxyLease(path, owner)
 	if err != nil {
 		return err
@@ -235,7 +264,7 @@ func clearSavedOwnerEndpoint(ctx context.Context, dir, owner string, exchange ow
 func ResetStaleOwnerProxy(m Manifest) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	err := releaseOwnerProxy(ctx, filepath.Join(m.StateDirectory, "browser-owner-proxy.json"), m.OwnerSID, exchangeOwnerProxy)
+	err := releaseOwnerProxy(ctx, filepath.Join(m.StateDirectory, "browser-owner-proxy.json"), m.OwnerSID, exchangeOwnerProxy, newNativeLoopback(m.StateDirectory))
 	// Before interactive logon there is no owner WinINet session. Leave the
 	// journal in place for reconciliation when the owner session is available.
 	if errors.Is(err, errOwnerProxyForeign) || errors.Is(err, errOwnerSessionUnavailable) {

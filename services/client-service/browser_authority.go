@@ -30,6 +30,7 @@ type browserAuthorityRuntime struct {
 	checked       time.Time
 	lastError     string
 	exchange      ownerProxyExchange // isolated test seam; never an IPC setting
+	loopback      *uwpLoopback
 }
 type browserAuthorityPublished struct {
 	server     *browserproxy.Server
@@ -358,7 +359,7 @@ func (c *Controller) retryBrowserAuthority(force bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	if !automatic || !wanted || !enabled && c.activation.stopAutomatic.Load() {
-		if err := releaseOwnerProxy(ctx, c.authorityLeasePath(), c.BrowserOwnerSID, exchange); err != nil {
+		if err := releaseOwnerProxy(ctx, c.authorityLeasePath(), c.BrowserOwnerSID, exchange, c.authorityLoopback()); err != nil {
 			a.lastError = err.Error()
 		} else {
 			a.applied = false
@@ -407,7 +408,7 @@ func (c *Controller) retryBrowserAuthority(force bool) {
 		return
 	}
 	desired := authorityFixedState(a.server.Address())
-	if err := acquireOwnerProxyState(ctx, c.authorityLeasePath(), c.BrowserOwnerSID, desired, exchange); err != nil {
+	if err := acquireOwnerProxyState(ctx, c.authorityLeasePath(), c.BrowserOwnerSID, desired, exchange, c.authorityLoopback()); err != nil {
 		a.lastError = err.Error()
 		a.applied = false
 		return
@@ -443,7 +444,7 @@ func (c *Controller) releaseBrowserAuthority() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	err := releaseOwnerProxy(ctx, c.authorityLeasePath(), c.BrowserOwnerSID, exchange)
+	err := releaseOwnerProxy(ctx, c.authorityLeasePath(), c.BrowserOwnerSID, exchange, c.authorityLoopback())
 	if errors.Is(err, errOwnerProxyForeign) {
 		a.applied = false
 		a.guardRequired.Store(false)
