@@ -45,7 +45,7 @@ func readOwnerProxyLease(path, owner string) (*ownerProxyLease, error) {
 	return &lease, nil
 }
 func ownedAuthorityProxy(s wp.OwnerProxyState) bool {
-	if s.Bypass != "" && s.Bypass != storeDeliveryProxyBypass {
+	if s.Bypass != "" && s.Bypass != storeDeliveryProxyBypass && s.Bypass != storeDeliveryProxyBypassV1 {
 		return false
 	}
 	if s.Flags == 3 && s.PAC == "" {

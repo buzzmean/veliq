@@ -17,7 +17,7 @@ func TestStoreDeliveryBypassIsNarrowAndLeaseRecognized(t *testing.T) {
 	for _, v := range strings.Split(s.Bypass, ";") {
 		entries[v] = true
 	}
-	for _, v := range []string{"*.mp.microsoft.com", "*.commerce.microsoft.com", "*.windowsupdate.com", "*.msftconnecttest.com", "login.live.com", "device.login.microsoftonline.com"} {
+	for _, v := range []string{"*.mp.microsoft.com", "*.commerce.microsoft.com", "*.windowsupdate.com", "*.msftconnecttest.com", "login.live.com", "device.login.microsoftonline.com", "store-images.s-microsoft.com", "watson.events.data.microsoft.com"} {
 		if !entries[v] {
 			t.Fatal("missing compatibility scope", v)
 		}
@@ -26,6 +26,10 @@ func TestStoreDeliveryBypassIsNarrowAndLeaseRecognized(t *testing.T) {
 		if entries[v] {
 			t.Fatal("bypass exceeds Store scope", v)
 		}
+	}
+	s.Bypass = storeDeliveryProxyBypassV1
+	if !ownedAuthorityProxy(s) {
+		t.Fatal("previous Store lease rejected")
 	}
 	s.Bypass = ""
 	if !ownedAuthorityProxy(s) {

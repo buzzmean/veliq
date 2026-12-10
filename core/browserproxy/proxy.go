@@ -129,6 +129,7 @@ type Record struct {
 	StallRetried bool `json:"stall_retried_via_relay,omitempty"`
 }
 type Snapshot struct {
+	OwnerSIDDomains    map[string]uint64 `json:"owner_sid_domains,omitempty"`
 	ProcessRole        string            `json:"process_role"`
 	ProcessID          int               `json:"process_id"`
 	LastActivity       time.Time         `json:"last_activity"`
@@ -182,6 +183,7 @@ type Config struct {
 	Open         func(context.Context, Request, Plan) (net.Conn, error)
 }
 type Server struct {
+	ownerSIDDomains    map[string]uint64
 	firstBytes         firstByteLedger
 	started            time.Time
 	lastActivity       time.Time
@@ -261,6 +263,10 @@ func (s *Server) Snapshot() Snapshot {
 		ready = append(ready, profile)
 	}
 	out := Snapshot{ProcessRole: "LOCAL_BROWSER_PROXY", ProcessID: os.Getpid(), LastActivity: s.lastActivity, ActiveConnections: len(s.conns), Path: "PAC_CONNECT", PathMetrics: []PathMetrics{}, FailureDetails: []FailureSummary{}, MetricsLost: s.metricsLost, FailureDetailsLost: s.failureDetailsLost, ReadyProfiles: ready, Failures: failures, Listening: !s.closed && s.ctx.Err() == nil, Address: s.Address(), Lost: s.lost, Records: make([]Record, 0, len(s.records))}
+	out.OwnerSIDDomains = make(map[string]uint64, len(s.ownerSIDDomains))
+	for k, v := range s.ownerSIDDomains {
+		out.OwnerSIDDomains[k] = v
+	}
 	out.FirstByteMetrics, out.FirstByteLost = s.firstBytes.snapshot()
 	for _, p := range s.paths {
 		out.PathMetrics = append(out.PathMetrics, p)
@@ -500,6 +506,9 @@ func (s *Server) handle(c net.Conn, acceptedAt time.Time) {
 			}
 		}
 		s.reject(reason)
+		if reason == ErrOwnerSID.Error() {
+			s.observeOwnerSIDDomain(host)
+		}
 		writeError(c, 403)
 		return
 	}

@@ -1,76 +1,63 @@
-# Store delivery compatibility candidate — verification incomplete
+# Store delivery compatibility — clean acceptance check
 
-## Observed failure and limits of attribution
+## Evidence and scope
 
-In the Windows Store log, installation of Microsoft To Do (9NBLGGH5R558)
-failed with zero downloaded bytes. HTTP 403 / 0x80190193 occurred in
-`FetchUriResponseWithAuthTicket` against
-`displaycatalog-caching.bigcatalog-frontdoor-prod.commerce.microsoft.com`,
-before a package CDN download. `RetryDirectDownloadViaWUAsync` also reported
-403. The UI surfaced 0x80131500. Separately, 0x800704CF was logged in
-`TokenBrokerIdentityProvider.GetDeviceTokenAsync` while obtaining a device token.
+The earlier To Do attempt failed before package bytes were downloaded. Store
+reported 0x80190193 in FetchUriResponseWithAuthTicket and 0x800704CF in
+GetDeviceTokenAsync. A stale failed queue entry later returned 0xEFFFFFFF from
+RestartWithTelemetry. Those events alone did not establish CDN egress mismatch.
 
-The system reported IPv4 Internet, IPv6 NoTraffic, with IPv6 bindings enabled.
-No NCSI event was found in the original failure interval. These observations do
-not establish an IPv6/NCSI defect. InstallService was running; DoSvc was stopped
-at the later observation, which alone does not establish a service fault.
+The clean test terminated WinStore.App, started it after the candidate's owned
+WinINET ProxyOverride was confirmed, and verified the old failed queue entry
+was gone. Microsoft Sticky Notes (9NBLGGH4QGHW), a different free application,
+was acquired through UI Automation InvokePattern without injected mouse or
+keyboard input. On the initial clean run Store displayed 16.59 MB / 55.30 MB
+(29%) and subsequently completed installation. That temporary app was removed;
+no user-created notes were present or opened.
 
-`netsh winhttp show proxy` reported Direct. That is not proof of the route used
-by every system request: Delivery Optimization can use WinHTTP automatic proxy
-discovery with interactive-user settings. See
-[Microsoft proxy guidance](https://learn.microsoft.com/en-us/windows/deployment/do/delivery-optimization-proxy).
+Bounded rejection diagnostics identified additional system-account requests:
+store image CDN s-microsoft.com and watson.events.data.microsoft.com. Store's
+log identified store-images.s-microsoft.com. These two exact names were added
+to the bypass; no wildcard *.microsoft.com or third-party CDN blanket bypass
+was added. Proxy owner authentication still rejects mismatched SIDs.
 
-The VELIQ owner proxy had an `OWNER_SID_MISMATCH` rejection in its live counters.
-`core/browserproxy/proxy.go` sends HTTP 403 on this authorization failure, before
-opening the origin connection. The owner-scoped listener is incompatible with a
-system-account Store/identity service that inherits that proxy. A new public
-metadata request to the same catalog host, with explicit proxy bypass, returned
-HTTP 200 from the local machine.
+Final clean run on 11 December 2026 (Moscow time):
+- owned proxy enabled; exact image/Watson bypass entries confirmed;
+- download progress observed (3.13 KB / 43.24 MB); Cancel invoked;
+- package absent afterward;
+- no new 0x80190193, 0x800704CF, 0x80072EFD or 0x80131500 events;
+- OWNER_SID_MISMATCH absent both before and after the test.
 
-This establishes a concrete local-proxy failure mechanism and direct catalog
-reachability. It does NOT prove that every original 403 or the token broker's
-0x800704CF had that cause: no time-correlated successful acquisition comparison
-was completed. Different public exit IPs were not measured or established; no
-packet capture containing credentials or signed download URLs was collected.
+The earlier full package transfer and final canceled acquisition establish
+Store download compatibility on this PC. They do not prove the cause of every
+historical error or a difference in public egress IPs. Background non-SID proxy
+failures are not treated as Store download failures without correlation.
 
-## Candidate change
+## Implementation
 
-The owned WinINET fixed-proxy state now includes a narrow bypass list for Store
-catalog, commerce, delivery, Windows Update, connectivity probes and specific
-Microsoft identity endpoints. WinINET and WinHTTP auto-discovery consumers can
-use the OS route for this chain. The proxy's owner-SID authorization is unchanged.
-No global WinHTTP, NCSI, IPv6, Windows service policy or LAN setting is modified.
+The owned WinINET fixed-proxy lease carries a bounded Store, delivery, identity,
+image and telemetry bypass. Legacy empty and first Store-bypass leases remain
+recognized. Foreign changes remain foreign; original-state restoration and
+compare-before-write behavior are preserved. No global WinHTTP, NCSI, IPv6,
+service policy or LAN change is made.
 
-Lease recognition accepts exactly the new bypass string or the legacy empty
-string. Arbitrary user/administrator bypass changes remain foreign. Existing
-compare-before-write and original-state restoration remain in place.
+IPC diagnostics now expose bounded owner_sid_domains counters. Known Store
+investigation zones retain canonical hostnames. Other public zones retain only
+the last two labels; unknown/private zones are aggregated. At most 32 named
+buckets plus an overflow bucket are retained. No URLs, request headers, payload,
+credentials, SID or IP are retained. This evidence does not authorize requests.
 
-## Validation
+## Validation and rollback
 
-- `go vet ./...`: PASS.
-- `go test -race -count=1 -timeout 300s ./core/browserproxy ./services/client-service ./services/client-service/cmd/service`: PASS (24.340s / 145.000s / 6.015s).
-- Tests verify bounded endpoint scope, legacy lease recognition, foreign edits
-  and restoration of the original bypass state.
-- Temporary Windows service candidate SHA-256:
-  `42dd32600a6fceb72dd169315033b011a3f79862d813edcc9615796d25fad348`.
-  Live readback confirmed proxy enabled and Store/Delivery/Identity exceptions
-  present. Stopping this candidate disabled its proxy and removed its bypass.
-- Real Store package download and cancellation after progress: NOT VERIFIED.
-  Input resumed after a four-second idle interval and automation refused the
-  Store click; no successful retry was performed with this candidate.
+- go vet ./...: PASS.
+- go test -race -count=1 -timeout 300s ./core/browserproxy ./services/client-service ./services/client-service/cmd/service: PASS (19.881s / 98.372s / 2.997s).
+- Tests cover bypass scope, legacy lease recognition, foreign edits, restoration,
+  diagnostic privacy boundaries, cardinality limits and concurrent updates.
+- Working PC service restored before final release installation; backup SHA-256
+  matched and the service was Running.
+- GUI candidate 61b33abd acceptance was explicitly accepted by the owner; WPF
+  scenarios were not repeated during this clean Store check.
 
-## Separate GUI candidate
-
-The already-built `61b33abd69cb3d6abaf9dfdb881c674c974ec450` service was exercised
-through the authenticated live IPC client. A temporary non-running application
-profile accepted DIRECT and AUTO; response and readback matched. Invalid profile
-mode returned `request_failed` / `PROFILE_INVALID`; the UDP request returned
-`GAME_UDP_EXACT_EXECUTABLE_REQUIRED_OR_CAPACITY`. Request IDs survived, rejected
-write left AUTO intact, and the fixture profile was deleted with original profile
-count restored. No IPC secret was displayed or copied into this repository.
-
-The three real WPF window scenarios remain unverified. Repeated bounded
-GetLastInputInfo checks found ongoing input; the one observed four-second idle
-interval did not remain free. Unit/native fixture results are not substituted
-for this live acceptance check. No main merge or release approval follows from
-this report.
+Delivery Optimization may inherit interactive-user proxy settings through
+WinHTTP automatic proxy discovery; global WinHTTP Direct is not sufficient to
+infer each request's route. See [Microsoft guidance](https://learn.microsoft.com/en-us/windows/deployment/do/delivery-optimization-proxy).

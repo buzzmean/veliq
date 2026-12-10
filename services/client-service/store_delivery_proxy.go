@@ -7,4 +7,6 @@ package clientservice
 // authorization or sending UI and acquisition requests through different exits.
 // Match this exact string when recognizing our lease; arbitrary bypass edits
 // remain foreign and must be preserved. Legacy empty-bypass leases still load.
-const storeDeliveryProxyBypass = "mp.microsoft.com;*.mp.microsoft.com;commerce.microsoft.com;*.commerce.microsoft.com;storeedge.microsoft.com;sfdataservice.microsoft.com;windowsupdate.com;*.windowsupdate.com;msftconnecttest.com;*.msftconnecttest.com;login.live.com;*.login.live.com;login.microsoftonline.com;device.login.microsoftonline.com"
+const storeDeliveryProxyBypassV1 = "mp.microsoft.com;*.mp.microsoft.com;commerce.microsoft.com;*.commerce.microsoft.com;storeedge.microsoft.com;sfdataservice.microsoft.com;windowsupdate.com;*.windowsupdate.com;msftconnecttest.com;*.msftconnecttest.com;login.live.com;*.login.live.com;login.microsoftonline.com;device.login.microsoftonline.com"
+
+const storeDeliveryProxyBypass = storeDeliveryProxyBypassV1 + ";store-images.s-microsoft.com;watson.events.data.microsoft.com"

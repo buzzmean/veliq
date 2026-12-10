@@ -30,6 +30,7 @@ type authorityListenerPublished struct {
 	Server               *browserproxy.Server
 }
 type authorityListenerView struct {
+	OwnerSIDDomains   map[string]uint64      `json:"owner_sid_domains,omitempty"`
 	Role              string                 `json:"role"`
 	Address           string                 `json:"address"`
 	Listening         bool                   `json:"listening"`
@@ -64,6 +65,7 @@ func authorityListenerSnapshot(p authorityListenerPublished) (authorityListenerV
 	}
 	s := p.Server.Snapshot()
 	v.Listening, v.ActiveConnections, v.Failures, v.Lost, v.Truncated = s.Listening, s.ActiveConnections, s.Failures, s.Lost, s.Truncated
+	v.OwnerSIDDomains = s.OwnerSIDDomains
 	records := append([]browserproxy.Record(nil), s.Records...)
 	sort.Slice(records, func(i, j int) bool { return records[i].Started.After(records[j].Started) })
 	if len(records) > 4 {
