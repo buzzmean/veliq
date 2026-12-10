@@ -65,30 +65,8 @@ public sealed partial class GameCatalogViewModel(IServiceClient client):Observab
             var profiles=await client.Call<Profile[]>("profiles",cancellationToken:ct);
             GameUdpStatus? udp=null;try{udp=await client.Call<GameUdpStatus>("gameudp.status",cancellationToken:ct);}catch(ServiceException){}
             foreach(var g in all){g.Profile=profiles.FirstOrDefault(p=>p.Executables.Any(e=>g.Definition.Executables.Any(n=>ApplicationRow.Matches(n,e))));g.Mode=g.Profile?.Mode??g.Definition.DefaultMode;g.RelayId=g.Profile?.RelayId;var gameUdp=udp?.Profiles.FirstOrDefault(p=>p.ProfileId==g.Profile?.Id);if(gameUdp is not null){if(gameUdp.Engine.Enabled && g.Profile?.Mode is "DIRECT" or "AUTO")g.Mode=gameUdp.Engine.StunAuto && g.Profile?.Mode=="AUTO"?"AUTO":gameUdp.Engine.LocalOnly?"DIRECT_PLUS":"AUTO";}}
-            Filter();await LoadRelaysAsync(ct);Notice="";
-        }catch(Exception e){Failed?.Invoke(e,"gamecatalog.refresh");Notice="Служба VELIQ недоступна: "+FailureText(e);}finally{Busy=false;}
-    }
-    public async Task ApplyAsync(GameCard g,CancellationToken ct=default){
-        if(Busy)return;Busy=true;
-        try {
-            if(!Modes.Any(m=>m.Value==g.Mode))throw new InvalidOperationException("Неизвестный режим");
-            var p=g.Profile?.Copy()??new Profile{Id="game-"+g.Id,Name=g.Name,Executables=[..g.Definition.Executables],Custom=true};
-            if(g.Mode=="DIRECT_PLUS"){
-                if(g.Definition.UdpPreset.Length==0||p.Executables.Length!=1||!p.Executables[0].Contains('\\')){Notice="Локальный обход для этой игры пока не проверен, маршрут не изменён.";return;}
-                if(p.Mode is not ("DIRECT" or "AUTO")){Notice="Сначала сохраните «Напрямую» или «Авто», потом включите «Локально».";return;}
-                await client.Call<GameUdpStatus>("gameudp.set",new{profile_id=p.Id,enabled=true,local_only=true},ct);
-                Notice="Включён локальный режим без VPS для новых подключений. Старые соединения сохраняют маршрут; успешный вход в матч ещё нужно проверить.";Close(true);return;
-            }
-            if(g.Mode=="MANUAL"){
-                var status=await client.Call<Snapshot>("status",cancellationToken:ct);
-                var relay=status.Routes.FirstOrDefault(r=>r.Id!="DIRECT"&&r.Status is "healthy" or "degraded"&&(g.RelayId is null||r.Id==g.RelayId));
-                if(relay is null){Notice="Сервер VELIQ сейчас недоступен, маршрут не изменён.";return;}p.RelayId=relay.Id;
-            }else p.RelayId=null;
-            p.Mode=g.Mode;
-            await client.Call<Profile[]>("profile.set",p,ct);
-            if((g.Mode=="DIRECT"||g.Mode=="AUTO")&&g.Definition.UdpPreset.Length>0&&g.Profile is not null)await client.Call<GameUdpStatus>("gameudp.set",new{profile_id=p.Id,enabled=false},ct);
-            g.Profile=p;Notice=p.Mode=="MANUAL"?"Игра пойдёт через сервер VELIQ. Если её серверы доступны напрямую, пинг может вырасти.":"Маршрут сохранён и сработает при следующем запуске игры.";Close(true);
-        }catch(Exception e){Failed?.Invoke(e,"gamecatalog.apply");Notice="Маршрут не сохранён: "+FailureText(e);}finally{Busy=false;}
+            Filter();await LoadRelaysAsync(ct);
+        }catch(Exception e){Failed?.Invoke(e,"gamecatalog.refresh");if(Notice.Length==0)Notice="Служба VELIQ недоступна: "+FailureText(e);}finally{Busy=false;}
     }
     public async Task RepairLauncherAsync(GameCard g,CancellationToken ct=default){
         if(!g.CanRepair||Busy)return;Busy=true;

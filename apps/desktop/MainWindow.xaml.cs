@@ -28,6 +28,7 @@ public partial class MainWindow : Window
         Games.DataContext=games;
         InitializeGuiFailureLog();
         games.Failed+=(error,phase)=>model.RecordGuiFailure(error,phase);
+        games.Diagnostic+=model.RecordGuiDiagnostic;
  LocalPorts.Text="443";LocalSplitPosition.Text="1";
         DataContext = model;
         model.PropertyChanged += (_, args) => {

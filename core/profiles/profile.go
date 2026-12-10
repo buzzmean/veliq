@@ -184,6 +184,12 @@ func New(all []Profile) *Registry {
 	return r
 }
 func (r *Registry) Upsert(p Profile) error {
+	return r.UpsertWithCommit(p, nil)
+}
+
+// UpsertWithCommit validates capacity under the same lock as publication.
+// commit must not call this registry. A failed durable commit leaves it unchanged.
+func (r *Registry) UpsertWithCommit(p Profile, commit func() error) error {
 	if e := p.Validate(); e != nil {
 		return e
 	}
@@ -203,6 +209,11 @@ func (r *Registry) Upsert(p Profile) error {
 	b, _ := json.Marshal(p)
 	if total+len(b) > 24000 {
 		return errors.New("profile storage limit reached")
+	}
+	if commit != nil {
+		if err := commit(); err != nil {
+			return err
+		}
 	}
 	r.items[p.ID] = p
 	r.rebuildMatchOrderLocked()

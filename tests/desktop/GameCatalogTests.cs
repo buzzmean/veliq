@@ -18,28 +18,28 @@ public sealed class GameCatalogTests {
   public Profile[] Profiles=[new(){Id="riot-client",Name="Riot Client",Mode="DIRECT",Executables=["RiotClientServices.exe"],PolicyData=new(){["app_preset"]=JsonSerializer.SerializeToElement("riot-client")}}];
   public bool RelayHealthy=true;public string? Reject;
   public List<(string method,object? payload)> Calls=[];
-  public Task<T> Call<T>(string method,object? payload=null,CancellationToken cancellationToken=default){Calls.Add((method,payload));if(method=="profile.set"&&Reject is not null)return Task.FromException<T>(new ServiceException(ServiceFailure.Rejected,Reject));object result=method switch{"profiles"=>Profiles,"profile.set"=>Profiles,"gameudp.status"=>new GameUdpStatus(),"status"=>new Snapshot{Routes=[new(){Id="VPS-PRIMARY",Status=RelayHealthy?"healthy":"unavailable"}]},_=>throw new ServiceException(ServiceFailure.Rejected)};return Task.FromResult((T)result);}
+  public Task<T> Call<T>(string method,object? payload=null,CancellationToken cancellationToken=default){Calls.Add((method,payload));if(method=="profile.set"&&Reject is not null)return Task.FromException<T>(new ServiceException(ServiceFailure.Rejected,Reject));if(method=="profile.set" && payload is Profile saved)Profiles=Profiles.Where(p=>p.Id!=saved.Id).Append(saved.Copy()).ToArray();object result=method switch{"profiles"=>Profiles,"profile.set"=>Profiles,"gameudp.status" or "gameudp.set"=>new GameUdpStatus(),"status"=>new Snapshot{Routes=[new(){Id="VPS-PRIMARY",Status=RelayHealthy?"healthy":"unavailable"}]},_=>throw new ServiceException(ServiceFailure.Rejected)};return Task.FromResult((T)result);}
  }
  [Fact]public async Task RepairOnlyMutatesLauncherAndKeepsPolicyMetadata(){
   var s=new Service();var vm=new GameCatalogViewModel(s);await vm.RefreshAsync();var g=vm.Games.Single(g=>g.Id=="valorant");await vm.RepairLauncherAsync(g);
   var p=Assert.IsType<Profile>(Assert.Single(s.Calls,c=>c.method=="profile.set").payload);Assert.Equal("riot-client",p.Id);Assert.Equal("AUTO",p.Mode);Assert.True(p.PolicyData!.ContainsKey("app_preset"));Assert.Single(p.Executables);Assert.DoesNotContain("VALORANT",p.Executables[0]);
  }
  [Fact]public async Task AutoGameIsExplicitProfileAndNeverRequestsUdpOrRelay(){
-  var s=new Service();var vm=new GameCatalogViewModel(s);await vm.RefreshAsync();var g=vm.Games.Single(g=>g.Id=="valorant");g.Mode="AUTO";await vm.ApplyAsync(g);
+  var s=new Service();var vm=new GameCatalogViewModel(s);await vm.RefreshAsync();var g=vm.Games.Single(g=>g.Id=="valorant");vm.Select(g);vm.ChooseRoute(new("AUTO","AUTO",null,"",""));await vm.ApplyAsync(g);
   var p=Assert.IsType<Profile>(Assert.Single(s.Calls,c=>c.method=="profile.set").payload);Assert.Equal("AUTO",p.Mode);Assert.Null(p.RelayId);Assert.Equal("game-valorant",p.Id);Assert.Contains("античит",g.Compatibility);Assert.DoesNotContain(s.Calls,c=>c.method=="gameudp.set");
  }
  [Fact]public async Task UnsupportedDirectPlusDoesNotMutateGame(){
-  var s=new Service();var vm=new GameCatalogViewModel(s);await vm.RefreshAsync();var g=vm.Games.Single(g=>g.Id=="valorant");g.Mode="DIRECT_PLUS";await vm.ApplyAsync(g);Assert.DoesNotContain(s.Calls,c=>c.method=="profile.set"||c.method=="gameudp.set");Assert.Contains("не проверен",vm.Notice);
+  var s=new Service();var vm=new GameCatalogViewModel(s);await vm.RefreshAsync();var g=vm.Games.Single(g=>g.Id=="valorant");vm.Select(g);vm.ChooseRoute(new("DIRECT_PLUS","DIRECT_PLUS",null,"",""));await vm.ApplyAsync(g);Assert.DoesNotContain(s.Calls,c=>c.method=="profile.set"||c.method=="gameudp.set");Assert.Contains("не проверен",vm.Notice);
  }
  [Fact]public async Task RelayNeedsHealthyRouteAndExplicitApply(){
-  var s=new Service{RelayHealthy=false};var vm=new GameCatalogViewModel(s);await vm.RefreshAsync();var g=vm.Games.Single(g=>g.Id=="valorant");g.Mode="MANUAL";await vm.ApplyAsync(g);Assert.DoesNotContain(s.Calls,c=>c.method=="profile.set");Assert.Contains("маршрут не изменён",vm.Notice);
-  s.RelayHealthy=true;await vm.ApplyAsync(g);var p=Assert.IsType<Profile>(Assert.Single(s.Calls,c=>c.method=="profile.set").payload);Assert.Equal("MANUAL",p.Mode);Assert.Equal("VPS-PRIMARY",p.RelayId);Assert.Contains("пинг может вырасти",vm.Notice);
+  var s=new Service{RelayHealthy=false};var vm=new GameCatalogViewModel(s);await vm.RefreshAsync();var g=vm.Games.Single(g=>g.Id=="valorant");vm.Select(g);vm.ChooseRoute(new("MANUAL","MANUAL","VPS-PRIMARY","",""));await vm.ApplyAsync(g);Assert.DoesNotContain(s.Calls,c=>c.method=="profile.set");Assert.Contains("маршрут не изменён",vm.Notice);
+  s.RelayHealthy=true;await vm.ApplyAsync(g);var p=Assert.IsType<Profile>(Assert.Single(s.Calls,c=>c.method=="profile.set").payload);Assert.Equal("MANUAL",p.Mode);Assert.Equal("VPS-PRIMARY",p.RelayId);Assert.Contains("Настройка маршрута сохранена",vm.Notice);
  }
  [Fact]public async Task ExistingGameIdentityAndExtensionDataSurviveModeChange(){
-  var s=new Service{Profiles=[new(){Id="custom-game",Name="Existing",Executables=[@"D:\Games\VALORANT-Win64-Shipping.exe"],Publisher="Fixture",Mode="AUTO",Custom=true,PolicyData=new(){["identity"]=JsonSerializer.SerializeToElement(new{fixture=true})}}]};var vm=new GameCatalogViewModel(s);await vm.RefreshAsync();var g=vm.Games.Single(g=>g.Id=="valorant");g.Mode="DIRECT";await vm.ApplyAsync(g);var p=Assert.IsType<Profile>(Assert.Single(s.Calls,c=>c.method=="profile.set").payload);Assert.Equal("custom-game",p.Id);Assert.True(p.Custom);Assert.Equal("Fixture",p.Publisher);Assert.True(p.PolicyData!["identity"].GetProperty("fixture").GetBoolean());
+  var s=new Service{Profiles=[new(){Id="custom-game",Name="Existing",Executables=[@"D:\Games\VALORANT-Win64-Shipping.exe"],Publisher="Fixture",Mode="AUTO",Custom=true,PolicyData=new(){["identity"]=JsonSerializer.SerializeToElement(new{fixture=true})}}]};var vm=new GameCatalogViewModel(s);await vm.RefreshAsync();var g=vm.Games.Single(g=>g.Id=="valorant");vm.Select(g);vm.ChooseRoute(new("DIRECT","DIRECT",null,"",""));await vm.ApplyAsync(g);var p=Assert.IsType<Profile>(Assert.Single(s.Calls,c=>c.method=="profile.set").payload);Assert.Equal("custom-game",p.Id);Assert.True(p.Custom);Assert.Equal("Fixture",p.Publisher);Assert.True(p.PolicyData!["identity"].GetProperty("fixture").GetBoolean());
  }
  [Fact]public async Task ClubRejectionDoesNotClearCatalogOrClaimSavedMode(){
-  var s=new Service{Reject="CLUB_ADMIN_MANAGED"};var vm=new GameCatalogViewModel(s);await vm.RefreshAsync();var count=vm.Games.Count;var g=vm.Games.Single(g=>g.Id=="valorant");g.Mode="AUTO";await vm.ApplyAsync(g);Assert.Equal(count,vm.Games.Count);Assert.Null(g.Profile);Assert.Contains("администратор",vm.Notice);Assert.DoesNotContain("Активация",vm.Notice);
+  var s=new Service{Reject="CLUB_ADMIN_MANAGED"};var vm=new GameCatalogViewModel(s);await vm.RefreshAsync();var count=vm.Games.Count;var g=vm.Games.Single(g=>g.Id=="valorant");vm.Select(g);vm.ChooseRoute(new("AUTO","AUTO",null,"",""));await vm.ApplyAsync(g);Assert.Equal(count,vm.Games.Count);Assert.Null(g.Profile);Assert.Contains("администратор",vm.Notice);Assert.DoesNotContain("Активация",vm.Notice);
  }
  [Fact]public void RiotStatusDoesNotPromiseLauncherSuccessFromBytes(){
   using var d=JsonDocument.Parse("""{"records":[{"received_bytes":1000,"policy":{"action":"RELAY_REQUIRED"}}]}""");var s=GameCatalog.RiotActivity(d.RootElement);Assert.Contains("обмен",s);Assert.Contains("не подтверждён",s);
@@ -53,7 +53,7 @@ public sealed class GameCatalogTests {
   Assert.All(vm.Games,g=>Assert.False(g.Badge.Length==3&&g.Badge==g.Definition.Icon&&g.Id is not "cs2"));
   var relay=Assert.Single(vm.Routes,o=>o.Mode=="MANUAL");Assert.Equal("VPS-PRIMARY",relay.RelayId);
   var g=vm.Games.Single(g=>g.Id=="cs2");vm.Select(g);Assert.True(g.IsSelected);Assert.True(vm.Routes.Single(o=>o.Key=="DIRECT").IsSelected);
-  vm.ChooseRoute(relay);Assert.True(relay.IsSelected);Assert.True(g.IsCustom);await vm.ApplyAsync(g);
+  vm.ChooseRoute(relay);Assert.True(relay.IsSelected);Assert.False(g.IsCustom);await vm.ApplyAsync(g);
   var p=Assert.IsType<Profile>(Assert.Single(s.Calls,c=>c.method=="profile.set").payload);Assert.Equal("MANUAL",p.Mode);Assert.Equal("VPS-PRIMARY",p.RelayId);
  }
  [Fact]public async Task RouteStripClosesOnApplySecondClickAndDropsUnsavedChoice(){

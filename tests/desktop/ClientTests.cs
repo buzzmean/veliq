@@ -59,6 +59,8 @@ public sealed class ClientTests
                     version = response == "version" ? 2 : 1,
                     id = response == "id" ? "wrong" : id,
                     ok = response != "rejected",
+                    code = "request_failed",
+                    reason_code = "PROFILE_SAVE_FAILED",
                     error = "internal English error must not leak into UI",
                     data = new
                     {
@@ -85,6 +87,11 @@ public sealed class ClientTests
                 var error = await Assert.ThrowsAsync<ServiceException>(() => client.Call<JsonElement>("status"));
                 Assert.Equal(response == "rejected" ? ServiceFailure.Rejected : ServiceFailure.Incompatible, error.Failure);
                 Assert.DoesNotContain("English", Text.Failure(error));
+                Assert.Equal(32,error.RequestId.Length);
+                if(response=="rejected") {
+                    Assert.Equal("request_failed",error.Code);
+                    Assert.Equal("PROFILE_SAVE_FAILED",error.ReasonCode);
+                }
             }
             return await serving;
         }
@@ -115,7 +122,7 @@ public sealed class ClientTests
             await File.WriteAllTextAsync(token, "fixture");
             var client = new ServiceClient(token, "absent-" + Guid.NewGuid(), TimeSpan.FromMilliseconds(150));
             var error = await Assert.ThrowsAsync<ServiceException>(() => client.Call<Snapshot>("status"));
-            Assert.Equal(ServiceFailure.Unavailable, error.Failure);
+            Assert.Equal(ServiceFailure.TimedOut, error.Failure);
         }
         finally { File.Delete(token); }
     }
@@ -158,7 +165,7 @@ public sealed class StalledPipeTests
             var call = new ServiceClient(token, name, TimeSpan.FromSeconds(1)).Call<Snapshot>("status");
             await connection.WaitAsync(TimeSpan.FromSeconds(5));
             var error = await Assert.ThrowsAsync<ServiceException>(() => call);
-            Assert.Equal(ServiceFailure.Unavailable, error.Failure);
+            Assert.Equal(ServiceFailure.TimedOut, error.Failure);
         }
         finally { File.Delete(token); }
     }

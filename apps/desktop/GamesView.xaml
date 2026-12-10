@@ -64,6 +64,7 @@
     </StackPanel>
     <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,0,0">
      <Button Content="{ui:Tr GameCatalogApply}" Click="Apply" Style="{StaticResource Primary}" Margin="0"/>
+     <TextBlock x:Name="ApplyNotice" Text="{Binding Notice}" TextWrapping="Wrap" MaxWidth="280" Margin="0,8,0,0" Visibility="{Binding Notice, Converter={StaticResource EmptyToCollapsed}}" AutomationProperties.LiveSetting="Polite"/>
      <Button Content="{ui:Tr GameCatalogRepair}" Click="Repair" Style="{StaticResource Quiet}" Margin="0,6,0,0" Visibility="{Binding Selected.CanRepair, Converter={StaticResource BoolToVisible}}"/>
     </StackPanel>
     <StackPanel VerticalAlignment="Center">
