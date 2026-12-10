@@ -45,11 +45,14 @@ func readOwnerProxyLease(path, owner string) (*ownerProxyLease, error) {
 	return &lease, nil
 }
 func ownedAuthorityProxy(s wp.OwnerProxyState) bool {
-	if s.Bypass != "" {
+	if s.Bypass != "" && s.Bypass != storeDeliveryProxyBypass {
 		return false
 	}
 	if s.Flags == 3 && s.PAC == "" {
 		return authorityServerAddress(s.Server) != ""
+	}
+	if s.Bypass != "" {
+		return false
 	}
 	if !validAuthorityPAC(s.PAC) {
 		return false
@@ -61,7 +64,7 @@ func ownedAuthorityProxy(s wp.OwnerProxyState) bool {
 	return s.Flags == 7 && err == nil && address.Addr() == netip.MustParseAddr("127.0.0.1") && address.Port() != 0
 }
 func authorityFixedState(address string) wp.OwnerProxyState {
-	return wp.OwnerProxyState{Flags: 3, Server: "http=" + address + ";https=" + address}
+	return wp.OwnerProxyState{Flags: 3, Server: "http=" + address + ";https=" + address, Bypass: storeDeliveryProxyBypass}
 }
 func authorityServerAddress(server string) string {
 	address := server
