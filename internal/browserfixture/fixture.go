@@ -30,6 +30,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -56,6 +57,7 @@ type Fixture struct {
 	Resolver                *net.Resolver
 	DNS                     *net.UDPConn
 	mu                      sync.Mutex
+	dnsAnswers              map[string][4]byte
 	Seen                    map[string]int
 	Protocols               map[string]int
 }
@@ -145,6 +147,23 @@ func (f *Fixture) Port() uint16 { return uint16(f.Server.Listener.Addr().(*net.T
 func (f *Fixture) Destination() netip.AddrPort {
 	return netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), f.Port())
 }
+// SetDocumentationDNSAnswer puts a reserved documentation address in this
+// isolated DNS server, never in the OS resolver/hosts file. Each caller must
+// independently map that exact address to its loopback fixture transport.
+func (f *Fixture) SetDocumentationDNSAnswer(host string, addr netip.Addr) error {
+	if !netip.MustParsePrefix("192.0.2.0/24").Contains(addr) {
+		return errors.New("fixture DNS override requires TEST-NET-1")
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.dnsAnswers == nil {
+		f.dnsAnswers = map[string][4]byte{}
+	}
+	f.dnsAnswers[host+"."] = addr.As4()
+	return nil
+}
+
 func (f *Fixture) Close() { f.DNS.Close(); f.Server.Close() }
 func (f *Fixture) serve(w http.ResponseWriter, r *http.Request) {
 	host, _, e := net.SplitHostPort(r.Host)
@@ -210,7 +229,32 @@ func (f *Fixture) serve(w http.ResponseWriter, r *http.Request) {
 		if string(expected) == "null" {
 			expected = []byte("[]")
 		}
-		fmt.Fprintf(w, `<!doctype html><title>PENDING</title><body><script>const expectedFailures=%s;Promise.all(%s.map(async h=>{let value;try{const r=await fetch('https://'+h+':%d/check?stage=%s',{cache:'no-store'});if(r.status!==200)throw Error('HTTP '+r.status);value=await r.text();}catch(e){if(expectedFailures.includes(h))return;throw e;}if(expectedFailures.includes(h))throw Error('UNEXPECTED PROTECTED SUCCESS '+h);if(value!==%q)throw Error('wrong nonce');})).then(()=>{document.title='NEEXITLAG_PASS_%s';document.body.textContent='CONTROLLED_HTTPS_OK';}).catch(e=>{document.title='NEEXITLAG_FAIL';document.body.textContent=String(e);});</script>`, expected, string(domainJSON()), f.Port(), stage, f.Nonce, f.Nonce+"_"+stage)
+		fmt.Fprintf(w, `<!doctype html><title>PENDING</title><body><script>
+const expectedFailures=%s;
+const checks=%s.map(async h=>{
+  let value;
+  try {
+    const r=await fetch('https://'+h+':%d/check?stage=%s',{cache:'no-store'});
+    if(r.status!==200) throw Error('HTTP '+r.status);
+    value=await r.text();
+  } catch(e) {
+    if(expectedFailures.includes(h)) return h;
+    throw Error(h+': '+String(e));
+  }
+  if(expectedFailures.includes(h)) throw Error(h+': UNEXPECTED PROTECTED SUCCESS');
+  if(value!==%q) throw Error(h+': wrong nonce');
+  return h;
+});
+Promise.allSettled(checks).then(results=>{
+  const failures=results.filter(r=>r.status==='rejected').map(r=>String(r.reason));
+  if(failures.length) {
+    document.title='NEEXITLAG_FAIL';
+    document.body.textContent=failures.join('; ');
+  } else {
+    document.title='NEEXITLAG_PASS_%s';
+    document.body.textContent='CONTROLLED_HTTPS_OK';
+  }
+});</script>`, expected, string(domainJSON()), f.Port(), stage, f.Nonce, f.Nonce+"_"+stage)
 		return
 	}
 	if r.URL.Path != "/" && r.URL.Path != "/check" {
@@ -246,6 +290,11 @@ func (f *Fixture) dns() {
 		for _, q := range questions {
 			if q.Type == dnsmessage.TypeA {
 				ip := [4]byte{127, 0, 0, 1}
+				f.mu.Lock()
+				if override, ok := f.dnsAnswers[strings.ToLower(q.Name.String())]; ok {
+					ip = override
+				}
+				f.mu.Unlock()
 				if f.PoisonTelegramDNS.Load() && q.Name.String() == "web.telegram.org." {
 					ip = [4]byte{127, 0, 0, 3}
 					f.PoisonedDNSAnswers.Add(1)

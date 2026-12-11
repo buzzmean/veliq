@@ -14,7 +14,9 @@ import (
 	"github.com/buzzmean/veliq/core/browserproxy"
 	"github.com/buzzmean/veliq/core/flowpolicy"
 	"github.com/buzzmean/veliq/core/localstrategy"
+	"github.com/buzzmean/veliq/core/optimizer"
 	"github.com/buzzmean/veliq/core/profiles"
+	"github.com/buzzmean/veliq/core/routing"
 	"github.com/buzzmean/veliq/core/security"
 	"github.com/buzzmean/veliq/core/transport"
 	"github.com/buzzmean/veliq/internal/browserfixture"
@@ -67,6 +69,19 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 	}
 	defer f.Close()
 	f.PoisonTelegramDNS.Store(true)
+	chatGPTAlias := netip.MustParseAddr("192.0.2.87")
+	blockedAlias := netip.MustParseAddr("192.0.2.88")
+	for host, addr := range map[string]netip.Addr{
+		"chatgpt.com": chatGPTAlias, "blocked.example": blockedAlias,
+	} {
+		if err = f.SetDocumentationDNSAnswer(host, addr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A cold unknown origin must try and fail DIRECT before using the relay.
+	// Keep the documentation alias off the wire; the rule touches only the
+	// reserved test address, exact TCP port and this disposable test process.
+	blockChromeAcceptanceAlias(t, netip.AddrPortFrom(blockedAlias, f.Port()))
 	alternativeDNS := func(ctx context.Context, host string, open browserproxy.DNSOpen) (browserproxy.DNSAnswer, error) {
 		addresses, ttl, err := f.AlternativeDNS(ctx, host, open)
 		return browserproxy.DNSAnswer{Addresses: addresses, TTL: ttl, Source: "ISOLATED_RELAY_DOH", ObtainedAt: time.Now()}, err
@@ -96,6 +111,7 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 	// IPC success only means a snapshot exists. A failed background inspection
 	// has no fingerprint/time and must never be adopted as a ready network.
 	// Allow one real 30-second producer cycle plus its 8-second query budget.
+	var network string
 	waitNetwork := func() error {
 		until := time.Now().Add(45 * time.Second)
 		var last any
@@ -104,6 +120,7 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 			last = value
 			if e == nil {
 				if n, ok := value.(*wp.NetworkContext); ok && n.Error == "" && n.Fingerprint != "" && !n.ObservedAt.IsZero() && time.Since(n.ObservedAt) <= 45*time.Second && len(n.VPN) == 0 && len(n.Conflicts) == 0 {
+					network = n.Fingerprint
 					return nil
 				}
 			}
@@ -144,7 +161,30 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	c.Engine.SetRelay("VPS-01", pool)
+	ordinaryFixtureRelay := chromeAcceptanceRelayAlias{
+		Relay: pool, alias: netip.AddrPortFrom(blockedAlias, f.Port()), origin: f.Destination(), allowOrigin: true,
+	}
+	c.Engine.SetRelay("VPS-01", ordinaryFixtureRelay)
+	// The production forced-relay planner deliberately rejects loopback DNS
+	// answers. Expose a TEST-NET address, and translate only that exact tuple
+	// inside the test's authenticated relay adapter. No public socket is used.
+	seedExactChatGPTRelay := func() {
+		const id = "chrome-acceptance-exact"
+		address := server.Addr().String()
+		target := netip.AddrPortFrom(chatGPTAlias, f.Port())
+		c.Engine.SetExactRelay(id, address, chromeAcceptanceRelayAlias{
+			Relay: pool, alias: target, origin: f.Destination(),
+		})
+		now := time.Now()
+		for i := 4; i > 0; i-- {
+			c.Selector.Observe(optimizer.RouteMeasurement{
+				RouteID: id, RouteAddress: address, Network: network,
+				Available: true, ObservedAt: now.Add(-time.Duration(i) * time.Second),
+				RTT: 25 * time.Millisecond, Samples: 5, Stability: 1,
+			})
+		}
+	}
+	seedExactChatGPTRelay()
 	entries, _, err := localstrategy.PresetProfiles("youtube", chrome, false)
 	if err != nil {
 		t.Fatal(err)
@@ -341,6 +381,7 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 	var nativeMain wp.ProcessIdentity
 	f.StageReady = func(stage int, call func(string, any) (json.RawMessage, error)) error {
 		if stage != 3 {
+			seedExactChatGPTRelay()
 			backend.TraceNativeFixture(observer)
 			if port := backend.NativeFixtureListenerPort(); !admitted[port] {
 				backend.AdmitNativeFixtureListener(t)
@@ -520,11 +561,12 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 		if err = c.Local.Reload(localstrategy.Config{Version: 1, Enabled: true, User: entries}); err != nil {
 			return err
 		}
-		c.Engine.SetRelay("VPS-01", pool)
+		c.Engine.SetRelay("VPS-01", ordinaryFixtureRelay)
 		c.Start()
 		if err = waitNetwork(); err != nil {
 			return err
 		}
+		seedExactChatGPTRelay()
 		if err = c.RestoreBrowserTransport(); err != nil {
 			return err
 		}
@@ -825,4 +867,53 @@ func (p *browserEvidencePoll) finish() ([]browserproxy.Record, error) {
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+
+// chromeAcceptanceRelayAlias is linked only into the Windows test binary.
+type chromeAcceptanceRelayAlias struct {
+	routing.Relay
+	alias, origin netip.AddrPort
+	allowOrigin bool
+}
+
+func (r chromeAcceptanceRelayAlias) OpenDatagram(context.Context, netip.AddrPort) (routing.Datagram, error) {
+	return nil, errors.New("isolated Chrome relay fixture only accepts TCP")
+}
+
+func (r chromeAcceptanceRelayAlias) OpenTCP(ctx context.Context, dst netip.AddrPort) (net.Conn, error) {
+	if (dst != r.alias && !(r.allowOrigin && dst == r.origin)) || !r.origin.Addr().IsLoopback() || dst.Port() != r.origin.Port() {
+		return nil, errors.New("destination outside isolated Chrome relay fixture")
+	}
+	return r.Relay.OpenTCP(ctx, r.origin)
+}
+
+// Block only this fixture tuple for this executable, rather than modifying
+// default routing/firewall policy or relying on a public destination to fail.
+func blockChromeAcceptanceAlias(t *testing.T, alias netip.AddrPort) {
+	t.Helper()
+	if !netip.MustParsePrefix("192.0.2.0/24").Contains(alias.Addr()) || alias.Port() == 0 {
+		t.Fatal("only TEST-NET-1 is permitted for the fixture block")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	singleQuoted := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+	name := singleQuoted(fmt.Sprintf("veliq-browser-test-outbound-%d-%d", os.Getpid(), alias.Port()))
+	run := func(script string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		return exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; "+script).CombinedOutput()
+	}
+	cleanup := "Get-NetFirewallRule -Name " + name + " -ErrorAction SilentlyContinue | Remove-NetFirewallRule"
+	t.Cleanup(func() {
+		if out, err := run(cleanup); err != nil {
+			t.Errorf("remove exact fixture outbound block: %v %s", err, out)
+		}
+	})
+	args := fmt.Sprintf(" -Program %s -RemoteAddress %s -RemotePort %d", singleQuoted(exe), alias.Addr(), alias.Port())
+	if out, err := run("New-NetFirewallRule -Name " + name + " -DisplayName " + name + " -Direction Outbound -Action Block -Protocol TCP" + args + " | Out-Null"); err != nil {
+		t.Fatalf("add exact fixture outbound block: %v %s", err, out)
+	}
 }
