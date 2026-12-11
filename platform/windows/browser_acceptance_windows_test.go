@@ -161,8 +161,19 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
+	// A distinct controlled port forces a genuinely NEW connection without
+	// restarting Chrome, clearing user sockets or pretending H2 reuse is native.
+	freshOrigin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		f.Server.Config.Handler.ServeHTTP(w, r)
+	}))
+	freshOrigin.EnableHTTP2 = true
+	freshOrigin.TLS = f.Server.TLS.Clone()
+	freshOrigin.StartTLS()
+	defer freshOrigin.Close()
+	freshTarget := freshOrigin.Listener.Addr().(*net.TCPAddr).AddrPort()
 	ordinaryFixtureRelay := chromeAcceptanceRelayAlias{
-		Relay: pool, alias: netip.AddrPortFrom(blockedAlias, f.Port()), origin: f.Destination(), allowOrigin: true,
+		Relay: pool, alias: netip.AddrPortFrom(blockedAlias, f.Port()), origin: f.Destination(), allowOrigin: true, fresh: freshTarget,
 	}
 	c.Engine.SetRelay("VPS-01", ordinaryFixtureRelay)
 	// The production forced-relay planner deliberately rejects loopback DNS
@@ -358,16 +369,6 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 		sid, e := wp.ProcessUserSID(id)
 		return e == nil && sid == c.BrowserOwnerSID
 	}
-	// A distinct controlled port forces a genuinely NEW connection without
-	// restarting Chrome, clearing user sockets or pretending H2 reuse is native.
-	freshOrigin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		f.Server.Config.Handler.ServeHTTP(w, r)
-	}))
-	freshOrigin.EnableHTTP2 = true
-	freshOrigin.TLS = f.Server.TLS.Clone()
-	freshOrigin.StartTLS()
-	defer freshOrigin.Close()
 	var traceMu sync.Mutex
 	trace := []map[string]any{}
 	observer := func(phase string, tuple wp.Tuple, flags, addr byte) {
@@ -389,52 +390,87 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 			}
 		}
 		if stage == 2 {
-			port := freshOrigin.Listener.Addr().(*net.TCPAddr).Port
-			url := fmt.Sprintf("https://ordinary.example:%d/policy-probe?nonce=%s", port, f.Nonce)
-			quoted, _ := json.Marshal(url)
-			raw, err := call("Runtime.evaluate", map[string]any{"expression": "fetch(" + string(quoted) + ",{cache:'no-store'}).then(r=>r.text())", "awaitPromise": true, "returnByValue": true})
-			if err != nil {
-				return err
-			}
-			var result struct {
-				Result struct {
-					Value string `json:"value"`
-				} `json:"result"`
-			}
-			json.Unmarshal(raw, &result)
-			if result.Result.Value != f.Nonce+":PROXY" {
-				return fmt.Errorf("native PAC fresh HTTPS failed: %s", raw)
-			}
-			value, err := c.Handle(ctx, "browser.native.status", nil)
-			if err != nil {
-				return err
-			}
-			encoded, _ := json.Marshal(value)
-			var native struct {
-				Profiles []struct {
-					Opened uint64 `json:"opened"`
-					First  int64  `json:"enable_to_first_open_ms"`
-				} `json:"profiles"`
-				Records []struct {
-					Ingress  string `json:"ingress"`
-					Sent     uint64 `json:"sent_bytes"`
-					Received uint64 `json:"received_bytes"`
-				} `json:"records"`
-			}
-			json.Unmarshal(encoded, &native)
-			found := false
-			for _, r := range native.Records {
-				if r.Ingress == "PAC_NATIVE_UPSTREAM" && r.Sent > 0 && r.Received > 0 {
-					found = true
+			// A resolved ordinary loopback origin is deliberately delivered
+			// by local_direct, outside native delegation. Keep proving it
+			// reaches HTTPS, and separately require native evidence from a
+			// fresh origin that actually needs a relay.
+			fetchProbe := func(host string) error {
+				url := fmt.Sprintf("https://%s:%d/policy-probe?nonce=%s", host, freshTarget.Port(), f.Nonce)
+				quoted, _ := json.Marshal(url)
+				raw, err := call("Runtime.evaluate", map[string]any{"expression": "fetch(" + string(quoted) + ",{cache:'no-store'}).then(r=>r.text())", "awaitPromise": true, "returnByValue": true})
+				if err != nil {
+					return err
 				}
+				var result struct {
+					Result struct {
+						Value string `json:"value"`
+					} `json:"result"`
+				}
+				if err := json.Unmarshal(raw, &result); err != nil {
+					return err
+				}
+				if result.Result.Value != f.Nonce+":PROXY" {
+					return fmt.Errorf("fresh HTTPS probe for %s failed: %s", host, raw)
+				}
+				return nil
 			}
-			if !found || len(native.Profiles) != 1 || native.Profiles[0].Opened == 0 || native.Profiles[0].First < 0 {
-				return fmt.Errorf("HTTPS succeeded without native WinDivert upstream evidence: %s", encoded)
+			if err := fetchProbe("ordinary.example"); err != nil {
+				return err
+			}
+			const nativeHost = "web.telegram.org"
+			if err := fetchProbe(nativeHost); err != nil {
+				return err
+			}
+			var encoded []byte
+			proofDeadline := time.Now().Add(2 * time.Second)
+			for {
+				value, err := c.Handle(ctx, "browser.native.status", nil)
+				if err != nil {
+					return err
+				}
+				encoded, err = json.Marshal(value)
+				if err != nil {
+					return err
+				}
+				var native struct {
+					Profiles []struct {
+						Opened uint64 `json:"opened"`
+						First  int64  `json:"enable_to_first_open_ms"`
+					} `json:"profiles"`
+					Records []struct {
+						Ingress, Domain, Destination string
+						Policy                       flowpolicy.Result `json:"policy"`
+						Sent                         uint64            `json:"sent_bytes"`
+						Received                     uint64            `json:"received_bytes"`
+					} `json:"records"`
+				}
+				if err := json.Unmarshal(encoded, &native); err != nil {
+					return err
+				}
+				found := false
+				for _, r := range native.Records {
+					if r.Ingress == "PAC_NATIVE_UPSTREAM" && r.Domain == nativeHost && r.Destination == freshTarget.String() &&
+						r.Policy.Action == flowpolicy.RelayRequired && r.Policy.Fallback == flowpolicy.Required && r.Sent > 0 && r.Received > 0 {
+						found = true
+						break
+					}
+				}
+				if found && len(native.Profiles) == 1 && native.Profiles[0].Opened > 0 && native.Profiles[0].First >= 0 {
+					break
+				}
+				if time.Now().After(proofDeadline) {
+					return fmt.Errorf("fresh %s HTTPS succeeded without its native WinDivert upstream evidence: %s", nativeHost, encoded)
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(50 * time.Millisecond):
+				}
 			}
 			if nativeMain.PID == 0 || !wp.IsCurrent(nativeMain) {
 				return errors.New("running Chrome main PID/creation changed before native HTTPS proof")
 			}
-			t.Log("PAC_NATIVE_UPSTREAM: same running Chrome, new controlled HTTPS connection, actual native OPEN+bidirectional bytes; PAC guard unchanged")
+			t.Log("PAC_NATIVE_UPSTREAM: same running Chrome, new Telegram fixture connection, required relay with actual native OPEN+bidirectional bytes; PAC guard unchanged")
 		}
 		if stage != 3 {
 			return nil
@@ -874,7 +910,8 @@ func (p *browserEvidencePoll) finish() ([]browserproxy.Record, error) {
 type chromeAcceptanceRelayAlias struct {
 	routing.Relay
 	alias, origin netip.AddrPort
-	allowOrigin bool
+	fresh         netip.AddrPort
+	allowOrigin   bool
 }
 
 func (r chromeAcceptanceRelayAlias) OpenDatagram(context.Context, netip.AddrPort) (routing.Datagram, error) {
@@ -882,6 +919,9 @@ func (r chromeAcceptanceRelayAlias) OpenDatagram(context.Context, netip.AddrPort
 }
 
 func (r chromeAcceptanceRelayAlias) OpenTCP(ctx context.Context, dst netip.AddrPort) (net.Conn, error) {
+	if r.fresh.IsValid() && r.fresh.Addr().IsLoopback() && dst == r.fresh {
+		return r.Relay.OpenTCP(ctx, r.fresh)
+	}
 	if (dst != r.alias && !(r.allowOrigin && dst == r.origin)) || !r.origin.Addr().IsLoopback() || dst.Port() != r.origin.Port() {
 		return nil, errors.New("destination outside isolated Chrome relay fixture")
 	}

@@ -56,6 +56,21 @@ jobs:
           & ./tests/windows-tools/installer-session-policy-checks.ps1 -Compiler (Join-Path $compilerHome 'ISCC.exe')
           & ./tests/windows-tools/installer-mode-checks.ps1 -Compiler (Join-Path $compilerHome 'ISCC.exe')
           & ./installer/build.ps1 -PublicTrustDirectory $trust -ControlPlaneUrl 'https://127.0.0.1:1' -ProbeTarget '127.0.0.1:1' -TCPProbeTarget '127.0.0.1:1' -Compiler (Join-Path $compilerHome 'ISCC.exe') -Output (Join-Path $PWD 'bin/beta-installer-smoke')
+      - name: Write snapshot manifest from the exact disposable Setup payload
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $kit = New-Item 'bin/beta-kit' -ItemType Directory -Force
+          $template = Join-Path $kit.FullName 'BETA_RESULTS.template.json'
+          Copy-Item -LiteralPath 'docs/BETA_RESULTS.template.json' -Destination $template
+          $payload = (Resolve-Path 'bin/beta-installer-smoke/payload').Path
+          $entries = @(
+            @{path='veliq-service.exe'; sha256=(Get-FileHash -LiteralPath (Join-Path $payload 'service/veliq-service.exe') -Algorithm SHA256).Hash.ToLowerInvariant()}
+            @{path='VELIQ.exe'; sha256=(Get-FileHash -LiteralPath (Join-Path $payload 'gui/VELIQ.exe') -Algorithm SHA256).Hash.ToLowerInvariant()}
+            @{path='BETA_RESULTS.template.json'; sha256=(Get-FileHash -LiteralPath $template -Algorithm SHA256).Hash.ToLowerInvariant()}
+          )
+          $manifest = @{schema_version=1; source_commit=$env:GITHUB_SHA; kind='disposable-loopback-smoke'; approval='NOT_APPROVED'; files=$entries}
+          [IO.File]::WriteAllText((Join-Path $kit.FullName 'candidate.json'), ($manifest | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
       - name: Actual Setup lifecycle (PowerShell 5.1)
         shell: powershell
         env:
