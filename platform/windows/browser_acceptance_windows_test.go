@@ -397,9 +397,10 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 			fetchProbe := func(host string) error {
 				url := fmt.Sprintf("https://%s:%d/policy-probe?nonce=%s", host, freshTarget.Port(), f.Nonce)
 				quoted, _ := json.Marshal(url)
-				raw, err := call("Runtime.evaluate", map[string]any{"expression": "fetch(" + string(quoted) + ",{cache:'no-store'}).then(r=>r.text())", "awaitPromise": true, "returnByValue": true})
+				expression := "fetch(" + string(quoted) + ",{cache:'no-store'}).then(r=>r.text()).catch(e=>'FETCH_ERROR:'+String(e))"
+				raw, err := call("Runtime.evaluate", map[string]any{"expression": expression, "awaitPromise": true, "returnByValue": true})
 				if err != nil {
-					return err
+					return fmt.Errorf("fresh HTTPS probe for %s: %w", host, err)
 				}
 				var result struct {
 					Result struct {
@@ -407,7 +408,7 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 					} `json:"result"`
 				}
 				if err := json.Unmarshal(raw, &result); err != nil {
-					return err
+					return fmt.Errorf("fresh HTTPS probe for %s returned unexpected CDP evidence: %w (%s)", host, err, raw)
 				}
 				if result.Result.Value != f.Nonce+":PROXY" {
 					return fmt.Errorf("fresh HTTPS probe for %s failed: %s", host, raw)
@@ -565,11 +566,6 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 		}
 		t.Log("NATIVE_ENABLE_RUNNING_CHROME: PID/creation unchanged; owned PAC retained; native worker independently covered by TCP burst")
 
-		for _, enabled := range []string{`{"enabled":false}`, `{"enabled":true}`} {
-			if _, e := c.Handle(ctx, "optimize", []byte(enabled)); e != nil {
-				return e
-			}
-		}
 		return nil
 	}, func() error {
 		var e error
@@ -729,6 +725,14 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 	}
 	if server.Metrics.TCPConnections.Load() < 2 || server.Metrics.RXBytes.Load() == 0 {
 		t.Fatal("real authenticated relay not used")
+	}
+	// Turning optimization off intentionally removes the owned PAC and stops
+	// its listener. Exercise the toggle after native and crash-recovery proof;
+	// it cannot be a precondition for tests that require the same owned PAC.
+	for _, enabled := range []string{`{"enabled":false}`, `{"enabled":true}`} {
+		if _, err := c.Handle(ctx, "optimize", []byte(enabled)); err != nil {
+			t.Fatalf("optimization toggle after Chrome acceptance: %v", err)
+		}
 	}
 	t.Log("PASS: same Chrome simultaneous controlled HTTPS+HTTP2: protected RELAY_REQUIRED, YouTube native disorder with modified packets, ordinary DIRECT, blocked unknown -> real relay; no production VPS touched")
 }
