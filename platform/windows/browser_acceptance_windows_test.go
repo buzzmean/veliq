@@ -71,8 +71,10 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 	f.PoisonTelegramDNS.Store(true)
 	chatGPTAlias := netip.MustParseAddr("192.0.2.87")
 	blockedAlias := netip.MustParseAddr("192.0.2.88")
+	youtubeAlias := netip.MustParseAddr("192.0.2.89")
+	const youtubeRuleID = "chrome-fixture-configured-youtube-directplus"
 	for host, addr := range map[string]netip.Addr{
-		"chatgpt.com": chatGPTAlias, "blocked.example": blockedAlias,
+		"chatgpt.com": chatGPTAlias, "blocked.example": blockedAlias, "www.youtube.com": youtubeAlias,
 	} {
 		if err = f.SetDocumentationDNSAnswer(host, addr); err != nil {
 			t.Fatal(err)
@@ -101,7 +103,7 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 	backend := wp.NewBrowserLoopbackFixture(files, c.Engine)
 	c.Backend = browserMTUFixture{
 		WinDivertBackend: backend,
-		blockedAlias: netip.AddrPortFrom(blockedAlias, f.Port()), loopbackOrigin: f.Destination(),
+		blockedAlias: netip.AddrPortFrom(blockedAlias, f.Port()), youtubeAlias: netip.AddrPortFrom(youtubeAlias, f.Port()), loopbackOrigin: f.Destination(),
 	}
 	c.BrowserResolver = f.Resolver
 	c.BrowserAlternativeDNS = alternativeDNS
@@ -214,6 +216,16 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := profiles.Profile{ID: "native-chrome-sites", Name: "Chrome isolated acceptance", Executables: []string{chrome}, Mode: profiles.DirectPlus, LocalStrategyID: selected, Custom: true}
+	if selected == "" {
+		t.Fatal("fixture YouTube disorder preset missing")
+	}
+	// This assertion tests native execution of a configured DIRECT+ strategy,
+	// not whether AUTO would promote this site on a user's real network.
+	p.Rules = []flowpolicy.Rule{{
+		ID: youtubeRuleID, Protocol: "tcp", Domains: []string{"www.youtube.com"}, CIDRs: []string{youtubeAlias.String() + "/32"},
+		Ports: []flowpolicy.PortRange{{First: f.Port(), Last: f.Port()}},
+		Action: flowpolicy.DirectPlus, Strategy: selected, Fallback: flowpolicy.FailBlock,
+	}}
 	put := func() {
 		raw, _ := json.Marshal(p)
 		if _, e := c.Handle(ctx, "profile.set", raw); e != nil {
@@ -588,7 +600,7 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 		backend = wp.NewBrowserLoopbackFixture(files, c.Engine)
 		c.Backend = browserMTUFixture{
 		WinDivertBackend: backend,
-		blockedAlias: netip.AddrPortFrom(blockedAlias, f.Port()), loopbackOrigin: f.Destination(),
+		blockedAlias: netip.AddrPortFrom(blockedAlias, f.Port()), youtubeAlias: netip.AddrPortFrom(youtubeAlias, f.Port()), loopbackOrigin: f.Destination(),
 	}
 		c.BrowserResolver = f.Resolver
 		c.BrowserAlternativeDNS = alternativeDNS
@@ -694,7 +706,7 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 			}
 			found[r.Domain] = true
 		case "www.youtube.com":
-			if r.Plan.Policy.Action != flowpolicy.DirectPlus || !r.DirectPlusApplied || r.Sent == 0 || r.Received == 0 {
+			if r.Plan.Policy.Action != flowpolicy.DirectPlus || r.Plan.Policy.RuleID != youtubeRuleID || !r.DirectPlusApplied || r.Sent == 0 || r.Received == 0 {
 				proof, _ := backend.DiagnosticsScoped(wp.EvidenceQuery{Destination: f.Destination().String()})
 				rawProof, _ := json.Marshal(proof)
 				t.Fatal("YouTube local route missing", r, string(rawProof))
@@ -751,7 +763,7 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 // feature or cipher is disabled, and no production MTU/route is modified.
 type browserMTUFixture struct {
 	*wp.WinDivertBackend
-	blockedAlias, loopbackOrigin netip.AddrPort
+	blockedAlias, youtubeAlias, loopbackOrigin netip.AddrPort
 }
 
 // The rejected DIRECT probe still uses the firewalled TEST-NET tuple. For an
@@ -764,10 +776,27 @@ func (b browserMTUFixture) OpenBrowserNativeTCP(ctx context.Context, id wp.Proce
 		d.Policy.Action == flowpolicy.RelayRequired && d.Policy.Fallback == flowpolicy.Required && d.OpenDeferred != nil {
 		dst = b.loopbackOrigin
 	}
+	if d.OriginDomain == "www.youtube.com" && d.Policy.Action == flowpolicy.DirectPlus && d.OpenDeferred != nil {
+		dst = b.youtubeFixtureTarget(dst)
+	}
 	return b.WinDivertBackend.OpenBrowserNativeTCP(ctx, id, src, dst, d)
 }
 
+func (b browserMTUFixture) youtubeFixtureTarget(dst netip.AddrPort) netip.AddrPort {
+	if b.youtubeAlias.IsValid() && dst == b.youtubeAlias && b.loopbackOrigin.Addr().IsLoopback() && dst.Port() == b.loopbackOrigin.Port() {
+		return b.loopbackOrigin
+	}
+	return dst
+}
+
+func (b browserMTUFixture) BrowserTransformApplied(id wp.ProcessIdentity, src, dst netip.AddrPort) bool {
+	return b.WinDivertBackend.BrowserTransformApplied(id, src, b.youtubeFixtureTarget(dst))
+}
+
 func (b browserMTUFixture) OpenBrowserLocalTCP(ctx context.Context, id wp.ProcessIdentity, src, dst netip.AddrPort, d wp.Decision) (net.Conn, error) {
+	if d.OriginDomain == "www.youtube.com" && d.Policy.Action == flowpolicy.DirectPlus {
+		dst = b.youtubeFixtureTarget(dst)
+	}
 	c, e := b.WinDivertBackend.OpenBrowserLocalTCP(ctx, id, src, dst, d)
 	if e != nil {
 		return nil, e
