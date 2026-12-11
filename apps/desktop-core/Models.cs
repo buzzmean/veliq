@@ -115,7 +115,7 @@ public sealed class HotAttachStatus
  public int TcpReset {get;set;}
 }
 public sealed record LocalQosView(bool QosActive);
-public sealed record AntiCheatView(bool Active, string? TriggerProcess);
+public sealed record AntiCheatView(bool Active, string? TriggerProcess, bool CaptureSuspended = false, string? Error = null, bool DriverUnloaded = false);
 public sealed class Snapshot
 {
     public ulong? RecoveredPackets { get; set; }

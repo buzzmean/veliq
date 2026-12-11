@@ -10,22 +10,32 @@ public sealed partial class DesktopViewModel
             if (s.LocalQos?.QosActive == true) lines.Add("Приоритет игре активен");
             if (s.FailoverCount > 0) lines.Add($"Подхваты связи: {s.FailoverCount}");
             if (s.UdpSessionsResumed > 0) lines.Add($"Возобновлено сессий: {s.UdpSessionsResumed}");
-            if (s.AnticheatSafeMode is { Active: true } ac)
-                lines.Add(string.IsNullOrWhiteSpace(ac.TriggerProcess) ? "Совместимость с античитом" : $"Совместимость с античитом ({ac.TriggerProcess})");
-            if (lines.Count == 0) return !Optimizing ? Text.Get("OptimizationOff") :
-                s.RecoveredPackets is null && s.VoicePacketsRecovered is null && s.LocalQos is null && s.FailoverCount is null && s.UdpSessionsResumed is null && s.AnticheatSafeMode is null ? Text.Get("NoData") : "Защита активна · Всё стабильно";
-            if (packets == 0 && (s.RecoveredPackets.HasValue || s.VoicePacketsRecovered.HasValue)) lines.Insert(0,"Потерь нет");
+            if (s.AnticheatSafeMode is {} ac)
+            {
+                var message = ac.Error switch
+                {
+                    "CAPTURE_RESTORE_FAILED" => "Не удалось возобновить захват трафика",
+                    "CAPTURE_STOP_FAILED" or "CAPTURE_STOP_TIMEOUT" or "CAPTURE_STOP_CANCELLED" =>
+                        "Остановка захвата не подтверждена",
+                    "DRIVER_STOP_UNCONFIRMED" => "Остановка драйвера не подтверждена",
+                    "PROCESS_LIST_UNAVAILABLE" => "Не удалось проверить запущенные приложения",
+                    _ when !string.IsNullOrEmpty(ac.Error) => "Ошибка режима совместимости",
+                    _ when ac.Active && ac.CaptureSuspended && !ac.DriverUnloaded => "Остановка захвата пока не подтверждена",
+                    _ when ac.Active && ac.CaptureSuspended => "Захват трафика приостановлен",
+                    _ when ac.Active => "Совместимость с античитом",
+                    _ => null
+                };
+                if (message != null)
+                    lines.Insert(0, string.IsNullOrWhiteSpace(ac.TriggerProcess) ? message : $"{message} ({ac.TriggerProcess})");
+            }
+            if (lines.Count == 0) return Text.Get(Optimizing ? "NoData" : "OptimizationOff");
             return string.Join(Environment.NewLine, lines);
         }
     }
-    public string LatencyHint {
-        get {
-            var direct = Snapshot?.Routes.FirstOrDefault(r => r.Id == "DIRECT" && Fresh(r));
-            if (!Available || direct is null || BestRelay is not {} relay) return Text.Get("NoData");
-            if (direct.RttMs > relay.RttMs) return $"−{Text.Milliseconds(direct.RttMs-relay.RttMs)} через сервер";
-            return Snapshot?.Primary == "DIRECT" ? "Напрямую (оптимально)" : $"Напрямую: {Text.Milliseconds(direct.RttMs)}";
-        }
-    }
+    public string LatencyHint => Available && BestRelay != null &&
+        Snapshot?.Routes.FirstOrDefault(r => r.Id == "DIRECT" && Fresh(r)) is {} direct
+        ? $"Напрямую: {Text.Milliseconds(direct.RttMs)}"
+        : Text.Get("NoData");
     Route? BestRelay => Snapshot?.Routes.Where(r => r.Id != "DIRECT" && Fresh(r)).OrderBy(r => r.Id == Snapshot.Primary ? 0 : 1).ThenBy(r => r.Score ?? double.MaxValue).FirstOrDefault();
     public string HomeLead => Text.Get(!Available ? "HomeErrorLead" : Busy || Optimizing && Connection != Text.Get("Connected") ? "HomeConnectingLead" : Optimizing ? "HomeOnLead" : "HomeOffLead");
     public string Server => Available && BestRelay is { } r ? Text.Route(r.Id) : "—";

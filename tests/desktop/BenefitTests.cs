@@ -14,7 +14,7 @@ public class BenefitTests
         foreach (var fact in new[]{"Спасённые пакеты: 10","Приоритет игре активен","Подхваты связи: 2","Возобновлено сессий: 1","(cod.exe)"})
             Assert.Contains(fact, model.BenefitSummary);
         model.Apply(new Snapshot { Optimizing=true, RecoveredPackets=0 });
-        Assert.Equal("Защита активна · Всё стабильно", model.BenefitSummary);
+        Assert.Equal(Text.Get("NoData"), model.BenefitSummary);
         model.Apply(new Snapshot { Optimizing=true });
         Assert.Equal(Text.Get("NoData"), model.BenefitSummary);
     }
