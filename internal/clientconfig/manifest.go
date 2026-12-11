@@ -48,6 +48,7 @@ type Manifest struct {
 	TokenFile                string                      `json:"token_file"`
 	StateDirectory           string                      `json:"state_directory"`
 	ControlPlaneURL          string                      `json:"control_plane_url"`
+	ControlPlaneFallbackAddr string                      `json:"control_plane_fallback_addr,omitempty"`
 	TrustFile                string                      `json:"trust_file"`
 	DeviceIdentityFile       string                      `json:"device_identity_file"`
 	DeviceCertificate        string                      `json:"device_certificate"`

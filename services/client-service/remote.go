@@ -88,7 +88,7 @@ func (c *Controller) ConnectRemote(ctx context.Context, m Manifest) error {
 	if cpCA == "" {
 		cpCA = m.CAFile
 	}
-	cp.HTTP, e = controlclient.HTTPSClient(cpCA)
+	cp.HTTP, e = controlclient.HTTPSClientWithFallback(cpCA, m.ControlPlaneURL, effectiveControlPlaneFallback(m))
 	if e != nil {
 		return e
 	}

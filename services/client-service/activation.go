@@ -305,7 +305,7 @@ func (c *Controller) activationAttemptStages(ctx context.Context, m Manifest, r 
 	if e != nil || m.ActivationCAFingerprint == "" || freshpc.Fingerprint(ca) != strings.ToLower(strings.ReplaceAll(m.ActivationCAFingerprint, ":", "")) {
 		return r, enrollment.Policy{}, errors.New("ACTIVATION_TRUST_NOT_CONFIGURED")
 	}
-	http, e := controlclient.HTTPSClient(caFile)
+	http, e := controlclient.HTTPSClientWithFallback(caFile, m.ControlPlaneURL, effectiveControlPlaneFallback(m))
 	if e != nil {
 		return r, enrollment.Policy{}, errors.New("ACTIVATION_TRUST_NOT_CONFIGURED")
 	}
@@ -601,7 +601,7 @@ func activationDeadlines(ctx context.Context, m Manifest) (enrollment.Policy, er
 	if ca == "" {
 		ca = m.CAFile
 	}
-	client, e := controlclient.HTTPSClient(ca)
+	client, e := controlclient.HTTPSClientWithFallback(ca, m.ControlPlaneURL, effectiveControlPlaneFallback(m))
 	if e != nil {
 		return enrollment.Policy{}, errors.New("ACTIVATION_UNAVAILABLE")
 	}
