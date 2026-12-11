@@ -58,6 +58,7 @@ type Settings struct {
 	YouTubeViaRelay bool `json:"youtube_via_relay,omitempty"`
 }
 type Snapshot struct {
+	Warzone *warzoneStatus `json:"warzone_updates,omitempty"`
 	AutoUpdater   silentUpdateStatus `json:"auto_updater"`
 	GameAutopilot *gameAutoStatus    `json:"game_autopilot,omitempty"`
 	AntiCheat     *AntiCheatStatus   `json:"anticheat_safe_mode,omitempty"`
@@ -792,6 +793,7 @@ func (c *Controller) Snapshot() Snapshot {
 	}
 	snapshot := Snapshot{CaptureActive: backend.Ready, CapturePermitted: c.activationNetworkAllowed(), HotAttach: c.hotAttachStatus(), Version: currentReleaseVersion(), Build: buildStamp(), Connected: (c.Demo || backend.Ready) && (controlPlaneURL == "" || c.relayConnected()), Optimizing: enabled && (c.Demo || backend.Ready), Demo: c.Demo, Backend: backend, Primary: selection.Primary, Secondary: selection.Secondary, Tertiary: selection.Tertiary, Routes: views, Profiles: c.Profiles.List(), RXBytes: rx, TXBytes: tx, History: history, Flows: flows, Settings: settings, ControlPlane: controlPlaneURL, ActiveApps: apps}
 	snapshot.AutoUpdater = silentUpdateStatus{Enabled: c.silentEnabled, State: "idle", CurrentVersion: currentReleaseVersion()}
+	snapshot.Warzone = c.warzone.status()
 	if u := c.updater.Load(); u != nil && u.silent != nil {
 		snapshot.AutoUpdater = u.silentStatus()
 	} else if c.silentHistory != nil {

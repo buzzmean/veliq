@@ -302,9 +302,22 @@ func (s *Server) Snapshot() Snapshot {
 }
 func (s *Server) serve() {
 	defer s.wg.Done()
+	var retries int
 	for {
 		c, e := s.l.Accept()
 		if e != nil {
+			if s.ctx.Err() == nil && !errors.Is(e, net.ErrClosed) {
+				if RetryAccept(s.ctx, e, retries) {
+					retries++
+					s.reject("PROXY_ACCEPT_RETRY")
+					continue
+				}
+				if s.ctx.Err() == nil {
+					s.reject("PROXY_ACCEPT_FAILED")
+				}
+			}
+			// Release the address before notifying the owner to rebind.
+			s.l.Close()
 			s.cancel()
 			s.mu.Lock()
 			s.closed = true
@@ -312,6 +325,7 @@ func (s *Server) serve() {
 			s.CloseConnections()
 			return
 		}
+		retries = 0
 		acceptedAt := time.Now()
 		select {
 		case s.slots <- struct{}{}:

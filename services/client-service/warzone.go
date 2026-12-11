@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/buzzmean/veliq/core/browserproxy"
@@ -20,15 +21,35 @@ import (
 
 var warzoneDomains = []string{"d2cyf1jgpkmugk.cloudfront.net", "rex-gvs.prod.demonware.net", "user-consent.prod.demonware.net"}
 
+type warzoneStatus struct {
+	Listening     bool   `json:"listening"`
+	Active        int32  `json:"active"`
+	Retries       uint64 `json:"retries"`
+	OpenFailures  uint64 `json:"open_failures"`
+	OwnerFailures uint64 `json:"owner_failures"`
+	Opened        uint64 `json:"opened"`
+	Received      uint64 `json:"received_bytes"`
+}
+
+func (w *warzoneForwarder) status() *warzoneStatus {
+	if w == nil {
+		return nil
+	}
+	return &warzoneStatus{Listening: w.listening.Load(), Active: w.active.Load(), Retries: w.retries.Load(), OpenFailures: w.failed.Load(), OwnerFailures: w.denied.Load(), Opened: w.opened.Load(), Received: w.received.Load()}
+}
+
 type warzoneForwarder struct {
-	mu         sync.Mutex
-	hosts      func(bool) error
-	listen     func() (net.Listener, error)
-	open       func(context.Context, net.Conn, string) (net.Conn, error)
-	cancel     context.CancelFunc
-	stopped    chan struct{}
-	cleanupErr error // published by the listener before stopped is closed
-	wg         sync.WaitGroup
+	listening                                 atomic.Bool
+	retries, failed, denied, opened, received atomic.Uint64
+	active                                    atomic.Int32
+	mu                                        sync.Mutex
+	hosts                                     func(bool) error
+	listen                                    func() (net.Listener, error)
+	open                                      func(context.Context, net.Conn, string) (net.Conn, error)
+	cancel                                    context.CancelFunc
+	stopped                                   chan struct{}
+	cleanupErr                                error // published by the listener before stopped is closed
+	wg                                        sync.WaitGroup
 }
 
 func (w *warzoneForwarder) set(parent context.Context, on bool) error {
@@ -71,6 +92,7 @@ func (w *warzoneForwarder) set(parent context.Context, on bool) error {
 		return errors.Join(err, w.hosts(false))
 	}
 	ctx, cancel := context.WithCancel(parent)
+	w.listening.Store(true)
 	w.cancel = cancel
 	w.stopped = make(chan struct{})
 	w.wg.Add(1)
@@ -81,6 +103,7 @@ func (w *warzoneForwarder) set(parent context.Context, on bool) error {
 			if recover() != nil {
 				slog.Error("Warzone listener panicked")
 			}
+			w.listening.Store(false)
 			cancel()
 			ln.Close()
 			w.cleanupErr = w.hosts(false)
@@ -91,11 +114,17 @@ func (w *warzoneForwarder) set(parent context.Context, on bool) error {
 		stop := context.AfterFunc(ctx, func() { ln.Close() })
 		defer stop()
 		slots := make(chan struct{}, 32)
+		retries := 0
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
+				if browserproxy.RetryAccept(ctx, err, retries) {
+					retries++
+					continue
+				}
 				return
 			}
+			retries = 0
 			select {
 			case slots <- struct{}{}:
 				w.wg.Add(1)
@@ -129,16 +158,31 @@ func (w *warzoneForwarder) forward(ctx context.Context, conn net.Conn, cancelFor
 	if reason != "REASSEMBLY_COMPLETE" || !slices.Contains(warzoneDomains, host) {
 		return
 	}
-	attempt, cancel := context.WithTimeout(ctx, 10*time.Second)
-	upstream, err := w.open(attempt, conn, host)
-	cancel()
+	w.active.Add(1)
+	counted := true
+	defer func() {
+		if counted {
+			w.active.Add(-1)
+		}
+	}()
+	upstream, err := w.openBeforeHello(ctx, conn, host)
 	if err != nil {
-		if ctx.Err() == nil && !errors.Is(err, errWarzoneOwner) {
-			slog.Warn("Отмена перенаправления обновлений Warzone", "domain", host, "error", err)
+		if ctx.Err() == nil {
+			if errors.Is(err, errWarzoneOwner) {
+				w.denied.Add(1)
+			} else {
+				w.failed.Add(1)
+			}
+		}
+		counted = false
+		remaining := w.active.Add(-1)
+		if remaining == 0 && ctx.Err() == nil && !errors.Is(err, errWarzoneOwner) {
+			slog.Warn("Warzone update relay unavailable")
 			cancelForwarder()
 		}
 		return
 	}
+	w.opened.Add(1)
 	defer upstream.Close()
 	stopUp := context.AfterFunc(ctx, func() { upstream.Close() })
 	defer stopUp()
@@ -156,7 +200,8 @@ func (w *warzoneForwarder) forward(ctx context.Context, conn net.Conn, cancelFor
 			upstream.Close()
 		}
 	}()
-	io.Copy(conn, upstream)
+	n, _ := io.Copy(conn, upstream)
+	w.received.Add(uint64(n))
 	conn.Close()
 	upstream.Close()
 	<-done
@@ -226,4 +271,27 @@ func (c *Controller) openWarzoneVia(ctx context.Context, src netip.AddrPort, own
 		}
 	}
 	return nil, fmt.Errorf("соединение с сервером обновлений: %w", err)
+}
+
+// Retry only before handing any client bytes to an upstream. Both attempts
+// share the original deadline and repeat ownership and relay checks.
+func (w *warzoneForwarder) openBeforeHello(ctx context.Context, conn net.Conn, host string) (net.Conn, error) {
+	attempt, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	up, err := w.open(attempt, conn, host)
+	if err == nil || attempt.Err() != nil || errors.Is(err, errWarzoneOwner) || errors.Is(err, routing.ErrLimit) || errors.Is(err, routing.ErrFlowExists) || errors.Is(err, context.Canceled) || !errors.Is(err, context.DeadlineExceeded) {
+		return up, err
+	}
+	timer := time.NewTimer(150 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-attempt.Done():
+		return nil, attempt.Err()
+	case <-timer.C:
+	}
+	if err := attempt.Err(); err != nil {
+		return nil, err
+	}
+	w.retries.Add(1)
+	return w.open(attempt, conn, host)
 }
