@@ -256,6 +256,16 @@ func (c *Controller) startCapture(classify wp.Classifier, deferDuringPause bool)
 		if c.Backend.Status().Ready {
 			return nil
 		}
+		if err := c.Backend.Start(c.ctx, classify); err != nil {
+			return err
+		}
+		// A successful start supersedes a pending retry after a failed
+		// resume. Otherwise the next monitor tick stops the new capture.
+		if a.refresh {
+			a.refresh = false
+			a.wanted = false
+		}
+		return nil
 	}
 	return c.Backend.Start(c.ctx, classify)
 }
