@@ -2,6 +2,7 @@ package controlclient
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -12,7 +13,7 @@ import (
 	"time"
 )
 
-// HTTPSClientWithFallback optionally races a second TCP entry point to the
+// HTTPSClientWithFallback optionally races a second TCP/TLS path to the
 // *same* HTTPS server. It never rewrites the URL, Host, TLS identity or trust
 // roots. The second entry point must forward bytes, not terminate TLS.
 func HTTPSClientWithFallback(caPath, primaryURL, fallbackAddr string) (*http.Client, error) {
@@ -45,18 +46,44 @@ func HTTPSClientWithFallback(caPath, primaryURL, fallbackAddr string) (*http.Cli
 	if primaryDial == nil {
 		primaryDial = (&net.Dialer{}).DialContext
 	}
-	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if !strings.EqualFold(addr, origin) {
-			return primaryDial(ctx, network, addr)
+	// Only a connection that has completed and verified TLS may win. A
+	// listening primary can still stall or present the wrong certificate.
+	// Keep the default path for proxy connections.
+	transport.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		serverName, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
 		}
-		return raceControlPlaneTCP(ctx, primaryDial, network, addr, alternate.String(), 200*time.Millisecond)
+		connect := func(ctx context.Context, network, target string) (net.Conn, error) {
+			raw, err := primaryDial(ctx, network, target)
+			if err != nil {
+				return nil, err
+			}
+			cfg := transport.TLSClientConfig.Clone()
+			cfg.ServerName = serverName
+			t := tls.Client(raw, cfg)
+			if transport.TLSHandshakeTimeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, transport.TLSHandshakeTimeout)
+				defer cancel()
+			}
+			if err := t.HandshakeContext(ctx); err != nil {
+				raw.Close()
+				return nil, err
+			}
+			return t, nil
+		}
+		if !strings.EqualFold(addr, origin) {
+			return connect(ctx, network, addr)
+		}
+		return raceControlPlaneTLS(ctx, connect, network, addr, alternate.String(), 200*time.Millisecond)
 	}
 	return client, nil
 }
 
 type controlPlaneDial func(context.Context, string, string) (net.Conn, error)
 
-func raceControlPlaneTCP(ctx context.Context, dial controlPlaneDial, network, primary, fallback string, delay time.Duration) (net.Conn, error) {
+func raceControlPlaneTLS(ctx context.Context, dial controlPlaneDial, network, primary, fallback string, delay time.Duration) (net.Conn, error) {
 	raceCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -118,7 +145,7 @@ func raceControlPlaneTCP(ctx context.Context, dial controlPlaneDial, network, pr
 			if r.conn != nil {
 				r.conn.Close()
 			}
-			failures = append(failures, fmt.Errorf("control plane TCP %s: %w", r.addr, r.err))
+			failures = append(failures, fmt.Errorf("control plane TLS path %s: %w", r.addr, r.err))
 			startBackup()
 		}
 	}

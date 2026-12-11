@@ -144,7 +144,7 @@ func TestRaceUsesBackupForHungPrimaryAndClosesLoser(t *testing.T) {
 		<-seen
 		return winner, nil
 	}
-	got, err := raceControlPlaneTCP(ctx, dial, "tcp", "primary", "backup", time.Millisecond)
+	got, err := raceControlPlaneTLS(ctx, dial, "tcp", "primary", "backup", time.Millisecond)
 	if err != nil || got != winner {
 		t.Fatalf("wrong winner: %v %v", got, err)
 	}
@@ -170,7 +170,7 @@ func TestRacePrimaryWinsWithoutStartingBackup(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	c, err := raceControlPlaneTCP(ctx, dial, "tcp", "primary", "backup", time.Second)
+	c, err := raceControlPlaneTLS(ctx, dial, "tcp", "primary", "backup", time.Second)
 	if c != nil {
 		c.Close()
 	}
@@ -178,7 +178,70 @@ func TestRacePrimaryWinsWithoutStartingBackup(t *testing.T) {
 		t.Fatalf("fast direct path changed: %v %v backup=%t", c, err, backup.Load())
 	}
 	cancel()
-	if _, err := raceControlPlaneTCP(ctx, dial, "tcp", "primary", "backup", time.Second); !errors.Is(err, context.Canceled) {
+	if _, err := raceControlPlaneTLS(ctx, dial, "tcp", "primary", "backup", time.Second); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled context: %v", err)
+	}
+}
+
+func TestFallbackWhenPrimaryTCPAcceptsButTLSHangs(t *testing.T) {
+	primary, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer primary.Close()
+	accepted, closed := make(chan struct{}), make(chan struct{})
+	go func() {
+		conn, err := primary.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		close(accepted)
+		_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
+		_, err = io.Copy(io.Discard, conn)
+		if err == nil {
+			close(closed)
+		}
+	}()
+	var posts atomic.Int32
+	backup := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != primary.Addr().String() {
+			t.Errorf("wrong Host %q", r.Host)
+		}
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		}
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer backup.Close()
+	origin := "https://" + primary.Addr().String()
+	client, err := HTTPSClientWithFallback(fallbackTestCA(t, backup), origin, backup.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseIdleConnections()
+	req, err := http.NewRequest(http.MethodPost, origin+"/ticket", strings.NewReader("payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	res, err := client.Do(req.WithContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusCreated || posts.Load() != 1 {
+		t.Fatalf("want 201 once, got %d %d", res.StatusCode, posts.Load())
+	}
+	select {
+	case <-accepted:
+	default:
+		t.Fatal("primary TCP never accepted")
+	}
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("losing primary TLS socket was not closed")
 	}
 }
