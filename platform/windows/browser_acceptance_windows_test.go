@@ -99,7 +99,10 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 	}
 	defer func() { c.Close() }()
 	backend := wp.NewBrowserLoopbackFixture(files, c.Engine)
-	c.Backend = browserMTUFixture{backend}
+	c.Backend = browserMTUFixture{
+		WinDivertBackend: backend,
+		blockedAlias: netip.AddrPortFrom(blockedAlias, f.Port()), loopbackOrigin: f.Destination(),
+	}
 	c.BrowserResolver = f.Resolver
 	c.BrowserAlternativeDNS = alternativeDNS
 	c.BrowserProbeRoots = f.Roots
@@ -583,7 +586,10 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 			return err
 		}
 		backend = wp.NewBrowserLoopbackFixture(files, c.Engine)
-		c.Backend = browserMTUFixture{backend}
+		c.Backend = browserMTUFixture{
+		WinDivertBackend: backend,
+		blockedAlias: netip.AddrPortFrom(blockedAlias, f.Port()), loopbackOrigin: f.Destination(),
+	}
 		c.BrowserResolver = f.Resolver
 		c.BrowserAlternativeDNS = alternativeDNS
 		c.BrowserProbeRoots = f.Roots
@@ -743,7 +749,23 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 // the unchanged WinDivert engine still captures/reassembles/transforms every
 // packet, and acceptance requires its real modified-packet counters. No TLS
 // feature or cipher is disabled, and no production MTU/route is modified.
-type browserMTUFixture struct{ *wp.WinDivertBackend }
+type browserMTUFixture struct {
+	*wp.WinDivertBackend
+	blockedAlias, loopbackOrigin netip.AddrPort
+}
+
+// The rejected DIRECT probe still uses the firewalled TEST-NET tuple. For an
+// already authenticated RELAY_REQUIRED plan, only WinDivert's synthetic dial
+// must use the fixture carrier. The immutable callback still opens the exact
+// routed alias through the real authenticated relay; no policy is changed.
+func (b browserMTUFixture) OpenBrowserNativeTCP(ctx context.Context, id wp.ProcessIdentity, src, dst netip.AddrPort, d wp.Decision) (net.Conn, error) {
+	if b.blockedAlias.IsValid() && dst == b.blockedAlias && b.loopbackOrigin.Addr().IsLoopback() &&
+		b.loopbackOrigin.Port() == dst.Port() && d.OriginDomain == "blocked.example" &&
+		d.Policy.Action == flowpolicy.RelayRequired && d.Policy.Fallback == flowpolicy.Required && d.OpenDeferred != nil {
+		dst = b.loopbackOrigin
+	}
+	return b.WinDivertBackend.OpenBrowserNativeTCP(ctx, id, src, dst, d)
+}
 
 func (b browserMTUFixture) OpenBrowserLocalTCP(ctx context.Context, id wp.ProcessIdentity, src, dst netip.AddrPort, d wp.Decision) (net.Conn, error) {
 	c, e := b.WinDivertBackend.OpenBrowserLocalTCP(ctx, id, src, dst, d)
