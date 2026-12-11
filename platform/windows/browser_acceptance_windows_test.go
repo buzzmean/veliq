@@ -681,10 +681,22 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 	for _, r := range append(earlier, later...) {
 		switch r.Domain {
 		case "web.telegram.org":
-			if r.Plan.Policy.Action != flowpolicy.RelayRequired || r.Plan.Policy.Fallback != flowpolicy.Required || r.Plan.Probe != "DNS_RELAY_HTTP_VERIFIED" || r.Plan.DNSRecovery == nil || !r.Plan.DNSRecovery.Verified || r.Plan.Destination != f.Destination() || r.Sent == 0 || r.Received == 0 {
-				t.Fatal("poisoned DNS recovery not proved", r)
+			// The separate same-PID native proof uses a second exact port.
+			// Audit both endpoints with the same fail-closed DNS/HTTPS
+			// requirements, but only the original can satisfy the matrix.
+			expected := f.Destination()
+			if r.Port == freshTarget.Port() {
+				expected = freshTarget
 			}
-			found[r.Domain] = true
+			if r.Port != expected.Port() || r.Plan.Destination != expected ||
+				r.Plan.Policy.Action != flowpolicy.RelayRequired || r.Plan.Policy.Fallback != flowpolicy.Required ||
+				r.Plan.Probe != "DNS_RELAY_HTTP_VERIFIED" || r.Plan.DNSRecovery == nil || !r.Plan.DNSRecovery.Verified ||
+				r.Plan.DNSRecovery.Destination != expected || r.Plan.HTTPStatus != http.StatusOK || r.Sent == 0 || r.Received == 0 {
+				t.Fatal("poisoned DNS recovery not proved for exact fixture endpoint", r)
+			}
+			if expected == f.Destination() {
+				found[r.Domain] = true
+			}
 		case "blocked.example":
 			// Unknown AUTO must be allowed to try DIRECT first. Speculative
 			// unconfirmed local attempts are NOT an OpenAI leak or HTTP PASS:
