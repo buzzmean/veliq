@@ -32,6 +32,9 @@ jobs:
           go test -c -o .e2e/browser-recovery-acceptance.exe ./services/client-service/cmd/service
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:VELIQ_TEST_BROWSER_RECOVERY = (Resolve-Path .e2e/browser-recovery-acceptance.exe).Path
+          go build -o .e2e/browser-owner-worker.exe ./services/client-service/cmd/service
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:VELIQ_TEST_OWNER_WORKER = (Resolve-Path .e2e/browser-owner-worker.exe).Path
           go test -v -count=1 -timeout 180s ./platform/windows -run '^TestChromeSitesNativeAcceptance$' 2>&1 | Tee-Object chrome-dns-native.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Select-String -Quiet -Path chrome-dns-native.log -Pattern '^--- PASS: TestChromeSitesNativeAcceptance\s')) {

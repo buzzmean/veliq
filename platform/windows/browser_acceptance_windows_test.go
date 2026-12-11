@@ -42,6 +42,29 @@ import (
 	"unsafe"
 )
 
+// Production cleanup re-executes its own image with -owner-system-proxy.
+// Here that image is the Go test harness. Only the disposable test runner
+// delegates that exact worker invocation to the real service entry point.
+func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "-owner-system-proxy" {
+		helper := os.Getenv("VELIQ_TEST_OWNER_WORKER")
+		if os.Getenv("GITHUB_ACTIONS") != "true" || !filepath.IsAbs(helper) {
+			os.Exit(2)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, helper, "-owner-system-proxy")
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			cancel()
+			os.Exit(1)
+		}
+		cancel()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
 // This test uses real Chrome, real HTTP/2+TLS, real authenticated relay and real
 // signed WinDivert packet reinjection on an isolated loopback target. It is not
 // a measurement of public YouTube/OpenAI or the production VPS.
@@ -761,7 +784,7 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 	// it cannot be a precondition for tests that require the same owned PAC.
 	for _, enabled := range []string{`{"enabled":false}`, `{"enabled":true}`} {
 		if _, err := c.Handle(ctx, "optimize", []byte(enabled)); err != nil {
-			t.Fatalf("optimization toggle after Chrome acceptance: %v", err)
+			t.Fatalf("optimization %s after Chrome acceptance: %v", enabled, err)
 		}
 	}
 	t.Log("PASS: same Chrome simultaneous controlled HTTPS+HTTP2: protected RELAY_REQUIRED, YouTube native disorder with modified packets, ordinary DIRECT, blocked unknown -> real relay; no production VPS touched")
