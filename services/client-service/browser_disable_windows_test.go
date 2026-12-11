@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,6 +33,10 @@ func continuityResolver(t *testing.T, addresses ...[4]byte) *net.Resolver {
 	if len(addresses) > 0 {
 		answer = addresses[0]
 	}
+	return continuityDNS(t, func() [4]byte { return answer })
+}
+
+func continuityDNS(t *testing.T, answer func() [4]byte) *net.Resolver {
 	t.Helper()
 	dns, e := net.ListenPacket("udp4", "127.0.0.1:0")
 	if e != nil {
@@ -52,7 +57,7 @@ func continuityResolver(t *testing.T, addresses ...[4]byte) *net.Resolver {
 			question := q.Questions[0]
 			response := dnsmessage.Message{Header: dnsmessage.Header{ID: q.Header.ID, Response: true, Authoritative: true, RecursionAvailable: true}, Questions: q.Questions}
 			if question.Type == dnsmessage.TypeA {
-				response.Answers = []dnsmessage.Resource{{Header: dnsmessage.ResourceHeader{Name: question.Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 30}, Body: &dnsmessage.AResource{A: answer}}}
+				response.Answers = []dnsmessage.Resource{{Header: dnsmessage.ResourceHeader{Name: question.Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 30}, Body: &dnsmessage.AResource{A: answer()}}}
 			}
 			raw, e := response.Pack()
 			if e == nil {
@@ -106,7 +111,18 @@ func TestWindowsBrowserDisablePolicyContinuity(t *testing.T) {
 			defer c.Close()
 			c.BrowserOwnerSID = sid
 			c.customPath = filepath.Join(t.TempDir(), "profiles.json")
-			c.BrowserResolver = continuityResolver(t)
+			// Local addresses intentionally bypass native dispatch. Only the test
+			// backend translates the active alias. Cached PAC after OFF must be
+			// able to reach the original loopback site without that backend.
+			alias := [4]byte{192, 0, 2, 92}
+			c.BrowserResolver = continuityDNS(t, func() [4]byte {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				if c.enabled && c.settings.Automatic {
+					return alias
+				}
+				return [4]byte{127, 0, 0, 1}
+			})
 			backend := &continuityBackend{controller: c}
 			backend.active.Store(true)
 			c.Backend = backend
@@ -125,6 +141,13 @@ func TestWindowsBrowserDisablePolicyContinuity(t *testing.T) {
 				fmt.Fprint(w, "VELIQ continuity "+r.URL.Path)
 			}))
 			defer origin.Close()
+			target := origin.Listener.Addr().(*net.TCPAddr).AddrPort()
+			backend.dial = func(ctx context.Context, dst netip.AddrPort) (net.Conn, error) {
+				if !target.Addr().IsLoopback() || dst != netip.AddrPortFrom(netip.AddrFrom4(alias), target.Port()) {
+					return nil, errors.New("unexpected continuity destination")
+				}
+				return (&net.Dialer{}).DialContext(ctx, "tcp4", target.String())
+			}
 			authorize := c.browserOwner
 			if edge {
 				authorize = c.edgeOwner
