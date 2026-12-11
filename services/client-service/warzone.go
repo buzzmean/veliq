@@ -22,23 +22,26 @@ import (
 var warzoneDomains = []string{"d2cyf1jgpkmugk.cloudfront.net", "rex-gvs.prod.demonware.net", "user-consent.prod.demonware.net"}
 
 type warzoneStatus struct {
-	Listening     bool   `json:"listening"`
-	Active        int32  `json:"active"`
-	Retries       uint64 `json:"retries"`
-	OpenFailures  uint64 `json:"open_failures"`
-	OwnerFailures uint64 `json:"owner_failures"`
-	Opened        uint64 `json:"opened"`
-	Received      uint64 `json:"received_bytes"`
+	ResponseTimeouts uint64 `json:"response_timeouts"`
+	Listening        bool   `json:"listening"`
+	Active           int32  `json:"active"`
+	Retries          uint64 `json:"retries"`
+	OpenFailures     uint64 `json:"open_failures"`
+	OwnerFailures    uint64 `json:"owner_failures"`
+	Opened           uint64 `json:"opened"`
+	Received         uint64 `json:"received_bytes"`
 }
 
 func (w *warzoneForwarder) status() *warzoneStatus {
 	if w == nil {
 		return nil
 	}
-	return &warzoneStatus{Listening: w.listening.Load(), Active: w.active.Load(), Retries: w.retries.Load(), OpenFailures: w.failed.Load(), OwnerFailures: w.denied.Load(), Opened: w.opened.Load(), Received: w.received.Load()}
+	return &warzoneStatus{ResponseTimeouts: w.responseTimeouts.Load(), Listening: w.listening.Load(), Active: w.active.Load(), Retries: w.retries.Load(), OpenFailures: w.failed.Load(), OwnerFailures: w.denied.Load(), Opened: w.opened.Load(), Received: w.received.Load()}
 }
 
 type warzoneForwarder struct {
+	responseTimeouts                          atomic.Uint64
+	responseWait                              time.Duration
 	listening                                 atomic.Bool
 	retries, failed, denied, opened, received atomic.Uint64
 	active                                    atomic.Int32
@@ -186,6 +189,20 @@ func (w *warzoneForwarder) forward(ctx context.Context, conn net.Conn, cancelFor
 	defer upstream.Close()
 	stopUp := context.AfterFunc(ctx, func() { upstream.Close() })
 	defer stopUp()
+	// Bound a blocked ClientHello write and the wait for the first reply.
+	// Never replay client bytes or cancel another update on timeout.
+	wait := w.responseWait
+	if wait <= 0 {
+		wait = 10 * time.Second
+	}
+	timer := time.AfterFunc(wait, func() {
+		if ctx.Err() == nil {
+			w.responseTimeouts.Add(1)
+			upstream.Close()
+			conn.Close()
+		}
+	})
+	defer timer.Stop()
 	if _, err = upstream.Write(hello); err != nil {
 		return
 	}
@@ -200,11 +217,26 @@ func (w *warzoneForwarder) forward(ctx context.Context, conn net.Conn, cancelFor
 			upstream.Close()
 		}
 	}()
-	n, _ := io.Copy(conn, upstream)
+	n, _ := io.Copy(conn, &warzoneReply{src: upstream, timer: timer})
 	w.received.Add(uint64(n))
 	conn.Close()
 	upstream.Close()
 	<-done
+}
+
+// Stop the timer on receipt, before a slow local reader can block delivery.
+type warzoneReply struct {
+	src   io.Reader
+	timer *time.Timer
+}
+
+func (r *warzoneReply) Read(p []byte) (int, error) {
+	n, err := r.src.Read(p)
+	if n > 0 && r.timer != nil {
+		r.timer.Stop()
+		r.timer = nil
+	}
+	return n, err
 }
 
 var errWarzoneOwner = errors.New("Warzone connection owner unavailable")
