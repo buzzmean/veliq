@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/buzzmean/veliq/core/optimizer"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -61,6 +62,13 @@ func TestEdgeActualPolicyHTTPSOutageRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer fixture.Close()
+	fixture.PoisonTelegramDNS.Store(true)
+	blocked := netip.MustParseAddr("192.0.2.88")
+	if err := fixture.SetDocumentationDNSAnswer("blocked.example", blocked); err != nil {
+		t.Fatal(err)
+	}
+	blockedTarget := netip.AddrPortFrom(blocked, fixture.Port())
+	blockEdgeAcceptanceAlias(t, blockedTarget)
 	alias := netip.MustParseAddr("192.0.2.90")
 	if err := fixture.SetDocumentationDNSAnswer("chatgpt.com", alias); err != nil {
 		t.Fatal(err)
@@ -107,6 +115,10 @@ func TestEdgeActualPolicyHTTPSOutageRestart(t *testing.T) {
 		c.BrowserOwnerSID = sid
 		c.BrowserRecoveryExecutable = helperPath
 		c.BrowserResolver = fixture.Resolver
+		c.BrowserAlternativeDNS = func(ctx context.Context, host string, open browserproxy.DNSOpen) (browserproxy.DNSAnswer, error) {
+			addresses, ttl, err := fixture.AlternativeDNS(ctx, host, open)
+			return browserproxy.DNSAnswer{Addresses: addresses, TTL: ttl, Source: "ISOLATED_RELAY_DOH", ObtainedAt: time.Now()}, err
+		}
 		c.BrowserProbeRoots = fixture.Roots
 		if err := c.SetCustomPath(statePath); err != nil {
 			t.Fatal(err)
@@ -146,7 +158,7 @@ func TestEdgeActualPolicyHTTPSOutageRestart(t *testing.T) {
 	}
 	defer pool.Close()
 	attachRelay := func(c *Controller) {
-		c.Engine.SetRelay("VPS-01", pool)
+		c.Engine.SetRelay("VPS-01", edgeFixtureRelay{fixtureTCPRelay{pool, blockedTarget, fixture.Destination()}})
 		addr := relayServer.Addr().String()
 		c.Engine.SetExactRelay("edge-fixture", addr, fixtureTCPRelay{pool, netip.AddrPortFrom(alias, fixture.Port()), fixture.Destination()})
 		now := time.Now()
@@ -235,7 +247,7 @@ func TestEdgeActualPolicyHTTPSOutageRestart(t *testing.T) {
 		}
 		return nil
 	}
-	fixture.ExpectedFailures = map[int][]string{2: {"chatgpt.com", "www.youtube.com", "blocked.example"}}
+	fixture.ExpectedFailures = map[int][]string{2: {"chatgpt.com", "www.youtube.com", "blocked.example", "web.telegram.org"}}
 	var records []browserproxy.Record
 	output, err := fixture.RunChrome(ctx, edge, args, func() error {
 		before := c.browser.edge.server.Snapshot()
@@ -271,6 +283,12 @@ func TestEdgeActualPolicyHTTPSOutageRestart(t *testing.T) {
 		if record.Sent == 0 || record.Received == 0 {
 			continue
 		}
+		if record.Domain == "web.telegram.org" && (record.Plan.Probe != "DNS_RELAY_HTTP_VERIFIED" || record.Plan.DNSRecovery == nil || !record.Plan.DNSRecovery.Verified || record.Plan.Destination != fixture.Destination() || record.Plan.Policy.Action != flowpolicy.RelayRequired || record.Plan.Policy.Fallback != flowpolicy.Required) {
+			t.Fatal("missing verified Telegram DNS relay")
+		}
+		if record.Domain == "blocked.example" && record.Plan.Policy.Action != flowpolicy.RelayRequired {
+			continue
+		}
 		seen[record.Domain] = true
 		if !strings.EqualFold(record.Owner.Exe, edge) || record.Owner.PID == 0 || record.Owner.Birth == 0 || record.Owner.Profile != p.ID {
 			t.Fatal("missing real Edge identity", record.Owner)
@@ -297,4 +315,37 @@ func TestEdgeActualPolicyHTTPSOutageRestart(t *testing.T) {
 		t.Fatal("Edge created/modified Chrome runtime")
 	}
 	t.Log("real Edge policy: nine simultaneous fixture sites, HTTPS+HTTP/2, mTLS relay, protected no-DIRECT, ordinary recovery and service restart; production Internet and native Edge DIRECT+ not claimed")
+}
+
+type edgeFixtureRelay struct{ fixtureTCPRelay }
+
+func (r edgeFixtureRelay) OpenTCP(ctx context.Context, dst netip.AddrPort) (net.Conn, error) {
+	if dst == r.origin && dst.Addr().IsLoopback() {
+		return r.Relay.OpenTCP(ctx, dst)
+	}
+	return r.fixtureTCPRelay.OpenTCP(ctx, dst)
+}
+func blockEdgeAcceptanceAlias(t *testing.T, alias netip.AddrPort) {
+	t.Helper()
+	if !netip.MustParsePrefix("192.0.2.0/24").Contains(alias.Addr()) || alias.Port() == 0 {
+		t.Fatal("only TEST-NET-1 is permitted for the fixture block")
+	}
+	// Go's test executable is in a temporary build path. Bind the rule to
+	// the fixture tuple, not that path, which WFP can reject as invalid.
+	name := fmt.Sprintf("'veliq-edge-test-outbound-%d-%d'", os.Getpid(), alias.Port())
+	run := func(script string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		return exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; "+script).CombinedOutput()
+	}
+	cleanup := "$rules=@(Get-NetFirewallRule -Name " + name + " -ErrorAction SilentlyContinue); if($rules.Count -gt 0){ $rules | Remove-NetFirewallRule }"
+	t.Cleanup(func() {
+		if out, err := run(cleanup); err != nil {
+			t.Errorf("remove exact fixture outbound block: %v %s", err, out)
+		}
+	})
+	args := fmt.Sprintf(" -RemoteAddress '%s' -RemotePort '%d'", alias.Addr(), alias.Port())
+	if out, err := run("New-NetFirewallRule -Name " + name + " -DisplayName " + name + " -Direction Outbound -Action Block -Protocol TCP" + args + " | Out-Null"); err != nil {
+		t.Fatalf("add exact fixture outbound block: %v %s", err, out)
+	}
 }
