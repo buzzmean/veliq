@@ -14,7 +14,9 @@ import (
 	"github.com/buzzmean/veliq/core/browserproxy"
 	"github.com/buzzmean/veliq/core/flowpolicy"
 	"github.com/buzzmean/veliq/core/localstrategy"
+	"github.com/buzzmean/veliq/core/optimizer"
 	"github.com/buzzmean/veliq/core/profiles"
+	"github.com/buzzmean/veliq/core/routing"
 	"github.com/buzzmean/veliq/core/security"
 	"github.com/buzzmean/veliq/core/transport"
 	"github.com/buzzmean/veliq/internal/browserfixture"
@@ -39,6 +41,29 @@ import (
 	"time"
 	"unsafe"
 )
+
+// Production cleanup re-executes its own image with -owner-system-proxy.
+// Here that image is the Go test harness. Only the disposable test runner
+// delegates that exact worker invocation to the real service entry point.
+func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == "-owner-system-proxy" {
+		helper := os.Getenv("VELIQ_TEST_OWNER_WORKER")
+		if os.Getenv("GITHUB_ACTIONS") != "true" || !filepath.IsAbs(helper) {
+			os.Exit(2)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, helper, "-owner-system-proxy")
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			cancel()
+			os.Exit(1)
+		}
+		cancel()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
 
 // This test uses real Chrome, real HTTP/2+TLS, real authenticated relay and real
 // signed WinDivert packet reinjection on an isolated loopback target. It is not
@@ -67,6 +92,21 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 	}
 	defer f.Close()
 	f.PoisonTelegramDNS.Store(true)
+	chatGPTAlias := netip.MustParseAddr("192.0.2.87")
+	blockedAlias := netip.MustParseAddr("192.0.2.88")
+	youtubeAlias := netip.MustParseAddr("192.0.2.89")
+	const youtubeRuleID = "chrome-fixture-configured-youtube-directplus"
+	for host, addr := range map[string]netip.Addr{
+		"chatgpt.com": chatGPTAlias, "blocked.example": blockedAlias, "www.youtube.com": youtubeAlias,
+	} {
+		if err = f.SetDocumentationDNSAnswer(host, addr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A cold unknown origin must try and fail DIRECT before using the relay.
+	// Keep the documentation alias off the wire; the rule touches only the
+	// reserved test address and exact TCP port on the disposable runner.
+	blockChromeAcceptanceAlias(t, netip.AddrPortFrom(blockedAlias, f.Port()))
 	alternativeDNS := func(ctx context.Context, host string, open browserproxy.DNSOpen) (browserproxy.DNSAnswer, error) {
 		addresses, ttl, err := f.AlternativeDNS(ctx, host, open)
 		return browserproxy.DNSAnswer{Addresses: addresses, TTL: ttl, Source: "ISOLATED_RELAY_DOH", ObtainedAt: time.Now()}, err
@@ -84,7 +124,10 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 	}
 	defer func() { c.Close() }()
 	backend := wp.NewBrowserLoopbackFixture(files, c.Engine)
-	c.Backend = browserMTUFixture{backend}
+	c.Backend = browserMTUFixture{
+		WinDivertBackend: backend,
+		blockedAlias: netip.AddrPortFrom(blockedAlias, f.Port()), youtubeAlias: netip.AddrPortFrom(youtubeAlias, f.Port()), loopbackOrigin: f.Destination(),
+	}
 	c.BrowserResolver = f.Resolver
 	c.BrowserAlternativeDNS = alternativeDNS
 	c.BrowserProbeRoots = f.Roots
@@ -96,6 +139,7 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 	// IPC success only means a snapshot exists. A failed background inspection
 	// has no fingerprint/time and must never be adopted as a ready network.
 	// Allow one real 30-second producer cycle plus its 8-second query budget.
+	var network string
 	waitNetwork := func() error {
 		until := time.Now().Add(45 * time.Second)
 		var last any
@@ -104,6 +148,7 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 			last = value
 			if e == nil {
 				if n, ok := value.(*wp.NetworkContext); ok && n.Error == "" && n.Fingerprint != "" && !n.ObservedAt.IsZero() && time.Since(n.ObservedAt) <= 45*time.Second && len(n.VPN) == 0 && len(n.Conflicts) == 0 {
+					network = n.Fingerprint
 					return nil
 				}
 			}
@@ -144,7 +189,41 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	c.Engine.SetRelay("VPS-01", pool)
+	// A distinct controlled port forces a genuinely NEW connection without
+	// restarting Chrome, clearing user sockets or pretending H2 reuse is native.
+	freshOrigin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		f.Server.Config.Handler.ServeHTTP(w, r)
+	}))
+	freshOrigin.EnableHTTP2 = true
+	freshOrigin.TLS = f.Server.TLS.Clone()
+	freshOrigin.StartTLS()
+	defer freshOrigin.Close()
+	freshTarget := freshOrigin.Listener.Addr().(*net.TCPAddr).AddrPort()
+	ordinaryFixtureRelay := chromeAcceptanceRelayAlias{
+		Relay: pool, alias: netip.AddrPortFrom(blockedAlias, f.Port()), origin: f.Destination(), allowOrigin: true, fresh: freshTarget,
+	}
+	c.Engine.SetRelay("VPS-01", ordinaryFixtureRelay)
+	// The production forced-relay planner deliberately rejects loopback DNS
+	// answers. Expose a TEST-NET address, and translate only that exact tuple
+	// inside the test's authenticated relay adapter. No public socket is used.
+	seedExactChatGPTRelay := func() {
+		const id = "chrome-acceptance-exact"
+		address := server.Addr().String()
+		target := netip.AddrPortFrom(chatGPTAlias, f.Port())
+		c.Engine.SetExactRelay(id, address, chromeAcceptanceRelayAlias{
+			Relay: pool, alias: target, origin: f.Destination(),
+		})
+		now := time.Now()
+		for i := 4; i > 0; i-- {
+			c.Selector.Observe(optimizer.RouteMeasurement{
+				RouteID: id, RouteAddress: address, Network: network,
+				Available: true, ObservedAt: now.Add(-time.Duration(i) * time.Second),
+				RTT: 25 * time.Millisecond, Samples: 5, Stability: 1,
+			})
+		}
+	}
+	seedExactChatGPTRelay()
 	entries, _, err := localstrategy.PresetProfiles("youtube", chrome, false)
 	if err != nil {
 		t.Fatal(err)
@@ -160,6 +239,16 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := profiles.Profile{ID: "native-chrome-sites", Name: "Chrome isolated acceptance", Executables: []string{chrome}, Mode: profiles.DirectPlus, LocalStrategyID: selected, Custom: true}
+	if selected == "" {
+		t.Fatal("fixture YouTube disorder preset missing")
+	}
+	// This assertion tests native execution of a configured DIRECT+ strategy,
+	// not whether AUTO would promote this site on a user's real network.
+	p.Rules = []flowpolicy.Rule{{
+		ID: youtubeRuleID, Protocol: "tcp", Domains: []string{"www.youtube.com"}, CIDRs: []string{youtubeAlias.String() + "/32"},
+		Ports: []flowpolicy.PortRange{{First: f.Port(), Last: f.Port()}},
+		Action: flowpolicy.DirectPlus, Strategy: selected, Fallback: flowpolicy.FailBlock,
+	}}
 	put := func() {
 		raw, _ := json.Marshal(p)
 		if _, e := c.Handle(ctx, "profile.set", raw); e != nil {
@@ -318,16 +407,6 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 		sid, e := wp.ProcessUserSID(id)
 		return e == nil && sid == c.BrowserOwnerSID
 	}
-	// A distinct controlled port forces a genuinely NEW connection without
-	// restarting Chrome, clearing user sockets or pretending H2 reuse is native.
-	freshOrigin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		f.Server.Config.Handler.ServeHTTP(w, r)
-	}))
-	freshOrigin.EnableHTTP2 = true
-	freshOrigin.TLS = f.Server.TLS.Clone()
-	freshOrigin.StartTLS()
-	defer freshOrigin.Close()
 	var traceMu sync.Mutex
 	trace := []map[string]any{}
 	observer := func(phase string, tuple wp.Tuple, flags, addr byte) {
@@ -341,6 +420,7 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 	var nativeMain wp.ProcessIdentity
 	f.StageReady = func(stage int, call func(string, any) (json.RawMessage, error)) error {
 		if stage != 3 {
+			seedExactChatGPTRelay()
 			backend.TraceNativeFixture(observer)
 			if port := backend.NativeFixtureListenerPort(); !admitted[port] {
 				backend.AdmitNativeFixtureListener(t)
@@ -348,52 +428,88 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 			}
 		}
 		if stage == 2 {
-			port := freshOrigin.Listener.Addr().(*net.TCPAddr).Port
-			url := fmt.Sprintf("https://ordinary.example:%d/policy-probe?nonce=%s", port, f.Nonce)
-			quoted, _ := json.Marshal(url)
-			raw, err := call("Runtime.evaluate", map[string]any{"expression": "fetch(" + string(quoted) + ",{cache:'no-store'}).then(r=>r.text())", "awaitPromise": true, "returnByValue": true})
-			if err != nil {
-				return err
-			}
-			var result struct {
-				Result struct {
-					Value string `json:"value"`
-				} `json:"result"`
-			}
-			json.Unmarshal(raw, &result)
-			if result.Result.Value != f.Nonce+":PROXY" {
-				return fmt.Errorf("native PAC fresh HTTPS failed: %s", raw)
-			}
-			value, err := c.Handle(ctx, "browser.native.status", nil)
-			if err != nil {
-				return err
-			}
-			encoded, _ := json.Marshal(value)
-			var native struct {
-				Profiles []struct {
-					Opened uint64 `json:"opened"`
-					First  int64  `json:"enable_to_first_open_ms"`
-				} `json:"profiles"`
-				Records []struct {
-					Ingress  string `json:"ingress"`
-					Sent     uint64 `json:"sent_bytes"`
-					Received uint64 `json:"received_bytes"`
-				} `json:"records"`
-			}
-			json.Unmarshal(encoded, &native)
-			found := false
-			for _, r := range native.Records {
-				if r.Ingress == "PAC_NATIVE_UPSTREAM" && r.Sent > 0 && r.Received > 0 {
-					found = true
+			// A resolved ordinary loopback origin is deliberately delivered
+			// by local_direct, outside native delegation. Keep proving it
+			// reaches HTTPS, and separately require native evidence from a
+			// fresh origin that actually needs a relay.
+			fetchProbe := func(host string) error {
+				url := fmt.Sprintf("https://%s:%d/policy-probe?nonce=%s", host, freshTarget.Port(), f.Nonce)
+				quoted, _ := json.Marshal(url)
+				expression := "fetch(" + string(quoted) + ",{cache:'no-store'}).then(r=>r.text()).catch(e=>'FETCH_ERROR:'+String(e))"
+				raw, err := call("Runtime.evaluate", map[string]any{"expression": expression, "awaitPromise": true, "returnByValue": true})
+				if err != nil {
+					return fmt.Errorf("fresh HTTPS probe for %s: %w", host, err)
 				}
+				var result struct {
+					Result struct {
+						Value string `json:"value"`
+					} `json:"result"`
+				}
+				if err := json.Unmarshal(raw, &result); err != nil {
+					return fmt.Errorf("fresh HTTPS probe for %s returned unexpected CDP evidence: %w (%s)", host, err, raw)
+				}
+				if result.Result.Value != f.Nonce+":PROXY" {
+					return fmt.Errorf("fresh HTTPS probe for %s failed: %s", host, raw)
+				}
+				return nil
 			}
-			if !found || len(native.Profiles) != 1 || native.Profiles[0].Opened == 0 || native.Profiles[0].First < 0 {
-				return fmt.Errorf("HTTPS succeeded without native WinDivert upstream evidence: %s", encoded)
+			if err := fetchProbe("ordinary.example"); err != nil {
+				return err
+			}
+			const nativeHost = "web.telegram.org"
+			if err := fetchProbe(nativeHost); err != nil {
+				return err
+			}
+			var encoded []byte
+			proofDeadline := time.Now().Add(2 * time.Second)
+			for {
+				value, err := c.Handle(ctx, "browser.native.status", nil)
+				if err != nil {
+					return err
+				}
+				encoded, err = json.Marshal(value)
+				if err != nil {
+					return err
+				}
+				var native struct {
+					Profiles []struct {
+						Opened uint64 `json:"opened"`
+						First  int64  `json:"enable_to_first_open_ms"`
+					} `json:"profiles"`
+					Records []struct {
+						Ingress, Domain, Destination string
+						Policy                       flowpolicy.Result `json:"policy"`
+						Sent                         uint64            `json:"sent_bytes"`
+						Received                     uint64            `json:"received_bytes"`
+					} `json:"records"`
+				}
+				if err := json.Unmarshal(encoded, &native); err != nil {
+					return err
+				}
+				found := false
+				for _, r := range native.Records {
+					if r.Ingress == "PAC_NATIVE_UPSTREAM" && r.Domain == nativeHost && r.Destination == freshTarget.String() &&
+						r.Policy.Action == flowpolicy.RelayRequired && r.Policy.Fallback == flowpolicy.Required && r.Sent > 0 && r.Received > 0 {
+						found = true
+						break
+					}
+				}
+				if found && len(native.Profiles) == 1 && native.Profiles[0].Opened > 0 && native.Profiles[0].First >= 0 {
+					break
+				}
+				if time.Now().After(proofDeadline) {
+					return fmt.Errorf("fresh %s HTTPS succeeded without its native WinDivert upstream evidence: %s", nativeHost, encoded)
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(50 * time.Millisecond):
+				}
 			}
 			if nativeMain.PID == 0 || !wp.IsCurrent(nativeMain) {
 				return errors.New("running Chrome main PID/creation changed before native HTTPS proof")
 			}
-			t.Log("PAC_NATIVE_UPSTREAM: same running Chrome, new controlled HTTPS connection, actual native OPEN+bidirectional bytes; PAC guard unchanged")
+			t.Log("PAC_NATIVE_UPSTREAM: same running Chrome, new Telegram fixture connection, required relay with actual native OPEN+bidirectional bytes; PAC guard unchanged")
 		}
 		if stage != 3 {
 			return nil
@@ -488,11 +604,6 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 		}
 		t.Log("NATIVE_ENABLE_RUNNING_CHROME: PID/creation unchanged; owned PAC retained; native worker independently covered by TCP burst")
 
-		for _, enabled := range []string{`{"enabled":false}`, `{"enabled":true}`} {
-			if _, e := c.Handle(ctx, "optimize", []byte(enabled)); e != nil {
-				return e
-			}
-		}
 		return nil
 	}, func() error {
 		var e error
@@ -510,7 +621,10 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 			return err
 		}
 		backend = wp.NewBrowserLoopbackFixture(files, c.Engine)
-		c.Backend = browserMTUFixture{backend}
+		c.Backend = browserMTUFixture{
+		WinDivertBackend: backend,
+		blockedAlias: netip.AddrPortFrom(blockedAlias, f.Port()), youtubeAlias: netip.AddrPortFrom(youtubeAlias, f.Port()), loopbackOrigin: f.Destination(),
+	}
 		c.BrowserResolver = f.Resolver
 		c.BrowserAlternativeDNS = alternativeDNS
 		c.BrowserProbeRoots = f.Roots
@@ -520,11 +634,12 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 		if err = c.Local.Reload(localstrategy.Config{Version: 1, Enabled: true, User: entries}); err != nil {
 			return err
 		}
-		c.Engine.SetRelay("VPS-01", pool)
+		c.Engine.SetRelay("VPS-01", ordinaryFixtureRelay)
 		c.Start()
 		if err = waitNetwork(); err != nil {
 			return err
 		}
+		seedExactChatGPTRelay()
 		if err = c.RestoreBrowserTransport(); err != nil {
 			return err
 		}
@@ -589,10 +704,22 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 	for _, r := range append(earlier, later...) {
 		switch r.Domain {
 		case "web.telegram.org":
-			if r.Plan.Policy.Action != flowpolicy.RelayRequired || r.Plan.Policy.Fallback != flowpolicy.Required || r.Plan.Probe != "DNS_RELAY_HTTP_VERIFIED" || r.Plan.DNSRecovery == nil || !r.Plan.DNSRecovery.Verified || r.Plan.Destination != f.Destination() || r.Sent == 0 || r.Received == 0 {
-				t.Fatal("poisoned DNS recovery not proved", r)
+			// The separate same-PID native proof uses a second exact port.
+			// Audit both endpoints with the same fail-closed DNS/HTTPS
+			// requirements, but only the original can satisfy the matrix.
+			expected := f.Destination()
+			if r.Port == freshTarget.Port() {
+				expected = freshTarget
 			}
-			found[r.Domain] = true
+			if r.Port != expected.Port() || r.Plan.Destination != expected ||
+				r.Plan.Policy.Action != flowpolicy.RelayRequired || r.Plan.Policy.Fallback != flowpolicy.Required ||
+				r.Plan.Probe != "DNS_RELAY_HTTP_VERIFIED" || r.Plan.DNSRecovery == nil || !r.Plan.DNSRecovery.Verified ||
+				r.Plan.DNSRecovery.Destination != expected || r.Plan.HTTPStatus != http.StatusOK || r.Sent == 0 || r.Received == 0 {
+				t.Fatal("poisoned DNS recovery not proved for exact fixture endpoint", r)
+			}
+			if expected == f.Destination() {
+				found[r.Domain] = true
+			}
 		case "blocked.example":
 			// Unknown AUTO must be allowed to try DIRECT first. Speculative
 			// unconfirmed local attempts are NOT an OpenAI leak or HTTP PASS:
@@ -614,7 +741,7 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 			}
 			found[r.Domain] = true
 		case "www.youtube.com":
-			if r.Plan.Policy.Action != flowpolicy.DirectPlus || !r.DirectPlusApplied || r.Sent == 0 || r.Received == 0 {
+			if r.Plan.Policy.Action != flowpolicy.DirectPlus || r.Plan.Policy.RuleID != youtubeRuleID || !r.DirectPlusApplied || r.Sent == 0 || r.Received == 0 {
 				proof, _ := backend.DiagnosticsScoped(wp.EvidenceQuery{Destination: f.Destination().String()})
 				rawProof, _ := json.Marshal(proof)
 				t.Fatal("YouTube local route missing", r, string(rawProof))
@@ -652,6 +779,14 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 	if server.Metrics.TCPConnections.Load() < 2 || server.Metrics.RXBytes.Load() == 0 {
 		t.Fatal("real authenticated relay not used")
 	}
+	// Turning optimization off intentionally removes the owned PAC and stops
+	// its listener. Exercise the toggle after native and crash-recovery proof;
+	// it cannot be a precondition for tests that require the same owned PAC.
+	for _, enabled := range []string{`{"enabled":false}`, `{"enabled":true}`} {
+		if _, err := c.Handle(ctx, "optimize", []byte(enabled)); err != nil {
+			t.Fatalf("optimization %s after Chrome acceptance: %v", enabled, err)
+		}
+	}
 	t.Log("PASS: same Chrome simultaneous controlled HTTPS+HTTP2: protected RELAY_REQUIRED, YouTube native disorder with modified packets, ordinary DIRECT, blocked unknown -> real relay; no production VPS touched")
 }
 
@@ -661,9 +796,42 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 // the unchanged WinDivert engine still captures/reassembles/transforms every
 // packet, and acceptance requires its real modified-packet counters. No TLS
 // feature or cipher is disabled, and no production MTU/route is modified.
-type browserMTUFixture struct{ *wp.WinDivertBackend }
+type browserMTUFixture struct {
+	*wp.WinDivertBackend
+	blockedAlias, youtubeAlias, loopbackOrigin netip.AddrPort
+}
+
+// The rejected DIRECT probe still uses the firewalled TEST-NET tuple. For an
+// already authenticated RELAY_REQUIRED plan, only WinDivert's synthetic dial
+// must use the fixture carrier. The immutable callback still opens the exact
+// routed alias through the real authenticated relay; no policy is changed.
+func (b browserMTUFixture) OpenBrowserNativeTCP(ctx context.Context, id wp.ProcessIdentity, src, dst netip.AddrPort, d wp.Decision) (net.Conn, error) {
+	if b.blockedAlias.IsValid() && dst == b.blockedAlias && b.loopbackOrigin.Addr().IsLoopback() &&
+		b.loopbackOrigin.Port() == dst.Port() && d.OriginDomain == "blocked.example" &&
+		d.Policy.Action == flowpolicy.RelayRequired && d.Policy.Fallback == flowpolicy.Required && d.OpenDeferred != nil {
+		dst = b.loopbackOrigin
+	}
+	if d.OriginDomain == "www.youtube.com" && d.Policy.Action == flowpolicy.DirectPlus && d.OpenDeferred != nil {
+		dst = b.youtubeFixtureTarget(dst)
+	}
+	return b.WinDivertBackend.OpenBrowserNativeTCP(ctx, id, src, dst, d)
+}
+
+func (b browserMTUFixture) youtubeFixtureTarget(dst netip.AddrPort) netip.AddrPort {
+	if b.youtubeAlias.IsValid() && dst == b.youtubeAlias && b.loopbackOrigin.Addr().IsLoopback() && dst.Port() == b.loopbackOrigin.Port() {
+		return b.loopbackOrigin
+	}
+	return dst
+}
+
+func (b browserMTUFixture) BrowserTransformApplied(id wp.ProcessIdentity, src, dst netip.AddrPort) bool {
+	return b.WinDivertBackend.BrowserTransformApplied(id, src, b.youtubeFixtureTarget(dst))
+}
 
 func (b browserMTUFixture) OpenBrowserLocalTCP(ctx context.Context, id wp.ProcessIdentity, src, dst netip.AddrPort, d wp.Decision) (net.Conn, error) {
+	if d.OriginDomain == "www.youtube.com" && d.Policy.Action == flowpolicy.DirectPlus {
+		dst = b.youtubeFixtureTarget(dst)
+	}
 	c, e := b.WinDivertBackend.OpenBrowserLocalTCP(ctx, id, src, dst, d)
 	if e != nil {
 		return nil, e
@@ -825,4 +993,54 @@ func (p *browserEvidencePoll) finish() ([]browserproxy.Record, error) {
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+
+// chromeAcceptanceRelayAlias is linked only into the Windows test binary.
+type chromeAcceptanceRelayAlias struct {
+	routing.Relay
+	alias, origin netip.AddrPort
+	fresh         netip.AddrPort
+	allowOrigin   bool
+}
+
+func (r chromeAcceptanceRelayAlias) OpenDatagram(context.Context, netip.AddrPort) (routing.Datagram, error) {
+	return nil, errors.New("isolated Chrome relay fixture only accepts TCP")
+}
+
+func (r chromeAcceptanceRelayAlias) OpenTCP(ctx context.Context, dst netip.AddrPort) (net.Conn, error) {
+	if r.fresh.IsValid() && r.fresh.Addr().IsLoopback() && dst == r.fresh {
+		return r.Relay.OpenTCP(ctx, r.fresh)
+	}
+	if (dst != r.alias && !(r.allowOrigin && dst == r.origin)) || !r.origin.Addr().IsLoopback() || dst.Port() != r.origin.Port() {
+		return nil, errors.New("destination outside isolated Chrome relay fixture")
+	}
+	return r.Relay.OpenTCP(ctx, r.origin)
+}
+
+// Block only this fixture tuple for this executable, rather than modifying
+// default routing/firewall policy or relying on a public destination to fail.
+func blockChromeAcceptanceAlias(t *testing.T, alias netip.AddrPort) {
+	t.Helper()
+	if !netip.MustParsePrefix("192.0.2.0/24").Contains(alias.Addr()) || alias.Port() == 0 {
+		t.Fatal("only TEST-NET-1 is permitted for the fixture block")
+	}
+	// Go's test executable is in a temporary build path. Bind the rule to
+	// the fixture tuple, not that path, which WFP can reject as invalid.
+	name := fmt.Sprintf("'veliq-browser-test-outbound-%d-%d'", os.Getpid(), alias.Port())
+	run := func(script string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		return exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; "+script).CombinedOutput()
+	}
+	cleanup := "$rules=@(Get-NetFirewallRule -Name " + name + " -ErrorAction SilentlyContinue); if($rules.Count -gt 0){ $rules | Remove-NetFirewallRule }"
+	t.Cleanup(func() {
+		if out, err := run(cleanup); err != nil {
+			t.Errorf("remove exact fixture outbound block: %v %s", err, out)
+		}
+	})
+	args := fmt.Sprintf(" -RemoteAddress '%s' -RemotePort '%d'", alias.Addr(), alias.Port())
+	if out, err := run("New-NetFirewallRule -Name " + name + " -DisplayName " + name + " -Direction Outbound -Action Block -Protocol TCP" + args + " | Out-Null"); err != nil {
+		t.Fatalf("add exact fixture outbound block: %v %s", err, out)
+	}
 }

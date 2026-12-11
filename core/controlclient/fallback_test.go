@@ -144,14 +144,14 @@ func TestRaceUsesBackupForHungPrimaryAndClosesLoser(t *testing.T) {
 		<-seen
 		return winner, nil
 	}
+	if err := loserPeer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	got, err := raceControlPlaneTLS(ctx, dial, "tcp", "primary", "backup", time.Millisecond)
 	if err != nil || got != winner {
 		t.Fatalf("wrong winner: %v %v", got, err)
 	}
 	defer got.Close()
-	if err := loserPeer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := loserPeer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
 		t.Fatalf("losing socket not closed: %v", err)
 	}

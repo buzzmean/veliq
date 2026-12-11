@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/buzzmean/veliq/core/optimizer"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -60,6 +61,10 @@ func TestEdgeActualPolicyHTTPSOutageRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer fixture.Close()
+	alias := netip.MustParseAddr("192.0.2.90")
+	if err := fixture.SetDocumentationDNSAnswer("chatgpt.com", alias); err != nil {
+		t.Fatal(err)
+	}
 	self, err := wp.NewDiscovery().Lookup(uint32(os.Getpid()))
 	if err != nil {
 		t.Fatal(err)
@@ -140,7 +145,16 @@ func TestEdgeActualPolicyHTTPSOutageRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	c.Engine.SetRelay("VPS-01", pool)
+	attachRelay := func(c *Controller) {
+		c.Engine.SetRelay("VPS-01", pool)
+		addr := relayServer.Addr().String()
+		c.Engine.SetExactRelay("edge-fixture", addr, fixtureTCPRelay{pool, netip.AddrPortFrom(alias, fixture.Port()), fixture.Destination()})
+		now := time.Now()
+		for i := 4; i > 0; i-- {
+			c.Selector.Observe(optimizer.RouteMeasurement{RouteID: "edge-fixture", RouteAddress: addr, Network: "isolated-edge", Available: true, ObservedAt: now.Add(-time.Duration(i) * time.Second), RTT: 25 * time.Millisecond, Samples: 5, Stability: 1})
+		}
+	}
+	attachRelay(c)
 	helper := exec.CommandContext(ctx, helperPath, "-test.run=^TestChromeRecoveryChildProcess$", "-test.v=false")
 	helper.Env = append(os.Environ(), "VELIQ_TEST_RECOVERY_CHILD=1")
 	stdin, err := helper.StdinPipe()
@@ -234,7 +248,7 @@ func TestEdgeActualPolicyHTTPSOutageRestart(t *testing.T) {
 		return nil
 	}, func() error {
 		c = configure()
-		c.Engine.SetRelay("VPS-01", pool)
+		attachRelay(c)
 		if err := c.RestoreBrowserTransport(); err != nil {
 			return fmt.Errorf("restart RestoreBrowserTransport: %w", err)
 		}

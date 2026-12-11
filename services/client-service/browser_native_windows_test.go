@@ -171,7 +171,7 @@ func runNativeBrowserHotAttachFixture(t *testing.T, driver bool) {
 			}
 			c.BrowserOwnerSID = token.User.Sid.String()
 			c.customPath = filepath.Join(t.TempDir(), "profiles.json")
-			c.BrowserResolver = continuityResolver(t, [4]byte{127, 0, 0, 2})
+			c.BrowserResolver = continuityResolver(t, [4]byte{192, 0, 2, 91})
 			b := &nativeBackendFixture{}
 			b.ready = true
 			c.Backend = b
@@ -221,7 +221,7 @@ func runNativeBrowserHotAttachFixture(t *testing.T, driver bool) {
 				t.Fatal(e)
 			}
 			t.Cleanup(func() { pool.Close() })
-			c.Engine.SetRelay("VPS-01", pool)
+			c.Engine.SetRelay("VPS-01", fixtureTCPRelay{pool, netip.MustParseAddrPort(fmt.Sprintf("192.0.2.91:%d", port)), origin.Addr().(*net.TCPAddr).AddrPort()})
 			p := profiles.Profile{ID: "native-browser", Name: name, Executables: []string{executable}, Mode: profiles.Auto, BrowserTransport: "native", Custom: true, Rules: []flowpolicy.Rule{{ID: "native-fixture", Protocol: "tcp", Domains: []string{"native-browser.test"}, Action: flowpolicy.RelayRequired, RelayID: "VPS-01", Fallback: flowpolicy.Required}}}
 			raw, _ := json.Marshal(p)
 			if _, e = c.Handle(context.Background(), "profile.set", raw); e != nil {

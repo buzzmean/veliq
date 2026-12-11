@@ -78,6 +78,9 @@ jobs:
           $env:VELIQ_TEST_DRIVER_DIR=(Resolve-Path .e2e/windivert).Path
           go test -c -o .e2e/browser-recovery-acceptance.exe ./services/client-service/cmd/service
           if ($LASTEXITCODE) { throw "Recovery helper build failed" }
+          go build -o .e2e/browser-owner-worker.exe ./services/client-service/cmd/service
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:VELIQ_TEST_OWNER_WORKER=(Resolve-Path .e2e/browser-owner-worker.exe).Path
           $env:VELIQ_TEST_BROWSER_RECOVERY=(Resolve-Path .e2e/browser-recovery-acceptance.exe).Path
           go test -v -count=1 -timeout 180s ./platform/windows -run '^(TestNativeBrowserDriverHandshake|TestNativeFirewallCancelledQueryIsUnknown|TestChromeSitesNativeAcceptance|TestBrowserAliasCleanupBeforeFirstCapturedSYN)$' 2>&1 | Tee-Object chrome-native.log
           if ($LASTEXITCODE) { throw "Native Chrome regression failed: $LASTEXITCODE" }

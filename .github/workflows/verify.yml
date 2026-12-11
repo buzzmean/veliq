@@ -263,6 +263,9 @@ jobs:
         shell: powershell
       - run: |
           $env:VELIQ_TEST_DRIVER_DIR=(Resolve-Path .e2e/windivert).Path
+          go build -o .e2e/browser-owner-worker.exe ./services/client-service/cmd/service
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:VELIQ_TEST_OWNER_WORKER=(Resolve-Path .e2e/browser-owner-worker.exe).Path
           $env:VELIQ_TEST_BROWSER_RECOVERY=(Resolve-Path bin/windows-e2e/browser-recovery-acceptance.exe).Path
           go test -count=1 -timeout 30s -v ./platform/windows -run '^TestCS2AutoSignedDriverFlowTuple$|^TestSTUNSenderPreservesOriginalAndScopesShortPayload$'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
