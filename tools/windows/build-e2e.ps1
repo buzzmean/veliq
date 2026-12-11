@@ -1,7 +1,20 @@
 ﻿[CmdletBinding()]
 param([string]$Output=(Join-Path $PSScriptRoot '..\..\bin\windows-e2e'),
- [string]$DriverDirectory=(Join-Path $PSScriptRoot '..\..\.e2e\windivert'))
+ [string]$DriverDirectory=(Join-Path $PSScriptRoot '..\..\.e2e\windivert'),
+ [string]$ControlPlaneFallbackPrimary='',
+ [string]$ControlPlaneFallbackAddr='')
 $ErrorActionPreference='Stop'
+$fallbackFlags=''
+if([bool]$ControlPlaneFallbackPrimary -xor [bool]$ControlPlaneFallbackAddr){throw 'CONTROL_PLANE_FALLBACK_PAIR_REQUIRED'}
+if($ControlPlaneFallbackAddr){
+ $ipPattern='(?:[0-9]{1,3}\.){3}[0-9]{1,3}'
+ if($ControlPlaneFallbackPrimary -cnotmatch ('^https://'+$ipPattern+':[0-9]{1,5}/?$') -or $ControlPlaneFallbackAddr -cnotmatch ('^'+$ipPattern+':[0-9]{1,5}$')){throw 'CONTROL_PLANE_FALLBACK_ENDPOINT_INVALID'}
+ $primary=[Uri]$ControlPlaneFallbackPrimary
+ $backup=[Uri]('https://'+$ControlPlaneFallbackAddr)
+ if($primary.HostNameType -ne [UriHostNameType]::IPv4 -or $backup.HostNameType -ne [UriHostNameType]::IPv4 -or $primary.Port -le 0 -or $backup.Port -le 0 -or $primary.Authority -ceq $backup.Authority){throw 'CONTROL_PLANE_FALLBACK_ENDPOINT_INVALID'}
+ $module='github.com/buzzmean/veliq/services/client-service.'
+ $fallbackFlags=' -X '+$module+'releaseControlPlaneFallbackPrimary='+$ControlPlaneFallbackPrimary+' -X '+$module+'releaseControlPlaneFallbackAddr='+$ControlPlaneFallbackAddr
+}
 $root=(Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 New-Item -ItemType Directory -Force $Output|Out-Null
 $Output=(Resolve-Path $Output).Path
@@ -44,7 +57,12 @@ $release=Get-VeliqReleaseVersion $root
 $sequence=$release.Build
 & (Join-Path $PSScriptRoot 'service-version-resource.ps1') -Repository $root
 $ldflags='-X github.com/buzzmean/veliq/services/client-service.BuildSequence='+$sequence+' -X github.com/buzzmean/veliq/services/client-service.ReleaseVersion='+$release.Version
-foreach($name in $targets.Keys){& go build -trimpath -ldflags $ldflags -o (Join-Path $Output $name) $targets[$name];if($LASTEXITCODE){throw "Build failed: $name"}}
+foreach($name in $targets.Keys){
+ $flags=$ldflags
+ if($name -eq 'veliq-service.exe'){$flags+=$fallbackFlags}
+ & go build -trimpath -ldflags $flags -o (Join-Path $Output $name) $targets[$name]
+ if($LASTEXITCODE){throw "Build failed: $name"}
+}
  & go test -c -o (Join-Path $Output 'lease-acceptance.exe') ./tests/integration
  if($LASTEXITCODE){throw 'Lease acceptance build failed'}
  & go test -c -o (Join-Path $Output 'browser-recovery-acceptance.exe') ./services/client-service/cmd/service

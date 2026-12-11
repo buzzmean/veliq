@@ -5,6 +5,8 @@ param(
  [string]$ControlPlaneUrl='https://146.0.77.98:8443',
  [string]$ProbeTarget='146.0.77.98:40000',
  [string]$TCPProbeTarget='146.0.77.98:40000',
+ [string]$ControlPlaneFallbackPrimary='',
+ [string]$ControlPlaneFallbackAddr='',
  [string]$Compiler='',
  [string]$ExpectedCommit='',
  [string]$Output=(Join-Path $PSScriptRoot '..\..\bin\installer')
@@ -30,7 +32,7 @@ if(!$resolved){
 Assert-VeliqInnoCompiler $resolved
 . (Join-Path $PSScriptRoot 'activation-nuget.ps1')
 Initialize-ActivationNuGetSource
-& (Join-Path $PSScriptRoot 'build-e2e.ps1')
+& (Join-Path $PSScriptRoot 'build-e2e.ps1') -ControlPlaneFallbackPrimary $ControlPlaneFallbackPrimary -ControlPlaneFallbackAddr $ControlPlaneFallbackAddr
 & (Join-Path $PSScriptRoot 'build-desktop.ps1')
 $driver=Join-Path $repo '.e2e\windivert'
 if(!(Test-Path -LiteralPath $driver)){& (Join-Path $PSScriptRoot 'fetch-windivert.ps1')}
