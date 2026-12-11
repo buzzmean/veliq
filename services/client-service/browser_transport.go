@@ -446,6 +446,9 @@ func (c *Controller) browserPlan(ctx context.Context, q browserproxy.Request) (b
 		result = flowpolicy.Result{Action: flowpolicy.Direct, Fallback: flowpolicy.FailOpen, Source: "profile_direct", Reason: "ordinary origin in DIRECT profile"}
 	}
 	plan := browserproxy.Plan{DirectCandidates: candidates, RelayCandidates: relayCandidates, Network: current.network, Enabled: current.enabled, Policy: result, Destination: dest, Probe: "NOT_PROBED"}
+	if recovered, handled, err := c.recoverBrowserRelayDNSLoopback(ctx, q, current, plan); handled {
+		return recovered, err
+	}
 	if !current.routingDisabled && routing.LocalDestination(dest.Addr()) && !q.HintOnly && !q.OriginAmbiguous {
 		plan.Policy = flowpolicy.Result{Action: flowpolicy.Direct, Source: "local_direct", Fallback: flowpolicy.FailBlock}
 		plan.DirectCandidates = []netip.AddrPort{dest}

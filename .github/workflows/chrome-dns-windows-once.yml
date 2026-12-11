@@ -1,0 +1,37 @@
+name: VELIQ 878 Chrome DNS one-off
+on:
+  push:
+    branches:
+      - 'test/veliq-878-chrome-dns-once-20261211'
+permissions:
+  contents: read
+jobs:
+  chrome-windows:
+    name: Chrome native acceptance (one test)
+    runs-on: windows-latest
+    timeout-minutes: 8
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+      - run: ./tools/windows/fetch-windivert.ps1
+      - name: Warm up Windows network providers
+        shell: powershell
+        run: ./tests/windows-tools/network-provider-warmup.ps1
+      - name: Run TestChromeSitesNativeAcceptance once
+        run: |
+          $env:VELIQ_TEST_DRIVER_DIR = (Resolve-Path .e2e/windivert).Path
+          go test -c -o .e2e/browser-recovery-acceptance.exe ./services/client-service/cmd/service
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:VELIQ_TEST_BROWSER_RECOVERY = (Resolve-Path .e2e/browser-recovery-acceptance.exe).Path
+          go test -v -count=1 -timeout 180s ./platform/windows -run '^TestChromeSitesNativeAcceptance$' 2>&1 | Tee-Object chrome-dns-native.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Select-String -Quiet -Path chrome-dns-native.log -Pattern '^--- PASS: TestChromeSitesNativeAcceptance\s')) {
+            throw 'Chrome acceptance test was not executed successfully.'
+          }
