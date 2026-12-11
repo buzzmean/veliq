@@ -80,7 +80,7 @@ func TestChromeSitesNativeAcceptance(t *testing.T) {
 	}
 	// A cold unknown origin must try and fail DIRECT before using the relay.
 	// Keep the documentation alias off the wire; the rule touches only the
-	// reserved test address, exact TCP port and this disposable test process.
+	// reserved test address and exact TCP port on the disposable runner.
 	blockChromeAcceptanceAlias(t, netip.AddrPortFrom(blockedAlias, f.Port()))
 	alternativeDNS := func(ctx context.Context, host string, open browserproxy.DNSOpen) (browserproxy.DNSAnswer, error) {
 		addresses, ttl, err := f.AlternativeDNS(ctx, host, open)
@@ -895,24 +895,21 @@ func blockChromeAcceptanceAlias(t *testing.T, alias netip.AddrPort) {
 	if !netip.MustParsePrefix("192.0.2.0/24").Contains(alias.Addr()) || alias.Port() == 0 {
 		t.Fatal("only TEST-NET-1 is permitted for the fixture block")
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	singleQuoted := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-	name := singleQuoted(fmt.Sprintf("veliq-browser-test-outbound-%d-%d", os.Getpid(), alias.Port()))
+	// Go's test executable is in a temporary build path. Bind the rule to
+	// the fixture tuple, not that path, which WFP can reject as invalid.
+	name := fmt.Sprintf("'veliq-browser-test-outbound-%d-%d'", os.Getpid(), alias.Port())
 	run := func(script string) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		return exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; "+script).CombinedOutput()
 	}
-	cleanup := "Get-NetFirewallRule -Name " + name + " -ErrorAction SilentlyContinue | Remove-NetFirewallRule"
+	cleanup := "$rules=@(Get-NetFirewallRule -Name " + name + " -ErrorAction SilentlyContinue); if($rules.Count -gt 0){ $rules | Remove-NetFirewallRule }"
 	t.Cleanup(func() {
 		if out, err := run(cleanup); err != nil {
 			t.Errorf("remove exact fixture outbound block: %v %s", err, out)
 		}
 	})
-	args := fmt.Sprintf(" -Program %s -RemoteAddress %s -RemotePort %d", singleQuoted(exe), alias.Addr(), alias.Port())
+	args := fmt.Sprintf(" -RemoteAddress '%s' -RemotePort '%d'", alias.Addr(), alias.Port())
 	if out, err := run("New-NetFirewallRule -Name " + name + " -DisplayName " + name + " -Direction Outbound -Action Block -Protocol TCP" + args + " | Out-Null"); err != nil {
 		t.Fatalf("add exact fixture outbound block: %v %s", err, out)
 	}
