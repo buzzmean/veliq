@@ -1069,7 +1069,7 @@ func (c *Controller) handleRequest(ctx context.Context, method string, raw json.
 		return c.Snapshot(), nil
 	case "diagnostics.status":
 		if d := c.diagnostics.Load(); d != nil {
-			return d.status.Load(), nil
+			return d.localStatus(), nil
 		}
 		return diagnosticStatus{Storage: "NOT_CONFIGURED"}, nil
 	case "flight.status":

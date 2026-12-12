@@ -49,6 +49,7 @@ func (c *Controller) observeProxyDiagnostic(r browserproxy.Record) {
 	default:
 		return
 	}
+	d.proxyFailures.observe(r)
 	e := d.event("OWNER_PROXY", "PROXY_EXCHANGE", "observed", r.Result)
 	if r.ErrorCode != "" {
 		e.Code = r.ErrorCode
@@ -87,6 +88,7 @@ type diagnosticUpload struct {
 	reply   chan clubhealth.Batch
 }
 type diagnosticStatus struct {
+	ProxyFailures map[string]uint64 `json:"proxy_failures,omitempty"`
 	PC            string                  `json:"pc"`
 	Version       string                  `json:"version"`
 	Pending       int                     `json:"pending"`
@@ -97,6 +99,7 @@ type diagnosticStatus struct {
 	Events        []clubhealth.Diagnostic `json:"events"`
 }
 type persistentDiagnostics struct {
+	proxyFailures proxyEvidence
 	smart      *smartClientFilter
 	flight     atomic.Pointer[flightRecorderRuntime]
 	repeatMu   sync.Mutex
