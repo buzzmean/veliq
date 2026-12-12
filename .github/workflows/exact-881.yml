@@ -1,7 +1,7 @@
-name: Exact 881 offline Setup
+name: Exact 881 offline rollback
 on:
   push:
-    branches: [ci/exact-881-20261212]
+    branches: [ci/rollback-881-20261212]
     paths: ['.github/workflows/exact-881.yml', '.github/exact881/**']
 permissions:
   contents: read
@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [fresh, upgrade]
+        scenario: [upgrade]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -64,5 +64,5 @@ jobs:
             throw 'ISOLATED_TEST_FAILED'
           }
           $checks=@('ISOLATED','EXACT881','RECOVERY','REMOVED')
-          if($env:SCENARIO -eq 'upgrade'){$checks+=@('BASE876','SYSTEM_UPDATE','BACKGROUND_UPDATE')}
+          if($env:SCENARIO -eq 'upgrade'){$checks+=@('BASE876','FAILURE','ROLLBACK')}
           foreach($check in $checks){if(!$ok.ContainsKey($check)){throw "MISSING_$check"}}

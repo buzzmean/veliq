@@ -68,15 +68,51 @@ function Assert-InstalledCandidate {
  Write-Output ('CONFIG_FALLBACK_'+$fallback)
  foreach($name in 'identity.json','device.pem','probe.token'){if(Test-Path (Join-Path $installed $name)){throw 'UNEXPECTED_ENROLLMENT'}}
 }
-if($env:SCENARIO -eq 'upgrade'){
- Invoke-OwnedInstaller $old 'base876'
- Assert-OwnedRecoveryPolicy $installed
- if((Invoke-ServiceIPC 'status').version -cne '0.3.876'){throw 'OLD_IPC'}
- Write-Output 'BETA_BASE876_PASS installed'
-@@SYSTEM_UPDATE@@
-}else{
- Invoke-OwnedInstaller $setup 'fresh881'
+Invoke-OwnedInstaller $old 'base876'
+Assert-OwnedRecoveryPolicy $installed
+$before=Invoke-ServiceIPC 'status'
+if($before.version -cne '0.3.876'){throw 'OLD_IPC'}
+$baseline=Get-CimInstance Win32_Service -Filter "Name='VELIQ'"
+if($baseline.State -ne 'Running' -or $baseline.StartMode -ne 'Auto'){throw 'BASE_NOT_AUTO'}
+$preserved=@{}
+foreach($path in @($svcFile,$guiFile,(Join-Path $app 'package.json'),(Join-Path $installed 'service.json'),(Join-Path $installed 'ipc.token'),(Join-Path $installed 'ca.pem'))){
+ $preserved[$path]=(Get-FileHash -LiteralPath $path).Hash
 }
+$logDir=Join-Path $env:ProgramData 'VELIQ-Setup/Logs'
+$prior=@(Get-ChildItem $logDir -Filter '*.jsonl'|ForEach-Object {$_.FullName})
+$size=(Get-Item (Join-Path $base 'veliq-service.exe')).Length
+if((Get-Item $svcFile).Length -eq $size){throw 'SIZE_TRIGGER_AMBIGUOUS'}
+Write-Output 'BETA_BASE876_PASS installed'
+Assert-Isolated
+Add-Type -Path (Join-Path $PSScriptRoot '../../.github/exact881/StartupFault.cs')
+$fault=New-Object StartupFault
+$fault.Begin($svcFile,(Join-Path $installed 'service.json'),$size,$svcHash)
+Start-Sleep -Milliseconds 250
+if(!$fault.Started){throw 'FAULT_NOT_READY'}
+try{
+ Invoke-OwnedInstaller $setup 'service-start-failure' -ExpectedExit 1 -UpdateMode
+}finally{
+ $fault.Cancel=$true
+ Write-Host ('FAULT_RESULT='+$fault.Result+' BINARY_MATCH='+$fault.Matched)
+}
+if(!$fault.Matched -or $fault.Result -cne 'STOPPED_1'){throw 'FAULT_NOT_PROVEN'}
+Write-Output 'BETA_FAILURE_PASS exit 1 SCM stopped error 1'
+$logs=@(Get-ChildItem $logDir -Filter '*.jsonl'|Where-Object {$_.FullName -notin $prior})
+if($logs.Count -ne 1){throw 'LOG_AMBIGUOUS'}
+$events=@(Get-Content -LiteralPath $logs[0].FullName | ForEach-Object {$_|ConvertFrom-Json})
+$failed=@($events|Where-Object {$_.stage -eq 'SERVICE_UPDATE_ERROR' -and $_.evidence.binary_replaced -and $_.evidence.scm_state -eq 'Stopped' -and $_.evidence.scm_exit_code -eq 1})
+$rolled=@($events|Where-Object {$_.stage -eq 'TRANSACTION_ROLLED_BACK' -and $_.evidence.payload_restored -and $_.evidence.service_restored})
+if($failed.Count -ne 1 -or $rolled.Count -ne 1 -or $events.IndexOf($failed[0]) -ge $events.IndexOf($rolled[0])){throw 'ROLLBACK_EVIDENCE_INCOMPLETE'}
+if(Test-Path (Join-Path $app 'install-success.json')){throw 'FALSE_SUCCESS'}
+foreach($path in $preserved.Keys){Assert-Hash $path $preserved[$path]}
+$after=Get-CimInstance Win32_Service -Filter "Name='VELIQ'"
+if($after.State -ne 'Running' -or $after.StartMode -ne 'Auto' -or $after.ProcessId -eq $baseline.ProcessId -or $after.PathName -ine $baseline.PathName){throw 'OLD_SERVICE_NOT_RESTORED'}
+Assert-OwnedRecoveryPolicy $installed
+$restored=Invoke-ServiceIPC 'status'
+if($restored.version -cne '0.3.876' -or $restored.build -cne $before.build){throw 'RESTORED_IPC_MISMATCH'}
+Assert-Isolated
+Write-Output 'BETA_ROLLBACK_PASS six hashes old IPC SCM automatic'
+Invoke-OwnedInstaller $setup 'retry881' -UpdateMode
 Assert-Isolated
 Assert-InstalledCandidate
 Write-Output 'BETA_EXACT881_PASS hashes IPC SCM owner no enrollment'

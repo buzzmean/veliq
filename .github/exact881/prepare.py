@@ -67,7 +67,6 @@ src=Path(".github/exact881/hosted.ps1.in").read_text()
 for symbol,fragment in {
     **{k:sums[n] for n,k in binaries.items()},
     "HELPERS":part(13,20)+part(23,145),
-    "SYSTEM_UPDATE":part(368,415),
     "REMOVE":part(416,420),
 }.items():
     check(src.count("@@"+symbol+"@@")==1)

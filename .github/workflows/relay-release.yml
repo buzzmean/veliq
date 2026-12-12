@@ -1,7 +1,7 @@
 name: Relay release and route test
 on:
   push:
-    branches-ignore: ['ci/exact-881-20261212']
+    branches-ignore: ['ci/rollback-881-20261212']
   pull_request:
   workflow_dispatch:
 permissions:
