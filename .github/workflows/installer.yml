@@ -19,7 +19,9 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference='Stop'
-          & .\tools\windows\build-e2e.ps1
+          . .\tools\windows\release-fallback.ps1
+          $pair=Get-VeliqReleaseFallback
+          & .\tools\windows\build-e2e.ps1 -ControlPlaneFallbackPrimary $pair.Primary -ControlPlaneFallbackAddr $pair.Address
           & .\tools\windows\build-desktop.ps1
           if (!(Test-Path '.e2e\windivert')) { & .\tools\windows\fetch-windivert.ps1 }
           & dotnet test tests/desktop/Veliq.Client.Tests.csproj --nologo

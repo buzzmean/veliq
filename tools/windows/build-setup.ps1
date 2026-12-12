@@ -32,6 +32,12 @@ if(!$resolved){
 Assert-VeliqInnoCompiler $resolved
 . (Join-Path $PSScriptRoot 'activation-nuget.ps1')
 Initialize-ActivationNuGetSource
+. (Join-Path $PSScriptRoot 'release-fallback.ps1')
+$pair=Get-VeliqReleaseFallback
+if($ControlPlaneUrl.TrimEnd('/') -ceq $pair.Primary -and !$ControlPlaneFallbackPrimary -and !$ControlPlaneFallbackAddr){
+ $ControlPlaneFallbackPrimary=$pair.Primary
+ $ControlPlaneFallbackAddr=$pair.Address
+}
 & (Join-Path $PSScriptRoot 'build-e2e.ps1') -ControlPlaneFallbackPrimary $ControlPlaneFallbackPrimary -ControlPlaneFallbackAddr $ControlPlaneFallbackAddr
 & (Join-Path $PSScriptRoot 'build-desktop.ps1')
 $driver=Join-Path $repo '.e2e\windivert'

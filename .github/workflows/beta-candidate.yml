@@ -108,13 +108,13 @@ jobs:
         env:
           EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          & ./tools/windows/package-r1-service.ps1 -ExpectedCommit $env:EXPECTED_COMMIT -OutputDirectory (Join-Path $PWD 'bin/beta-service-ps51')
+          & ./tools/windows/package-r1-service.ps1 -ReleaseFallback -ExpectedCommit $env:EXPECTED_COMMIT -OutputDirectory (Join-Path $PWD 'bin/beta-service-ps51')
       - name: Verify service parity and assemble unapproved candidate (PowerShell 7)
         shell: pwsh
         env:
           EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          & ./tools/windows/package-r1-service.ps1 -ExpectedCommit $env:EXPECTED_COMMIT -OutputDirectory (Join-Path $PWD 'bin/beta-service-ps7')
+          & ./tools/windows/package-r1-service.ps1 -ReleaseFallback -ExpectedCommit $env:EXPECTED_COMMIT -OutputDirectory (Join-Path $PWD 'bin/beta-service-ps7')
           $a=(Get-FileHash bin/beta-service-ps51/veliq-service.exe -Algorithm SHA256).Hash
           $b=(Get-FileHash bin/beta-service-ps7/veliq-service.exe -Algorithm SHA256).Hash
           if ($a -cne $b) { throw 'BETA_SERVICE_PARITY_FAILED' }
@@ -216,11 +216,24 @@ jobs:
           $pem='-----BEGIN CERTIFICATE-----'+"`n"+[Convert]::ToBase64String($der)+"`n"+'-----END CERTIFICATE-----'+"`n"
           [IO.File]::WriteAllText((Join-Path $trust 'ca.pem'),$pem,[Text.UTF8Encoding]::new($false))
           $compiler=Join-Path $env:RUNNER_TEMP 'veliq-inno-6.4.3/ISCC.exe'
-          & ./installer/build.ps1 -PublicTrustDirectory $trust -ControlPlaneUrl 'https://146.0.77.98:8443' -ProbeTarget '146.0.77.98:40000' -TCPProbeTarget '146.0.77.98:40000' -Compiler $compiler -Output (Join-Path $PWD 'bin/beta-candidate-setup')
+          . ./tools/windows/release-fallback.ps1
+          $pair=Get-VeliqReleaseFallback
+          & ./installer/build.ps1 -PublicTrustDirectory $trust -ControlPlaneUrl $pair.Primary -ProbeTarget '146.0.77.98:40000' -TCPProbeTarget '146.0.77.98:40000' -Compiler $compiler -Output (Join-Path $PWD 'bin/beta-candidate-setup')
           Copy-Item bin/beta-candidate-setup/output/VELIQ-Setup.exe bin/beta-kit/
+          Copy-Item bin/beta-candidate-setup/output/versions.json bin/beta-kit/
+          $receipt=Get-Content -Raw bin/beta-kit/versions.json | ConvertFrom-Json
+          $names=@('VELIQ.exe','VELIQ-Setup.exe','veliq-service.exe')
+          if($receipt.commit -cne $env:EXPECTED_COMMIT -or $receipt.version -cne (Get-Content -Raw VERSION).Trim() -or @($receipt.files).Count -ne 3){throw 'BETA_VERSION_RECEIPT_INVALID'}
+          foreach($name in $names){
+            $entry=@($receipt.files|Where-Object {$_.File -ceq $name})
+            if($entry.Count -ne 1 -or $entry[0].SHA256 -ine (Get-FileHash -LiteralPath "bin/beta-kit/$name" -Algorithm SHA256).Hash){throw 'BETA_RECEIPT_HASH_MISMATCH'}
+          }
+          Write-Host 'BETA_VERSION_RECEIPT_PASS'
           $manifest=Get-Content -Raw bin/beta-kit/candidate.json | ConvertFrom-Json -AsHashtable
           if ($manifest.source_commit -cne $env:EXPECTED_COMMIT) { throw 'BETA_SETUP_SOURCE_MISMATCH' }
           $setupHash=(Get-FileHash bin/beta-kit/VELIQ-Setup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($receipt.build -ne $manifest.build_sequence){throw 'BETA_BUILD_RECEIPT_MISMATCH'}
+          $manifest.files+=@{path='versions.json';sha256=(Get-FileHash bin/beta-kit/versions.json -Algorithm SHA256).Hash.ToLowerInvariant()}
           $manifest.kind='installer-and-update-kit'
           $manifest.public_ca_der_sha256=$caPin
           $manifest.public_ca_source_release='v0.3.577'

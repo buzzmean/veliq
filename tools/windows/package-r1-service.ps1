@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory=$true)]
     [ValidatePattern('^[0-9a-f]{40}$')]
     [string]$ExpectedCommit,
+    [switch]$ReleaseFallback,
     [string]$OutputDirectory=(Join-Path $PSScriptRoot '..\..\bin\r1-service')
 )
 $ErrorActionPreference='Stop'
@@ -54,8 +55,15 @@ try {
 
     $executable=Join-Path $payload 'veliq-service.exe'
     $ldflags='-X github.com/buzzmean/veliq/services/client-service.BuildSequence='+$sequence+' -X github.com/buzzmean/veliq/services/client-service.ReleaseVersion='+$release.Version
+    if ($ReleaseFallback) {
+        . (Join-Path $PSScriptRoot 'release-fallback.ps1')
+        $pair=Get-VeliqReleaseFallback
+        $module='github.com/buzzmean/veliq/services/client-service.'
+        $ldflags+=' -X '+$module+'releaseControlPlaneFallbackPrimary='+$pair.Primary+' -X '+$module+'releaseControlPlaneFallbackAddr='+$pair.Address
+    }
     & go build -trimpath -buildvcs=true -ldflags $ldflags -o $executable ./services/client-service/cmd/service
     if ($LASTEXITCODE -ne 0) { throw 'R1_PACKAGE_SERVICE_BUILD_FAILED' }
+    if ($ReleaseFallback) { Assert-VeliqReleaseFallback $executable $pair.Primary }
     # Inspect PE build metadata without executing the service entry point.
     $buildInfo=@(& go version -m $executable)
     if ($LASTEXITCODE -ne 0) { throw 'R1_PACKAGE_BUILD_METADATA_FAILED' }
