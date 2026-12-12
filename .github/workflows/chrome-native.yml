@@ -1,6 +1,7 @@
 name: Chrome policy native
 on:
   push:
+    branches-ignore: ['ci/880-dns-public-20261212']
     paths:
       - '.github/workflows/chrome-native.yml'
       - 'apps/desktop/Chrome*.cs'

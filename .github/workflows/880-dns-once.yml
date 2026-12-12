@@ -1,0 +1,84 @@
+name: VELIQ 880 isolated DNS checks
+on:
+  push:
+    branches: ['ci/880-dns-public-20261212']
+    paths: ['.github/workflows/880-dns-once.yml']
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: f225559fba316d7bf6b6cbc2c998c4ee81100f41
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.25.14'
+          cache: false
+      - name: Verify reviewed tree
+        working-directory: source
+        shell: pwsh
+        run: |
+          if ((git rev-parse 'HEAD^{tree}') -ne 'ef990cba9c775a1830e0dc2c8f9db81c08ba34c6') {throw 'Unexpected tree'}
+          if ((Get-Content VERSION -Raw).Trim() -ne '0.3.880') {throw 'Unexpected version'}
+      - name: Check every selected Windows test
+        working-directory: source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = @(
+            'TestRelayDNSFailureDuringWarzone'
+            'TestRelayDNSCooldownScope'
+            'TestProxyFilterAcrossApplications'
+            'TestProxyLocalEvidence'
+            'TestProxyEvidenceBeforeJournal'
+            'TestWarzoneDoHDeadlineRetry'
+            'TestWarzoneDoHOpenBounded'
+            'TestWarzoneRetryBeforeFirstWrite'
+            'TestWarzoneFailureKeepsConcurrentTransfer'
+            'TestWarzoneNoRetryForOwnerOrQuota'
+            'TestWarzoneSilentOriginReleasesOnlyItsFlow'
+            'TestWarzoneFirstReplyDisarmsTimeout'
+            'TestAntiCheatRecoveryAfterFailedResume'
+            'TestProxyPriorityBrowser'
+            'TestInstagramCONNECTWithFailedSystemDNS'
+            'TestYouTubeLoginCONNECTWithFailedSystemDNS'
+            'TestAntiCheatChatGPTUsesRelayWithCaptureStopped'
+            'TestForceRelayDNSFailureStaysClosed'
+            'TestProxyPrioritySystemOwner'
+            'TestForceRelayHTTP429NextConnection'
+            'TestForceRelayCONNECTFallbackOnOpenFailure'
+            'TestWarzoneTLSUsesExactEngineRelay'
+            'TestWarzoneRejectsForeignOrNonTLS'
+            'TestWarzoneWorkerPanicRestoresHosts'
+            'TestWarzonePrimaryFailureRestoresHosts'
+            'TestWarzoneHostsLifecycle'
+            'TestWarzoneFailedPrimaryUsesHealthyRelayForDNSAndOrigin'
+            'TestWarzoneHostsRetriesSharingViolation'
+            'TestBlockedPlanFailureKey'
+            'TestAntiCheatUnloadKeepsProxy'
+            'TestAntiCheatRepeatedWarzonePoll'
+            'TestAntiCheatIPCWhileCaptureStopHangs'
+            'TestPersistentOwnerIPCReadInClubMode'
+          )
+          $pattern = '^(' + ($expected -join '|') + ')$'
+          $results = & go test -mod=readonly -p 1 -count=1 -timeout=5m -json -run $pattern ./core/browserproxy ./services/client-service 2>$null
+          $exit = $LASTEXITCODE
+          $events = @($results | ForEach-Object { $_ | ConvertFrom-Json -AsHashtable })
+          $bad = @($events | Where-Object { $_.Action -in 'fail','skip' })
+          $passed = @($events | Where-Object { $_.Action -eq 'pass' } | ForEach-Object { $_.Test })
+          foreach ($case in $expected) {
+            if ($case -cnotin $passed) {Write-Host "Missing PASS $case"}
+          }
+          $missing = @($expected | Where-Object { $_ -cnotin $passed })
+          if ($exit -ne 0 -or $bad.Count -or $missing.Count) {throw 'Incomplete or failed test run'}
+          Write-Host "PASS $($expected.Count) top-level tests, no skips"
