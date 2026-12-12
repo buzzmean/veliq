@@ -35,7 +35,7 @@ internal sealed class EdgeRoutingRecovery : IDisposable {
   stderr=DrainAsync(process.StandardError);
   using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);timeout.CancelAfter(TimeSpan.FromSeconds(8));
   var first=await ReadAsync(timeout.Token);
-  if(!first.TryGetProperty("address",out var address)||!IPEndPoint.TryParse(address.GetString(),out var local)||!IPAddress.Loopback.Equals(local.Address)||local.Port==0)throw new InvalidOperationException("Invalid Edge recovery listener acknowledgement");
+  if(RecoveryListener.Parse(first) is not {} local)throw new InvalidOperationException("Invalid Edge recovery listener acknowledgement");
   if(!first.TryGetProperty("metadata_token",out var token)||token.GetString() is not string secret||secret.Length!=64)throw new InvalidOperationException("Invalid recovery metadata acknowledgement");
   metadataToken=secret;Address=local.ToString();
   if(saved is {} existing)await ConfigureAsync(existing.Settings,ct);
