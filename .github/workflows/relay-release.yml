@@ -1,5 +1,9 @@
 name: Relay release and route test
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches-ignore: ['ci/880-win-isolated-20261212', 'ci/880-dns-setup-20261212']
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
