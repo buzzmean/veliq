@@ -79,6 +79,7 @@ jobs:
           & ./tests/windows-tools/beta-runtime-evidence-checks.ps1
           & ./tests/windows-tools/installer-safety-checks.ps1
           & ./tests/windows-tools/installer-scope-checks.ps1
+          & ./tests/windows-tools/installer-uninstall-snapshot-checks.ps1
           & ./tests/windows-tools/installer-transaction-files-checks.ps1
           & ./tests/windows-tools/installer-package-checks.ps1
           & ./tests/windows-tools/diagnostic-journal-checks.ps1
@@ -90,6 +91,7 @@ jobs:
           & ./tests/windows-tools/beta-runtime-evidence-checks.ps1
           & ./tests/windows-tools/installer-safety-checks.ps1
           & ./tests/windows-tools/installer-scope-checks.ps1
+          & ./tests/windows-tools/installer-uninstall-snapshot-checks.ps1
           & ./tests/windows-tools/installer-transaction-files-checks.ps1
           & ./tests/windows-tools/installer-package-checks.ps1
           & ./tests/windows-tools/diagnostic-journal-checks.ps1
@@ -176,6 +178,7 @@ jobs:
       - name: Actual Setup lifecycle (PowerShell 5.1)
         shell: powershell
         env:
+          VELIQ_TEST_UNINSTALL_SLOT: '000'
           VELIQ_BETA_INSTALL_SMOKE: '1'
           EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
@@ -188,6 +191,7 @@ jobs:
       - name: Actual Setup lifecycle (PowerShell 7)
         shell: pwsh
         env:
+          VELIQ_TEST_UNINSTALL_SLOT: '001'
           VELIQ_BETA_INSTALL_SMOKE: '1'
           EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |

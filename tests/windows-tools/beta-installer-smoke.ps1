@@ -74,12 +74,12 @@ function Invoke-OwnedInstaller([string]$Path,[string]$Stage,[int]$ExpectedExit=0
   } -ArgumentList $log,$LateGuiPath,$LateGuiArguments,$LateGuiReady
  }
  Write-Output ('BETA_INSTALLER_START stage='+$Stage)
- if([IO.Path]::GetFileName($Path) -eq 'unins000.exe'){
+ if([IO.Path]::GetFileName($Path) -match '^unins[0-9]{3}\.exe$'){
   # Read-only diagnostics for a refusal, without registry values or user paths.
   $helper=Join-Path $app 'installer/install-safety.ps1'
   $probeCommand='. '''+$helper+'''; try { Assert-VeliqInstallPreflight '''+$app+'''; Write-Output "BETA_UNINSTALL_PREFLIGHT_PASS" } catch { Write-Output ("BETA_UNINSTALL_PREFLIGHT_FAILURE type="+$_.Exception.GetType().Name+" line="+$_.InvocationInfo.ScriptLineNumber); if($_.Exception.Message -cmatch "^[A-Z][A-Z0-9_]{3,80}$"){Write-Output $_.Exception.Message}; exit 1 }'
   & (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probeCommand)))
-  foreach($file in @(Get-ChildItem -LiteralPath $app -Recurse -File | Where-Object {$_.Name -notmatch '^unins000\.'})){
+  foreach($file in @(Get-ChildItem -LiteralPath $app -Recurse -File | Where-Object {$_.Name -notmatch '^unins[0-9]{3}\.'})){
    try{$handle=[IO.File]::Open($file.FullName,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None);$handle.Dispose()}
    catch{Write-Output ('BETA_UNINSTALL_LOCKED '+$file.FullName.Substring($app.Length+1))}
   }
@@ -99,7 +99,7 @@ function Invoke-OwnedInstaller([string]$Path,[string]$Stage,[int]$ExpectedExit=0
     $directory=$Matches[1];$clone=Join-Path $directory '_unins.tmp'
     if(Test-Path -LiteralPath $clone){
      $metadata=Read-VeliqFileVersion $clone
-     $same=(Get-FileHash -LiteralPath $clone).Hash -ceq (Get-FileHash -LiteralPath (Join-Path $app 'unins000.exe')).Hash
+     $same=(Get-FileHash -LiteralPath $clone).Hash -ceq (Get-FileHash -LiteralPath $Path).Hash
      $diagnostic=[ordered]@{temp_roots=@(Get-VeliqTemporaryRoots);clone_directory=$directory;child_count=@(Get-ChildItem -LiteralPath $directory -Force).Count;description=$metadata.FileDescription;product=$metadata.ProductName;company=$metadata.CompanyName;same_hash=$same;recognized=(Test-VeliqInnoCleanupDirectory $directory $app)}
      Write-Output ('BETA_INNO_CLEANUP_METADATA '+($diagnostic|ConvertTo-Json -Compress))
     }
@@ -187,6 +187,27 @@ function Assert-InstalledCandidate {
  Remove-Item -LiteralPath $snapshotFile
  foreach($name in @('identity.json','device.pem','probe.token')){if(Test-Path -LiteralPath (Join-Path $installed $name)){throw 'UNEXPECTED_ENROLLMENT_STATE'}}
 }
+$slot='000'
+if($env:VELIQ_TEST_UNINSTALL_SLOT -eq '001'){
+ if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'HOSTED_RUNNER_REQUIRED'}
+ $slot='001'
+}elseif($env:VELIQ_TEST_UNINSTALL_SLOT -and $env:VELIQ_TEST_UNINSTALL_SLOT -ne '000'){throw 'INVALID_TEST_SLOT'}
+function Get-TestUninstallState {
+ $key='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{E18D91DB-2E64-4405-A05E-AB15A4192318}_is1'
+ $command=(Get-ItemProperty -LiteralPath $key -Name UninstallString).UninstallString
+ $expected=Join-Path $app "unins$slot.exe"
+ if($command -ine $expected -and $command -ine ('"'+$expected+'"')){throw 'UNEXPECTED_UNINSTALL_REGISTRATION'}
+ foreach($extension in @('exe','dat')){
+  if((Get-Item -LiteralPath (Join-Path $app "unins$slot.$extension")).Length -le 0){throw 'EMPTY_ACTIVE_UNINSTALL_FILE'}
+ }
+ if($slot -eq '001'){
+  if([IO.File]::ReadAllText((Join-Path $app 'unins000.exe')) -cne 'inert' -or (Get-Item -LiteralPath (Join-Path $app 'unins000.dat')).Length -ne 0){throw 'INACTIVE_SLOT_MODIFIED'}
+ }
+ $command
+ foreach($file in @(Get-ChildItem -LiteralPath $app -Force -File | Where-Object {$_.Name -match '^unins[0-9]{3}\.(dat|exe|msg)$'} | Sort-Object Name)){
+  $file.Name+'='+(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+ }
+}
 $uninstalled=$false
 try{
  # This negative case must exit during initialization, before any file or SCM change.
@@ -203,7 +224,14 @@ try{
  if(Test-Path -LiteralPath (Join-Path $app 'installer/install-package.ps1')){throw 'FAILED_FRESH_INSTALL_LEFT_PAYLOAD'}
  foreach($path in @($installed,$app)){if(Test-Path -LiteralPath $path){Remove-Item -LiteralPath $path -Recurse -Force}}
  Write-Output 'BETA_NEGATIVE_SETUP_PASS exit=1; invalid legacy file; no SCM service'
+ if($slot -eq '001'){
+  # Reserve 000 with inert bytes and an empty log. Never execute this placeholder.
+  [void](New-Item -ItemType Directory -Path $app)
+  [IO.File]::WriteAllText((Join-Path $app 'unins000.exe'),'inert')
+  [IO.File]::WriteAllBytes((Join-Path $app 'unins000.dat'),[byte[]]@())
+ }
  Invoke-OwnedInstaller $setup 'install'
+ $null=Get-TestUninstallState
  Assert-InstalledCandidate
  # A legacy GUI can release its lease as part of graceful close. Use the exact
  # owner activation pipe and installed GUI path, with a disposable stand-in
@@ -303,6 +331,7 @@ func main(){
  $preserved=@{}
  foreach($name in @('service.json','ipc.token')){$preserved[$name]=(Get-FileHash -LiteralPath (Join-Path $installed $name)).Hash}
  $oldPackageHash=(Get-FileHash -LiteralPath (Join-Path $app 'package.json')).Hash
+ $beforeUninstallState=@(Get-TestUninstallState)
  Invoke-OwnedInstaller (Join-Path $failureStage 'output/VELIQ-Setup.exe') 'service-start-failure' -ExpectedExit 1
  if(!(Test-Path -LiteralPath $startedMarker)){throw 'SERVICE_FAILURE_FIXTURE_NEVER_EXECUTED'}
  $serviceParent=[int][IO.File]::ReadAllText($startedMarker)
@@ -312,8 +341,11 @@ func main(){
  foreach($name in $preserved.Keys){if((Get-FileHash -LiteralPath (Join-Path $installed $name)).Hash -cne $preserved[$name]){throw 'SERVICE_FAILURE_CONFIGURATION_CHANGED'}}
  if((Get-FileHash -LiteralPath (Join-Path $installed 'veliq-service.exe')).Hash -cne (Get-FileHash -LiteralPath (Join-Path $payload 'service/veliq-service.exe')).Hash){throw 'SERVICE_FAILURE_PREVIOUS_BINARY_NOT_RESTORED'}
  if(Test-Path -LiteralPath (Join-Path $app 'install-success.json')){throw 'SERVICE_FAILURE_FALSE_SUCCESS'}
+ if(Compare-Object $beforeUninstallState @(Get-TestUninstallState) -CaseSensitive){throw 'UNINSTALL_STATE_NOT_RESTORED'}
+ Write-Output "BETA_UNINSTALL_ROLLBACK_PASS slot=$slot"
  # The same verified Setup must recover from this failure on a normal retry.
  Invoke-OwnedInstaller $setup 'retry-after-service-failure'
+ $null=Get-TestUninstallState
  Assert-InstalledCandidate
  Write-Output 'BETA_SERVICE_FAILURE_ROLLBACK_PASS real SCM start failure; previous package/binary/config/token restored; normal retry PASS'
  # A real incompatible file handle must stop both interactive-owner and SYSTEM
@@ -413,14 +445,16 @@ func main(){
  try{$p=[Diagnostics.Process]::GetProcessById([int]$backgroundResumed[0].ProcessId);try{if(!$p.WaitForExit(15000)){throw 'BACKGROUND_FIXTURE_GUI_CLOSE_TIMEOUT'}}finally{$p.Dispose()}}catch [ArgumentException]{}
  # The SYSTEM update also resumes a desktop process. Check the same invariant.
  Wait-OwnedGuiExecutableUnlocked
- $uninstaller=Join-Path $app 'unins000.exe'
+ $null=Get-TestUninstallState
+ $uninstaller=Join-Path $app "unins$slot.exe"
  if(!(Test-Path -LiteralPath $uninstaller)){throw 'REAL_UNINSTALLER_REQUIRED'}
  Invoke-OwnedInstaller $uninstaller 'uninstall'
  if((Get-OwnedServiceState) -ne 'ABSENT'){throw 'SERVICE_REMAINED_AFTER_UNINSTALL'}
- foreach($name in @('VELIQ.exe','installer/install-package.ps1','unins000.exe')){if(Test-Path -LiteralPath (Join-Path $app $name)){throw 'UNINSTALL_LEFT_PACKAGE_FILES'}}
+ foreach($name in @('VELIQ.exe','installer/install-package.ps1',"unins$slot.exe")){if(Test-Path -LiteralPath (Join-Path $app $name)){throw 'UNINSTALL_LEFT_PACKAGE_FILES'}}
  $uninstalled=$true
  foreach($path in @($installed,$app)){if(Test-Path -LiteralPath $path){Remove-Item -LiteralPath $path -Recurse -Force}}
  $uninstalled=$false
+ $slot='000'
  Invoke-OwnedInstaller $setup 'account-image' -AccountImage
  Assert-InstalledCandidate
  $preparation=Get-Content -Raw -LiteralPath (Join-Path $installed 'club-account-preparation.json')|ConvertFrom-Json
@@ -463,7 +497,7 @@ func main(){
  }
  throw
 }finally{
- $uninstaller=Join-Path $app 'unins000.exe'
+ $uninstaller=Join-Path $app "unins$slot.exe"
  if(!$uninstalled -and (Test-Path -LiteralPath $uninstaller)){Invoke-OwnedInstaller $uninstaller 'cleanup'}
  if((Get-OwnedServiceState) -ne 'ABSENT'){throw 'OWNED_SERVICE_CLEANUP_FAILED'}
  # All paths were absent at entry and are owned by this isolated fixture.
