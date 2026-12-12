@@ -174,6 +174,13 @@ function Test-VeliqVendorCleanup([string]$Path) {
  }
  return $false
 }
+function Get-VeliqUninstallName([string]$Root,[string]$Command) {
+ if($Command -notmatch '\A(?:"([^"]+)"|([^"]+))\z'){throw 'INSTALL_FOREIGN_UNINSTALL_KEY'}
+ $exe=if($Matches[1]){$Matches[1]}else{$Matches[2]}
+ $name=[IO.Path]::GetFileName($exe)
+ if($name -notmatch '\Aunins[0-9]{3}\.exe\z' -or $exe -ine (Join-Path $Root $name)){throw 'INSTALL_FOREIGN_UNINSTALL_KEY'}
+ return $name
+}
 function Test-VeliqInnoCleanupDirectory([string]$Directory,[string]$ApplicationDirectory) {
  # Inno 6.4.3 queues its own clone and directory BEFORE InitializeUninstall.
  # This is housekeeping, not a replacement of application/Windows files.
@@ -196,8 +203,17 @@ function Test-VeliqInnoCleanupDirectory([string]$Directory,[string]$ApplicationD
  $version=Read-VeliqFileVersion $clone
  if($version.FileDescription.Trim() -cne 'Setup/Uninstall' -or $version.ProductName.Trim() -cne 'VELIQ' -or $version.CompanyName.Trim() -cne 'VELIQ'){return $false}
  if($ApplicationDirectory){
-  $original=Join-Path $ApplicationDirectory 'unins000.exe'
+  $key='SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{E18D91DB-2E64-4405-A05E-AB15A4192318}_is1'
+  $command=Read-VeliqRebootRegistry $key 'UninstallString'
+  $name='unins000.exe'
+  if($null -ne $command){
+   try{$name=Get-VeliqUninstallName $ApplicationDirectory $command}catch{return $false}
+  }
+  $original=Join-Path $ApplicationDirectory $name
+  if($command -and !(Test-Path -LiteralPath $original -PathType Leaf)){return $false}
   if(Test-Path -LiteralPath $original -PathType Leaf){
+   $file=Get-Item -LiteralPath $original -Force
+   if(($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.LinkType){return $false}
    if((Get-FileHash -LiteralPath $clone).Hash -cne (Get-FileHash -LiteralPath $original).Hash){return $false}
   }
  }

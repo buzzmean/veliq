@@ -12,7 +12,7 @@ $app=[IO.Path]::GetFullPath($AppDirectory).TrimEnd('\')
 $transaction=[IO.Path]::GetFullPath($TransactionDirectory).TrimEnd('\')
 $serviceRoot=Join-Path $env:ProgramData 'VELIQ'
 $recordPath=Join-Path $transaction 'transaction.json'
-$names=@('VELIQ.exe','package.json','service','gui','tools','installer','public','driver','unins000.exe','unins000.dat','unins000.msg')
+$names=@('VELIQ.exe','package.json','service','gui','tools','installer','public','driver')
 $uninstallKey='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{E18D91DB-2E64-4405-A05E-AB15A4192318}_is1'
 $regKey='HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{E18D91DB-2E64-4405-A05E-AB15A4192318}_is1'
 if($Action -in @('Prepare','Rollback')){
@@ -32,6 +32,55 @@ function Assert-TransactionTree([string]$Path) {
  $item=Get-Item -LiteralPath $Path -Force
  if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'INSTALL_REPARSE_POINT_REJECTED'}
  if($item.PSIsContainer){foreach($child in Get-ChildItem -LiteralPath $Path -Force){Assert-TransactionTree $child.FullName}}
+}
+# Inno may register unins001 even when an empty unins000.dat remains.
+# Include inactive slots and optional language files, never a wildcard restore.
+function Get-InnoSnapshotFiles([string]$Root) {
+ if(!(Test-Path -LiteralPath $Root)){return}
+ Assert-TransactionParents $Root
+ foreach($file in Get-ChildItem -LiteralPath $Root -Force -ErrorAction Stop){
+  if($file.Name -notmatch '\Aunins[0-9]{3}\.(exe|dat|msg)\z'){continue}
+  if($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.LinkType){throw 'INSTALL_INVALID_UNINSTALL_FILE'}
+  $file
+ }
+}
+function Save-InnoSnapshot([string]$Root,[string]$Destination,[string]$RegisteredCommand) {
+ $items=@()
+ foreach($file in Get-InnoSnapshotFiles $Root){
+  $copy=Join-Path $Destination $file.Name
+  $digest=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+  [IO.File]::Copy($file.FullName,$copy,$false)
+  if((Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash -cne $digest){throw 'INSTALL_UNINSTALL_COPY_FAILED'}
+  $items+=@{name=$file.Name;sha256=$digest}
+ }
+ if($RegisteredCommand){
+  $name=Get-VeliqUninstallName $Root $RegisteredCommand
+  foreach($required in $name,([IO.Path]::ChangeExtension($name,'dat'))){
+   if(!(Test-Path -LiteralPath (Join-Path $Destination $required) -PathType Leaf) -or
+      (Get-Item -LiteralPath (Join-Path $Destination $required)).Length -le 0){throw 'INSTALL_ACTIVE_UNINSTALL_PAIR_MISSING'}
+  }
+ }
+ $items
+}
+function Assert-InnoSnapshot([string]$Snapshot,$Items) {
+ $found=@(Get-InnoSnapshotFiles $Snapshot)
+ if($found.Count -ne $Items.Count){throw 'INSTALL_UNINSTALL_COUNT_CHANGED'}
+ $seen=@{}
+ foreach($item in $Items){
+  $name=[string]$item.name
+  if($name -notmatch '\Aunins[0-9]{3}\.(exe|dat|msg)\z' -or $seen.ContainsKey($name)){throw 'INSTALL_INVALID_UNINSTALL_NAME'}
+  $seen[$name]=$true
+  if((Get-FileHash -LiteralPath (Join-Path $Snapshot $name) -Algorithm SHA256 -ErrorAction Stop).Hash -cne $item.sha256){throw 'INSTALL_UNINSTALL_HASH_CHANGED'}
+ }
+}
+function Restore-InnoSnapshot([string]$Root,[string]$Snapshot,$Items) {
+ Assert-InnoSnapshot $Snapshot $Items
+ $null=Get-InnoSnapshotFiles $Root
+ foreach($item in $Items){
+  $dest=Join-Path $Root $item.name
+  [IO.File]::Copy((Join-Path $Snapshot $item.name),$dest,$true)
+  if((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -cne $item.sha256){throw 'INSTALL_UNINSTALL_RESTORE_FAILED'}
+ }
 }
 function Protect-TransactionDirectory([string]$Path) {
  [void][IO.Directory]::CreateDirectory($Path)
@@ -197,6 +246,7 @@ try{
   }
   Assert-VeliqNoPendingReboot (Get-VeliqInstallRebootState $app)
   foreach($name in $names){Assert-TransactionTree (Join-Path $app $name)}
+  $null=Get-InnoSnapshotFiles $app
   $scm=Get-OwnedService
   Assert-TransactionTree $serviceRoot
   if(Test-Path -LiteralPath $recordPath){throw 'INSTALL_TRANSACTION_ALREADY_PREPARED'}
@@ -204,6 +254,18 @@ try{
   $snapshot=Join-Path $transaction 'payload';[void][IO.Directory]::CreateDirectory($snapshot)
   $record=@{app=$app;service_existed=($null -ne $scm);service_running=($null -ne $scm -and $scm.State -eq 'Running');start_mode=if($scm){$scm.StartMode}else{''};gui=@();phase='PREPARING';uninstall_key_existed=(Test-Path -LiteralPath $uninstallKey)}
   $record|ConvertTo-Json -Depth 5|Set-Content -LiteralPath $recordPath -Encoding UTF8
+  $command=''
+  if($record.uninstall_key_existed){
+   $registered=Get-ItemProperty -LiteralPath $uninstallKey
+   if($registered.DisplayName -notlike 'VELIQ*' -or [string]$registered.InstallLocation -ine ($app+'\')){throw 'INSTALL_FOREIGN_UNINSTALL_KEY'}
+   $command=[string]$registered.UninstallString
+   if(!$command){throw 'INSTALL_FOREIGN_UNINSTALL_KEY'}
+   & reg.exe export $regKey (Join-Path $transaction 'uninstall.reg') /y|Out-Null
+   if($LASTEXITCODE){throw 'INSTALL_REGISTRY_BACKUP_FAILED'}
+   $record.uninstall_sha256=(Get-FileHash -LiteralPath (Join-Path $transaction 'uninstall.reg')).Hash
+   $record.uninstall_name=Get-VeliqUninstallName $app $command
+  }
+  $record.inno=@(Save-InnoSnapshot $app $snapshot $command)
   if($scm -and $IncomingService){
    # Closing the old GUI calls optimize=false and releases its reversible
    # proxy lease. Preserve the address and rollback journal before that step.
@@ -231,13 +293,9 @@ try{
     $record.watchdog_running=[string]$task.State -eq 'Running'
    }
   }
-  if($record.uninstall_key_existed){
-   $registered=Get-ItemProperty -LiteralPath $uninstallKey
-   if($registered.DisplayName -notlike 'VELIQ*' -or [string]$registered.InstallLocation -ine ($app+'\')){throw 'INSTALL_FOREIGN_UNINSTALL_KEY'}
-   & reg.exe export $regKey (Join-Path $transaction 'uninstall.reg') /y|Out-Null
-   if($LASTEXITCODE){throw 'INSTALL_REGISTRY_BACKUP_FAILED'}
-  }
   for($i=0;$i -lt $shortcuts.Count;$i++){if(Test-Path -LiteralPath $shortcuts[$i]){Copy-Item -LiteralPath $shortcuts[$i] -Destination (Join-Path $transaction ('shortcut-'+$i+'.lnk'))}}
+  Assert-InnoSnapshot $snapshot $record.inno
+  Assert-InnoSnapshot $app $record.inno
   foreach($name in $names){$path=Join-Path $app $name;if(Test-Path -LiteralPath $path){Copy-Item -LiteralPath $path -Destination $snapshot -Recurse}}
   if($scm){
    $binary=Join-Path $serviceRoot 'veliq-service.exe'
@@ -254,7 +312,12 @@ try{
   if(!(Test-Path -LiteralPath $recordPath)){exit 0}
   $record=Get-Content -Raw -LiteralPath $recordPath|ConvertFrom-Json
   if($record.app -ine $app){throw 'INSTALL_TRANSACTION_TARGET_MISMATCH'}
+  if($record.phase -eq 'COMMITTED'){throw 'INSTALL_TRANSACTION_ALREADY_COMMITTED'}
   if($record.phase -eq 'PREPARED'){
+   $snapshot=Join-Path $transaction 'payload'
+   Assert-InnoSnapshot $snapshot $record.inno
+   if($record.uninstall_key_existed -and (Get-FileHash -LiteralPath (Join-Path $transaction 'uninstall.reg')).Hash -cne $record.uninstall_sha256){throw 'INSTALL_UNINSTALL_REGISTRY_CHANGED'}
+   $null=Get-InnoSnapshotFiles $app
    $null=Stop-OwnedGui
    Stop-TransactionWatchdog
    $scm=Get-OwnedService
@@ -283,9 +346,12 @@ try{
     $old=Join-Path (Join-Path $transaction 'payload') $name
     if(Test-Path -LiteralPath $old){Copy-Item -LiteralPath $old -Destination $app -Recurse -Force}
    }
+   Restore-InnoSnapshot $app $snapshot $record.inno
    if($record.uninstall_key_existed){
     & reg.exe import (Join-Path $transaction 'uninstall.reg')|Out-Null
     if($LASTEXITCODE){throw 'INSTALL_REGISTRY_RESTORE_FAILED'}
+    $restored=Get-ItemProperty -LiteralPath $uninstallKey
+    if((Get-VeliqUninstallName $app $restored.UninstallString) -ine $record.uninstall_name){throw 'INSTALL_UNINSTALL_REGISTRATION_MISMATCH'}
    }elseif(Test-Path -LiteralPath $uninstallKey){
     $registered=Get-ItemProperty -LiteralPath $uninstallKey
     if($registered.DisplayName -notlike 'VELIQ*' -or [string]$registered.InstallLocation -ine ($app+'\')){throw 'INSTALL_FOREIGN_UNINSTALL_KEY'}
