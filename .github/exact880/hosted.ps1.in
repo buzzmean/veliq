@@ -1,0 +1,88 @@
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+if($env:FIXTURE_HOST -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_REPOSITORY -cne 'buzzmean/veliq' -or $env:SCENARIO -notin @('fresh','upgrade')){throw 'DISPOSABLE_ONLY'}
+@@HELPERS@@
+Assert-Administrator
+$base=Join-Path $env:RUNNER_TEMP 'exact880'
+$setup=Join-Path $base 'VELIQ-Setup.exe'
+$old=Join-Path $base 'old.exe'
+$expectedCommit='50e395216f241e82439e0dc3f483d19538a32912'
+$owner=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$boot=(Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+$svcFile=Join-Path $installed 'veliq-service.exe'
+$guiFile=Join-Path $app 'VELIQ.exe'
+$svcHash='2c7e49bebaf24431c162bc2781799af81dd7789cfb94d53d913f45aa21447d6d'
+$guiHash='2ac13b855e1c96f6f954581e60d4d99b8481c048e97a7b1e97012ca89d02321a'
+function Assert-Hash($File,$Hash){
+ if((Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash -ine $Hash){throw 'EXACT_HASH_MISMATCH'}
+}
+Assert-Hash $setup '28f1f3a75207d578cdf8bf3eb322d16cc7929293a222f58ef235f3c02950a5a6'
+if($env:SCENARIO -eq 'upgrade'){Assert-Hash $old 'c5d8fd883852e590bd21d84fbcd8214099641b7de4afa03ca06628813a97a663'}
+# The VM is discarded after the job. Keep blocks active through teardown.
+$recipe=Get-Content -Raw .github/workflows/beta-candidate.yml
+if($recipe -notmatch "-ControlPlaneUrl 'https://([0-9.]+):8443'"){throw 'NO_CP_RULE'}
+$cp=[IPAddress]::Parse($Matches[1]).IPAddressToString
+$rules=@{}
+function Add-Block([string]$Label,[string]$Image){
+ $id='RC880-'+$Label
+ $argsBlock=@{Name=$id;DisplayName=$id;Enabled='True';Direction='Outbound';Action='Block';Profile='Any'}
+ if($Image){$argsBlock.Program=$Image}else{$argsBlock.RemoteAddress=$cp}
+ New-NetFirewallRule @argsBlock |Out-Null
+ $rules[$id]=$Image
+}
+Add-Block 'CP' ''
+Add-Block 'Service' $svcFile
+Add-Block 'Desktop' $guiFile
+Add-Block 'Setup' $setup
+Add-Block 'Uninstall' (Join-Path $app 'unins000.exe')
+if($env:SCENARIO -eq 'upgrade'){Add-Block 'Old' $old}
+Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True
+function Assert-Isolated {
+ $profiles=@(Get-NetFirewallProfile -PolicyStore ActiveStore)
+ if($profiles.Count -ne 3 -or @($profiles|Where-Object {$_.Enabled -ne 'True'}).Count -or (Get-Service MpsSvc).Status -ne 'Running'){throw 'FIREWALL_INACTIVE'}
+ foreach($id in $rules.Keys){
+  $r=Get-NetFirewallRule -PolicyStore ActiveStore -Name $id
+  if($r.Enabled -ne 'True' -or $r.Action -ne 'Block' -or $r.Direction -ne 'Outbound' -or $r.Profile -ne 'Any'){throw 'BLOCK_INACTIVE'}
+  if($rules[$id]){
+   if(($r|Get-NetFirewallApplicationFilter).Program -ine $rules[$id]){throw 'PROGRAM_RULE_MISMATCH'}
+  }elseif(@(($r|Get-NetFirewallAddressFilter).RemoteAddress) -notcontains $cp){throw 'CP_RULE_MISMATCH'}
+ }
+}
+Assert-Isolated
+Write-Output 'BETA_ISOLATED_PASS all profiles'
+function Assert-InstalledCandidate {
+ Assert-Hash $svcFile $svcHash
+ Assert-Hash $guiFile $guiHash
+ Assert-OwnedRecoveryPolicy $installed
+ $status=Invoke-ServiceIPC 'status'
+ if($status.version -cne '0.3.880' -or $status.build -cne $expectedCommit.Substring(0,12)){throw 'IPC_BUILD'}
+ $result=Get-Content -Raw -LiteralPath (Join-Path $app 'install-result.json')|ConvertFrom-Json
+ if($result.result -cne 'PASS' -or !$result.reboot_check_known -or $result.reboot_required -ne $false -or @($result.reboot_reasons).Count){throw 'INSTALL_RESULT_NOT_PASS'}
+ $config=Get-Content -Raw (Join-Path $installed 'service.json')|ConvertFrom-Json
+ if($config.owner_sid -cne $owner){throw 'OWNER_CHANGED'}
+ $fallback='ABSENT'
+ if($config.PSObject.Properties['control_plane_fallback_addr'] -and $config.control_plane_fallback_addr){$fallback='CONFIGURED'}
+ Write-Output ('CONFIG_FALLBACK_'+$fallback)
+ foreach($name in 'identity.json','device.pem','probe.token'){if(Test-Path (Join-Path $installed $name)){throw 'UNEXPECTED_ENROLLMENT'}}
+}
+if($env:SCENARIO -eq 'upgrade'){
+ Invoke-OwnedInstaller $old 'base876'
+ Assert-OwnedRecoveryPolicy $installed
+ if((Invoke-ServiceIPC 'status').version -cne '0.3.876'){throw 'OLD_IPC'}
+ Write-Output 'BETA_BASE876_PASS installed'
+@@SYSTEM_UPDATE@@
+}else{
+ Invoke-OwnedInstaller $setup 'fresh880'
+}
+Assert-Isolated
+Assert-InstalledCandidate
+Write-Output 'BETA_EXACT880_PASS hashes IPC SCM owner no enrollment'
+$repairHashes=@{}
+foreach($name in 'service.json','ipc.token'){$repairHashes[$name]=(Get-FileHash -LiteralPath (Join-Path $installed $name)).Hash}
+$recovered=Assert-OwnedCrashRecovery $installed $expectedCommit (Get-FileHash $svcFile).Hash $repairHashes
+Assert-InstalledCandidate
+Write-Output ('AUTOMATIC_RECOVERY_MS='+$recovered.elapsed_ms)
+@@REMOVE@@
+Assert-Isolated
+if((Get-CimInstance Win32_OperatingSystem).LastBootUpTime -ne $boot){throw 'BOOT_CHANGED'}
+Write-Output 'BETA_REMOVED_PASS service absent no reboot'

@@ -1,0 +1,60 @@
+name: Exact 880 offline Setup
+on:
+  push:
+    branches: [ci/exact-880-20261212]
+    paths: ['.github/workflows/exact-880.yml', '.github/exact880/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  lifecycle:
+    if: github.repository == 'buzzmean/veliq'
+    runs-on: windows-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [fresh, upgrade]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch and verify pinned inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FIXTURE_HOST: ${{ runner.environment }}
+          SCENARIO: ${{ matrix.scenario }}
+        run: python .github/exact880/prepare.py
+      - name: Inspect static fallback configuration without executing the client
+        shell: pwsh
+        run: |
+          go run .github/exact880/check.go "$env:RUNNER_TEMP/exact880/veliq-service.exe"
+          if ($LASTEXITCODE) {throw 'PE_READ_FAILED'}
+      - name: Isolate before Setup, check IPC, automatic SCM recovery and removal
+        shell: powershell
+        env:
+          VELIQ_BETA_INSTALL_SMOKE: '1'
+          FIXTURE_HOST: ${{ runner.environment }}
+          SCENARIO: ${{ matrix.scenario }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $ok=@{}
+          try {
+            & ./tests/windows-tools/exact880.ps1 | ForEach-Object {
+              $s=[string]$_
+              if($s -cmatch '^BETA_([A-Z0-9_]+)_PASS '){
+                $ok[$Matches[1]]=$true
+                Write-Host ($Matches[1]+' PASS')
+              } elseif($s -cmatch '^(BETA_INSTALLER_START stage=[a-zA-Z0-9_-]+|CONFIG_FALLBACK_[A-Z]+|AUTOMATIC_RECOVERY_MS=[0-9]+)$'){
+                Write-Host $s
+                if($s.StartsWith('AUTOMATIC_RECOVERY_MS=')){$ok['RECOVERY']=$true}
+              }
+            }
+          } catch {
+            Write-Host ('FAILED line='+$_.InvocationInfo.ScriptLineNumber+' type='+$_.Exception.GetType().Name)
+            if($_.Exception.Message -cmatch '^[A-Z_0-9]{3,72}( stage=[a-zA-Z0-9_-]+ expected=[0-9]+ actual=[0-9]+)?$'){Write-Host $_.Exception.Message}
+            throw 'ISOLATED_TEST_FAILED'
+          }
+          $checks=@('ISOLATED','EXACT880','RECOVERY','REMOVED')
+          if($env:SCENARIO -eq 'upgrade'){$checks+=@('BASE876','SYSTEM_UPDATE','BACKGROUND_UPDATE')}
+          foreach($check in $checks){if(!$ok.ContainsKey($check)){throw "MISSING_$check"}}
