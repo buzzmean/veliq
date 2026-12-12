@@ -545,6 +545,10 @@ func (c *Controller) selectorForProtocol(protocol string) *optimizer.RouteSelect
 	return c.Selector
 }
 func (c *Controller) Classify(identity windowsplatform.ProcessIdentity, t windowsplatform.Tuple) windowsplatform.Decision {
+	return c.classifyRequest(identity, t, nil)
+}
+
+func (c *Controller) classifyRequest(identity windowsplatform.ProcessIdentity, t windowsplatform.Tuple, connect *browserproxy.Request) windowsplatform.Decision {
 	if c.gameAuto != nil {
 		if d, ok := c.gameAutopilotDecision(identity, t); ok {
 			return d
@@ -552,7 +556,11 @@ func (c *Controller) Classify(identity windowsplatform.ProcessIdentity, t window
 	}
 	d := c.classifyNative(identity, t)
 	if c.antiCheat != nil {
-		return c.safeCaptureDecision(identity, d)
+		safe := c.safeCaptureDecision(identity, d)
+		if connect != nil && safe.Block && safe.Policy.Source == "anticheat_safe_mode" {
+			return c.compatibleOwnerConnect(identity, t, *connect, d, safe)
+		}
+		return safe
 	}
 	return d
 }

@@ -160,7 +160,7 @@ func (c *Controller) authorityPlanForOwner(ctx context.Context, id wp.ProcessIde
 	if active && routing.LocalDestination(destination.Addr()) {
 		return browserproxy.Plan{Enabled: true, Destination: destination, DirectCandidates: []netip.AddrPort{destination}, FirstFlightManaged: true, Policy: flowpolicy.Result{Action: flowpolicy.Direct, Source: "local_direct", Fallback: flowpolicy.FailBlock}}, nil
 	}
-	d := c.Classify(id, tuple)
+	d := c.classifyRequest(id, tuple, &q)
 	if d.ResolveDomain != nil {
 		d = d.ResolveDomain(q.Host)
 	}
