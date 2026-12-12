@@ -81,9 +81,14 @@ func TestFleetCreationDenyRejectsLateAuthenticatedFactory(t *testing.T) {
 			case <-time.After(time.Second):
 				t.Fatal("open did not finish")
 			}
+			// Pool creation has finished, but Client.receive closes Done on
+			// its own goroutine. Check admission and permit release immediately.
+			if x.pool.HasAdmittingSession() || budget.Snapshot().Sessions != 0 {
+				t.Fatal("stale factory admitted or retained its permit")
+			}
 			select {
 			case <-authenticated.Done():
-			default:
+			case <-time.After(time.Second):
 				t.Fatal("late authenticated client leaked")
 			}
 			if x.issued.Load() != 1 || x.pool.HasAdmittingSession() || budget.Snapshot().Sessions != 0 {
