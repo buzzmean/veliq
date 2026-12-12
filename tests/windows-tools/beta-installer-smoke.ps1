@@ -22,6 +22,22 @@ foreach($path in @($installed,$app,(Join-Path $env:ProgramData 'neexitlag'),(Joi
 & (Join-Path $PSScriptRoot 'service-recovery-checks.ps1')
 . (Join-Path $PSScriptRoot '../../tools/windows/common.ps1')
 . (Join-Path $PSScriptRoot 'service-recovery-native.ps1')
+function Wait-OwnedGuiExecutableUnlocked {
+ # A terminated image can remain mapped briefly after WaitForExit. Require an
+ # actual exclusive open, with a bounded wait; never dismiss a persistent lock.
+ $unlockDeadline=[DateTime]::UtcNow.AddSeconds(15)
+ while($true){
+  try{$unlocked=[IO.File]::Open((Join-Path $app 'VELIQ.exe'),[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None);$unlocked.Dispose();break}
+  catch [IO.IOException]{
+   if([DateTime]::UtcNow -ge $unlockDeadline){
+    $remaining=@(Get-CimInstance Win32_Process -Filter "Name='VELIQ.exe'"|Where-Object {$_.ExecutablePath -ieq (Join-Path $app 'VELIQ.exe')}|Select-Object ProcessId,ParentProcessId,SessionId)
+    Write-Output ('BETA_GUI_REMAINING_PROCESSES '+(ConvertTo-Json -Compress -InputObject $remaining))
+    throw 'OWNER_GUI_FIXTURE_EXECUTABLE_STILL_LOCKED'
+   }
+   Start-Sleep -Milliseconds 100
+  }
+ }
+}
 function Invoke-OwnedInstaller([string]$Path,[string]$Stage,[int]$ExpectedExit=0,[switch]$InvalidClubImage,[switch]$AccountImage,[switch]$OmitNoRestart,[switch]$UpdateMode,[string]$InstallerAction='',
  [string]$LateGuiPath='',[string]$LateGuiArguments='',[string]$LateGuiReady=''){
  # Inno's uninstaller delegates to _unins.tmp. Process.WaitForExit waits only
@@ -255,20 +271,7 @@ func main(){
   $resumedProcess=[Diagnostics.Process]::GetProcessById([int]$resumed[0].ProcessId)
   try{if(!$resumedProcess.WaitForExit(15000)){throw 'OWNER_GUI_FIXTURE_CLOSE_TIMEOUT'}}finally{$resumedProcess.Dispose()}
  }catch [ArgumentException]{}
- # A terminated image can remain mapped briefly after WaitForExit. Require an
- # actual exclusive open, with a bounded wait; never dismiss a persistent lock.
- $unlockDeadline=[DateTime]::UtcNow.AddSeconds(15)
- while($true){
-  try{$unlocked=[IO.File]::Open((Join-Path $app 'VELIQ.exe'),[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None);$unlocked.Dispose();break}
-  catch [IO.IOException]{
-   if([DateTime]::UtcNow -ge $unlockDeadline){
-    $remaining=@(Get-CimInstance Win32_Process -Filter "Name='VELIQ.exe'"|Where-Object {$_.ExecutablePath -ieq (Join-Path $app 'VELIQ.exe')}|Select-Object ProcessId,ParentProcessId,SessionId)
-    Write-Output ('BETA_GUI_REMAINING_PROCESSES '+(ConvertTo-Json -Compress -InputObject $remaining))
-    throw 'OWNER_GUI_FIXTURE_EXECUTABLE_STILL_LOCKED'
-   }
-   Start-Sleep -Milliseconds 100
-  }
- }
+ Wait-OwnedGuiExecutableUnlocked
  Write-Output 'BETA_OWNER_GUI_FIXTURE_CLEAN_PASS resumed owner GUI closed through its pipe; executable unlocked'
  # A verified package with a deliberately failing service must restore both
  # the previous executable AND the previous GUI/package/uninstall metadata.
@@ -408,6 +411,8 @@ func main(){
  $backgroundClose=[IO.Pipes.NamedPipeClientStream]::new('.','NeExitLag-activate-'+$owner+'-'+$backgroundResumed[0].SessionId,[IO.Pipes.PipeDirection]::Out)
  try{$backgroundClose.Connect(5000);$backgroundClose.WriteByte(2)}finally{$backgroundClose.Dispose()}
  try{$p=[Diagnostics.Process]::GetProcessById([int]$backgroundResumed[0].ProcessId);try{if(!$p.WaitForExit(15000)){throw 'BACKGROUND_FIXTURE_GUI_CLOSE_TIMEOUT'}}finally{$p.Dispose()}}catch [ArgumentException]{}
+ # The SYSTEM update also resumes a desktop process. Check the same invariant.
+ Wait-OwnedGuiExecutableUnlocked
  $uninstaller=Join-Path $app 'unins000.exe'
  if(!(Test-Path -LiteralPath $uninstaller)){throw 'REAL_UNINSTALLER_REQUIRED'}
  Invoke-OwnedInstaller $uninstaller 'uninstall'
