@@ -67,6 +67,7 @@ type Snapshot struct {
 	VoicePacketsRecovered *uint64                          `json:"voice_packets_recovered,omitempty"`
 	UDPSessionsResumed    *uint64                          `json:"udp_sessions_resumed,omitempty"`
 	LocalQoS              *routing.QoSStatus               `json:"local_qos,omitempty"`
+	OwnerProxyReady       bool                             `json:"owner_proxy_ready,omitempty"`
 	CaptureActive         bool                             `json:"capture_active"`
 	CapturePermitted      bool                             `json:"capture_permitted"`
 	CaptureBlockedReason  string                           `json:"capture_blocked_reason,omitempty"`
@@ -557,7 +558,7 @@ func (c *Controller) classifyRequest(identity windowsplatform.ProcessIdentity, t
 	d := c.classifyNative(identity, t)
 	if c.antiCheat != nil {
 		safe := c.safeCaptureDecision(identity, d)
-		if connect != nil && safe.Block && safe.Policy.Source == "anticheat_safe_mode" {
+		if connect != nil && safe.Policy.Source == "anticheat_safe_mode" {
 			return c.compatibleOwnerConnect(identity, t, *connect, d, safe)
 		}
 		return safe
@@ -811,6 +812,7 @@ func (c *Controller) Snapshot() Snapshot {
 		snapshot.AntiCheat = c.antiCheat.view.Load()
 		if snapshot.AntiCheat.Suspended && snapshot.CapturePermitted {
 			snapshot.Optimizing = enabled
+			snapshot.OwnerProxyReady = enabled && c.ownerProxyReadyDuringPause(time.Now())
 			snapshot.Connected = controlPlaneURL == "" || c.relayConnected()
 			snapshot.CaptureBlockedReason = "SUSPENDED_BY_ANTICHEAT"
 		}

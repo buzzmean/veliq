@@ -180,6 +180,9 @@ func youtubeLadderEligible(q browserproxy.Request, p browserproxy.Plan) bool {
 }
 
 func (c *Controller) youtubeLocalAllowed(network string) bool {
+	if c.antiCheat != nil && c.antiCheat.view.Load().Suspended {
+		return false
+	}
 	n := c.network.Load()
 	return network != "" && n != nil && n.Fingerprint == network && n.Error == "" && time.Since(n.ObservedAt) < 45*time.Second && len(n.VPN) == 0 && len(n.Conflicts) == 0 && !n.ConflictsObservedAt.IsZero() && time.Since(n.ConflictsObservedAt) < 3*time.Minute
 }
@@ -490,6 +493,16 @@ func (c *Controller) openYoutubeLadder(ctx context.Context, cur profilesResult, 
 		return nil, p, errAutomaticScopeChanged
 	}
 	open = c.automaticScopedOpen(cur, open)
+	// A planned capture outage is not a failed LOCAL experiment. Use the
+	// ladder's existing authenticated fallback before admission/cache writes.
+	if c.antiCheat != nil && c.antiCheat.view.Load().Suspended && cur.enabled && !cur.routingDisabled && localBrowserRequestEligible(q, p) {
+		relay := stallRetryPlan(cur, p)
+		relay.Policy.Source = youtubeLadderSource
+		relay.Policy.Reason = "Capture paused; use the authenticated relay without a LOCAL trial"
+		relay.Probe = "CAPTURE_PAUSED_RELAY"
+		relay.FirstFlightManaged = true
+		return c.openKnownBrowserGroup(ctx, cur, q, relay, open)
+	}
 	r := c.browser.youtube
 	if c.catalog != nil {
 		r.setPlans(c.catalog.snapshot().Plans)

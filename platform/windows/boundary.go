@@ -29,11 +29,36 @@ type Capabilities struct {
 	IPv6        bool `json:"ipv6"`
 	Transparent bool `json:"transparent"`
 }
+
+// ShutdownInventory counts entries at two distinct shutdown boundaries.
+// These are neither user-visible failures nor packet loss. No per-flow data.
+type ShutdownInventory struct {
+	Sequence    uint64 `json:"sequence"`
+	UDPTracked  int    `json:"udp_tracked"`
+	TCPTracked  int    `json:"tcp_tracked"`
+	TCPBothLegs int    `json:"tcp_both_legs"`
+	TCPOneLeg   int    `json:"tcp_one_leg"`
+	TCPNoLegs   int    `json:"tcp_no_legs"`
+}
+
+func (s *ShutdownInventory) countTCP(local, upstream bool) {
+	s.TCPTracked++
+	switch {
+	case local && upstream:
+		s.TCPBothLegs++
+	case local || upstream:
+		s.TCPOneLeg++
+	default:
+		s.TCPNoLegs++
+	}
+}
+
 type CaptureStatus struct {
-	Backend      string       `json:"backend"`
-	Ready        bool         `json:"ready"`
-	Error        string       `json:"error,omitempty"`
-	Capabilities Capabilities `json:"capabilities"`
+	LastStop     ShutdownInventory `json:"last_stop"`
+	Backend      string            `json:"backend"`
+	Ready        bool              `json:"ready"`
+	Error        string            `json:"error,omitempty"`
+	Capabilities Capabilities      `json:"capabilities"`
 }
 
 // TCPPolicyReporter is evidence from a finite pre-ServerHello opener. It never

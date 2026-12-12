@@ -262,6 +262,7 @@ func (b *WinDivertBackend) stopLocked() error {
 		return nil
 	}
 	d := b.dll
+	inventory := ShutdownInventory{Sequence: b.status.LastStop.Sequence + 1, UDPTracked: len(b.flows)}
 	b.cancel()
 	b.status.Ready = false
 	b.dll = nil
@@ -280,7 +281,7 @@ func (b *WinDivertBackend) stopLocked() error {
 	if b.gameReplies != 0 {
 		d.shutdown.Call(b.gameReplies, 1)
 	}
-	b.tcp.stop()
+	b.tcp.stop(&inventory)
 	b.wg.Wait()
 	d.close.Call(b.network)
 	d.close.Call(b.flow)
@@ -294,6 +295,7 @@ func (b *WinDivertBackend) stopLocked() error {
 	}
 	d.dll.Release()
 	b.mu.Lock()
+	b.status.LastStop = inventory
 	b.flows = make(map[Tuple]*captureFlow)
 	b.associations = NewAssociations(8192)
 	b.mu.Unlock()

@@ -8,6 +8,7 @@ public sealed partial class DesktopViewModel
 {
     bool showTechnical;
     public bool ShowTechnical { get => showTechnical; set { if (Set(ref showTechnical, value)) { foreach (var row in Applications.Concat(ActiveServices).Distinct()) row.SetTechnicalDetails(value); Changed(nameof(ServiceApplications)); NotifyVisibleServices(); } } }
+    bool CapturePaused => Optimizing && Snapshot?.AnticheatSafeMode is {Active:true, CaptureSuspended:true};
     string healthKey = "";
     // Polling repeats identical snapshots; notify only when the verdict really changes.
     void HealthChanged()
@@ -23,6 +24,7 @@ public sealed partial class DesktopViewModel
             if (!Available) return [new("Служба VELIQ", "не отвечает", HealthLevel.Problem)];
             var s = Snapshot;
             var network = !Optimizing ? new HealthRow("Работа на этом ПК", "VELIQ выключен", HealthLevel.Neutral)
+                : CapturePaused ? new("Работа на этом ПК", s!.OwnerProxyReady ? "захват на паузе, прокси доступен" : "захват на паузе, готовность прокси не подтверждена", HealthLevel.Warning)
                 : s?.Backend.Ready == true ? new("Работа на этом ПК", "в порядке", HealthLevel.Ok) : new("Работа на этом ПК", "не запустилась", HealthLevel.Problem);
             var relays = s?.Routes.Where(r => r.Id != "DIRECT").ToArray() ?? [];
             var servers = relays.Any(Fresh) ? new HealthRow("Серверы VELIQ", "в порядке", HealthLevel.Ok)
@@ -37,6 +39,7 @@ public sealed partial class DesktopViewModel
     public string HealthAdvice => Health.FirstOrDefault(r => r.Level == HealthLevel.Problem || r.Level == HealthLevel.Warning) switch
     {
         { Name: "Служба VELIQ" } => "Перезапустите компьютер. Если не помогло, сохраните отчёт и отправьте его в поддержку.",
+        { Name: "Работа на этом ПК" } when CapturePaused => "Игра требует режима совместимости. Приложения без поддержки прокси могут потерять связь. После выхода из игры VELIQ попробует возобновить захват.",
         { Name: "Работа на этом ПК" } => "Выключите и снова включите VELIQ на главной. Если не помогло, сохраните отчёт для поддержки.",
         { Name: "Серверы VELIQ" } => "Сайты, которым нужен сервер VELIQ, могут не открываться. Обычно это проходит само за пару минут.",
         _ => ""

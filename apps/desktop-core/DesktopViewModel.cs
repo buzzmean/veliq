@@ -138,6 +138,7 @@ public sealed partial class DesktopViewModel : Observable
     public ObservableCollection<Choice> Modes { get; } = [new("AUTO", Text.Mode("AUTO")), new("DIRECT", Text.Mode("DIRECT")), new("DIRECT_PLUS",Text.Mode("DIRECT_PLUS")), new("MANUAL", Text.Mode("MANUAL"))];
     public bool Optimizing => Available && Snapshot?.Optimizing == true; public string OptimizeLabel => Text.Get(Optimizing ? "DisableOptimization" : "EnableOptimization");
     public string OptimizationStatus => !Available ? Text.Get("NoData") : !Optimizing ? Text.Get("OptimizationOff")
+        : CapturePaused ? (Snapshot!.OwnerProxyReady ? "Частично работает" : "Захват на паузе")
         : Snapshot?.HotAttach?.State switch {
             "HOT_ATTACH_RECONNECTING" or "HOT_ATTACH_PREPARING" => Text.Get("HotAttachReconnecting"),
             "HOT_ATTACH_INCOMPLETE" => Text.Get("HotAttachIncomplete"),

@@ -251,6 +251,13 @@ func (s *Server) Close() {
 	s.closed = true
 	s.mu.Unlock()
 }
+
+// Listening avoids copying the request history into the service heartbeat.
+func (s *Server) Listening() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.closed && s.ctx.Err() == nil
+}
 func (s *Server) Snapshot() Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()

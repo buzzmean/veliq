@@ -20,4 +20,21 @@ public sealed class HealthSummaryTests {
   var vm=new DesktopViewModel(new Down());var s=new Snapshot{Optimizing=true,Routes=[new(){Id="VPS-PRIMARY",Status="unavailable"}]};s.Backend.Ready=true;vm.Apply(s);
   Assert.Equal(HealthLevel.Warning,vm.HealthLevel);Assert.Equal("Работает, но не всё",vm.HealthTitle);Assert.Contains("пару минут",vm.HealthAdvice);
  }
+
+ [Theory]
+ [InlineData(true,"Частично работает","прокси доступен")]
+ [InlineData(false,"Захват на паузе","не подтверждена")]
+ public void CapturePauseIsNotAServiceFailure(bool proxy,string label,string detail){
+  var vm=new DesktopViewModel(new Down());
+  var s=new Snapshot{Optimizing=true,Connected=true,OwnerProxyReady=proxy,AnticheatSafeMode=new(true,"fixture",true,null,true)};
+  vm.Apply(s);
+  Assert.Equal(label,vm.OptimizationStatus);
+  Assert.Equal(HealthLevel.Warning,vm.Health[1].Level);
+  Assert.Contains(detail,vm.Health[1].State);
+  Assert.DoesNotContain("Выключите",vm.HealthAdvice);
+  s.AnticheatSafeMode=null;s.Backend.Ready=true;
+  vm.Apply(s);
+  Assert.Equal(HealthLevel.Ok,vm.Health[1].Level);
+  Assert.NotEqual(label,vm.OptimizationStatus);
+ }
 }

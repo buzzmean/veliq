@@ -133,6 +133,9 @@ type profilesResult struct {
 }
 
 func (c *Controller) browserLocalAllowed(network string) bool {
+	if c.antiCheat != nil && c.antiCheat.view.Load().Suspended {
+		return false
+	}
 	n := c.network.Load()
 	return c.Local.Config().Enabled && n != nil && n.Fingerprint == network && n.Error == "" && time.Since(n.ObservedAt) <= 45*time.Second && len(n.VPN) == 0 && len(n.Conflicts) == 0
 }

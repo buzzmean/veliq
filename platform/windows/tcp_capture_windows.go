@@ -68,11 +68,12 @@ func (t *tcpRedirect) start(classify Classifier) {
 	go t.accept()
 	go t.cleanup()
 }
-func (t *tcpRedirect) stop() {
+func (t *tcpRedirect) stop(inventory *ShutdownInventory) {
 	t.listener.Close()
 	t.b.proc().shutdown.Call(t.handle, 1)
 	t.state.mu.Lock()
 	for _, e := range t.state.entries {
+		inventory.countTCP(e.local != nil, e.upstream != nil)
 		if err := e.localBuffer.Flush(e.decision, &e.localState, e.identity, e.tuple, time.Now(), "NO_TRANSFORM", t.b.evidence); err != nil {
 			t.b.fail(err)
 		}
