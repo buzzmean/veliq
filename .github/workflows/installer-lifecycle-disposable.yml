@@ -1,0 +1,115 @@
+name: VELIQ 880 disposable Windows Setup
+on:
+  push:
+    branches:
+      - 'ci/880-setup-isolated-20261212'
+    paths:
+      - '.github/workflows/installer-lifecycle-disposable.yml'
+permissions:
+  contents: read
+jobs:
+  installer-lifecycle:
+    name: Windows Setup install, update, rollback and uninstall (disposable trust)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 421d5c10e2a58422efc016958c286084e4fdb267
+      - name: Confirm 880 tree and version
+        shell: pwsh
+        run: |
+          if ((git rev-parse 'HEAD^{tree}') -ne 'f26fc5dfe6c99037e2a2cd21617d593197bad635') { throw 'TREE_MISMATCH' }
+          if ((Get-Content VERSION -Raw).Trim() -ne '0.3.880') { throw 'WRONG_VERSION' }
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.25.x'}
+      - uses: actions/setup-dotnet@v4
+        with: {dotnet-version: '8.0.x'}
+      - name: Build desktop
+        shell: powershell
+        run: ./tools/windows/build-desktop.ps1
+      - name: Build service for disposable Setup
+        shell: pwsh
+        env:
+          EXPECTED_COMMIT: 421d5c10e2a58422efc016958c286084e4fdb267
+        run: ./tools/windows/package-r1-service.ps1 -ExpectedCommit $env:EXPECTED_COMMIT -OutputDirectory (Join-Path $PWD 'bin/beta-service-ps7')
+      - name: Compile actual Setup with a disposable public CA (no artifact publication)
+        shell: powershell
+        run: |
+          $download=Join-Path $env:RUNNER_TEMP 'innosetup-6.4.3.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_4_3/innosetup-6.4.3.exe' -OutFile $download
+          $signature=Get-AuthenticodeSignature -LiteralPath $download
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Jordan Russell|O=Pyrsys B\.V\.') { throw 'INNO_INSTALLER_SIGNATURE_INVALID' }
+          $compilerHome=Join-Path $env:RUNNER_TEMP 'veliq-inno-6.4.3'
+          $process=Start-Process -FilePath $download -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="'+$compilerHome+'"')) -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw 'INNO_INSTALL_FAILED' }
+          $trust=Join-Path $env:RUNNER_TEMP 'beta-disposable-ca'
+          New-Item $trust -ItemType Directory | Out-Null
+          $rsa=[Security.Cryptography.RSACryptoServiceProvider]::new(2048)
+          $rsa.PersistKeyInCsp=$false
+          $request=[Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=VELIQ disposable beta installer CA',$rsa,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)
+          $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($true,$false,0,$true))
+          $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new([Security.Cryptography.X509Certificates.X509KeyUsageFlags]::KeyCertSign,$true))
+          $cert=$request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-5),[DateTimeOffset]::UtcNow.AddDays(2))
+          try {
+            $pem='-----BEGIN CERTIFICATE-----'+"`n"+[Convert]::ToBase64String($cert.RawData)+"`n"+'-----END CERTIFICATE-----'+"`n"
+            [IO.File]::WriteAllText((Join-Path $trust 'ca.pem'),$pem,[Text.UTF8Encoding]::new($false))
+          } finally { $cert.Dispose();$rsa.Dispose() }
+          New-Item bin/windows-e2e -ItemType Directory -Force | Out-Null
+          Copy-Item bin/beta-service-ps7/veliq-service.exe bin/windows-e2e/
+          & ./tests/windows-tools/installer-session-policy-checks.ps1 -Compiler (Join-Path $compilerHome 'ISCC.exe')
+          & ./tests/windows-tools/installer-mode-checks.ps1 -Compiler (Join-Path $compilerHome 'ISCC.exe')
+          & ./installer/build.ps1 -PublicTrustDirectory $trust -ControlPlaneUrl 'https://127.0.0.1:1' -ProbeTarget '127.0.0.1:1' -TCPProbeTarget '127.0.0.1:1' -Compiler (Join-Path $compilerHome 'ISCC.exe') -Output (Join-Path $PWD 'bin/beta-installer-smoke')
+      - name: Write snapshot manifest from the exact disposable Setup payload
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Get-Item bin/beta-installer-smoke/output/VELIQ-Setup.exe
+          $digest = (Get-FileHash $exe.FullName).Hash
+          $receipt = Get-Content bin/beta-installer-smoke/output/versions.json -Raw | ConvertFrom-Json
+          if ($receipt.commit -ne (git rev-parse HEAD) -or $receipt.version -ne '0.3.880' -or $receipt.build -ne 880) { throw 'INVALID_SETUP_RECEIPT' }
+          Write-Host "::notice::Disposable Setup bytes=$($exe.Length) SHA256=$digest"
+          "SETUP_SHA=$digest" >> $env:GITHUB_ENV
+          $kit = New-Item 'bin/beta-kit' -ItemType Directory -Force
+          $template = Join-Path $kit.FullName 'BETA_RESULTS.template.json'
+          Copy-Item -LiteralPath 'docs/BETA_RESULTS.template.json' -Destination $template
+          $payload = (Resolve-Path 'bin/beta-installer-smoke/payload').Path
+          $entries = @(
+            @{path='veliq-service.exe'; sha256=(Get-FileHash -LiteralPath (Join-Path $payload 'service/veliq-service.exe') -Algorithm SHA256).Hash.ToLowerInvariant()}
+            @{path='VELIQ.exe'; sha256=(Get-FileHash -LiteralPath (Join-Path $payload 'gui/VELIQ.exe') -Algorithm SHA256).Hash.ToLowerInvariant()}
+            @{path='BETA_RESULTS.template.json'; sha256=(Get-FileHash -LiteralPath $template -Algorithm SHA256).Hash.ToLowerInvariant()}
+          )
+          $manifest = @{schema_version=1; source_commit='421d5c10e2a58422efc016958c286084e4fdb267'; kind='disposable-loopback-smoke'; approval='NOT_APPROVED'; files=$entries}
+          [IO.File]::WriteAllText((Join-Path $kit.FullName 'candidate.json'), ($manifest | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
+      - name: Actual Setup lifecycle (PowerShell 5.1)
+        shell: powershell
+        env:
+          VELIQ_BETA_INSTALL_SMOKE: '1'
+          EXPECTED_COMMIT: 421d5c10e2a58422efc016958c286084e4fdb267
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((Get-FileHash bin/beta-installer-smoke/output/VELIQ-Setup.exe).Hash -ne $env:SETUP_SHA) { throw 'SETUP_CHANGED' }
+          $lines = & ./tests/windows-tools/beta-installer-smoke.ps1 -SetupExecutable './bin/beta-installer-smoke/output/VELIQ-Setup.exe' -PackageDirectory './bin/beta-installer-smoke/payload' -ExpectedCommit $env:EXPECTED_COMMIT
+          foreach ($check in 'SERVICE_FAILURE_ROLLBACK','REINSTALL','CRASH_RECOVERY','DOWNGRADE_REFUSED','BACKGROUND_UPDATE','SYSTEM_UPDATE','INSTALLER_SMOKE') {
+            if (!($lines -match "^BETA_${check}_PASS ")) { throw "MISSING_$check" }
+            Write-Host "$check PASS"
+          }
+      - name: Setup session policy (PowerShell 7)
+        shell: pwsh
+        run: |
+          & ./tests/windows-tools/installer-session-policy-checks.ps1 -Compiler (Join-Path $env:RUNNER_TEMP 'veliq-inno-6.4.3/ISCC.exe')
+          & ./tests/windows-tools/installer-mode-checks.ps1 -Compiler (Join-Path $env:RUNNER_TEMP 'veliq-inno-6.4.3/ISCC.exe')
+      - name: Actual Setup lifecycle (PowerShell 7)
+        shell: pwsh
+        env:
+          VELIQ_BETA_INSTALL_SMOKE: '1'
+          EXPECTED_COMMIT: 421d5c10e2a58422efc016958c286084e4fdb267
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((Get-FileHash bin/beta-installer-smoke/output/VELIQ-Setup.exe).Hash -ne $env:SETUP_SHA) { throw 'SETUP_CHANGED' }
+          $lines = & ./tests/windows-tools/beta-installer-smoke.ps1 -SetupExecutable './bin/beta-installer-smoke/output/VELIQ-Setup.exe' -PackageDirectory './bin/beta-installer-smoke/payload' -ExpectedCommit $env:EXPECTED_COMMIT
+          foreach ($check in 'SERVICE_FAILURE_ROLLBACK','REINSTALL','CRASH_RECOVERY','DOWNGRADE_REFUSED','BACKGROUND_UPDATE','SYSTEM_UPDATE','INSTALLER_SMOKE') {
+            if (!($lines -match "^BETA_${check}_PASS ")) { throw "MISSING_$check" }
+            Write-Host "$check PASS"
+          }
