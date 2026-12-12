@@ -143,6 +143,14 @@ func (c *Controller) openForceRelay(ctx context.Context, q browserproxy.Request,
 	var failures error
 	for _, n := range nodes {
 		key := relayCooldownKey{network, host, n.id, n.address}
+		// A resolver OPEN failure says nothing about another resolver or
+		// the service itself. A real origin cooldown still gates both.
+		if reason == "force_relay_dns" {
+			if c.forceRelayCooldown.active(key, time.Now()) {
+				continue
+			}
+			key.host += "\x00dns:" + dst.String()
+		}
 		if c.forceRelayCooldown.active(key, time.Now()) {
 			continue
 		}
