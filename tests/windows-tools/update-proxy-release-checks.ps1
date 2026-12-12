@@ -1,4 +1,4 @@
-# Fixture only. No executable, registry, services, or network access.
+# Fixture only. No registry, services, or network access.
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot '../../tools/windows/owner-proxy-endpoints.ps1')
@@ -11,14 +11,19 @@ try{
  $pin=(Get-FileHash -LiteralPath $stub).Hash
  $snapshot=@{path=$journal}
  $script:invocations=0
- function Start-Process($FilePath,$ArgumentList,$WindowStyle,[switch]$PassThru,$ErrorAction){
-  if($FilePath -cne $stub -or $ArgumentList -cne ('-release-update-proxy -config "'+$stub+'"')){throw 'BAD_HELPER'}
+ # Exercise real short-lived children before stubbing the service call.
+ $shell=(Get-Process -Id $PID).Path
+ foreach($code in 0,17){
+  $arguments='-NoProfile -NonInteractive -Command "[Console]::Error.Write(''fixture'');exit '+$code+'"'
+  $failed=$false
+  try{Invoke-VeliqProxyProcess $shell $arguments 'OWNER_PROXY_ENDPOINT' $root}
+  catch{if($_.Exception.Message -ne 'OWNER_PROXY_ENDPOINT_PREPARE_FAILED'){throw};$failed=$true}
+  if($failed -ne ($code -ne 0) -or [IO.File]::ReadAllText((Join-Path $root 'endpoint-prepare.stderr')) -notmatch 'fixture'){throw 'PROXY_CHILD_RESULT_LOST'}
+ }
+ function Invoke-VeliqProxyProcess($FilePath,$ArgumentList,$FailurePrefix){
+  if($FilePath -cne $stub -or $ArgumentList -cne ('-release-update-proxy -config "'+$stub+'"') -or $FailurePrefix -ne 'OWNER_PROXY_RELEASE'){throw 'BAD_HELPER'}
   $script:invocations++
   if(!$script:leave){[IO.File]::Delete($journal)}
-  $child=[pscustomobject]@{Handle=1;ExitCode=0}
-  $child|Add-Member ScriptMethod WaitForExit {if($args.Count){return $true}}
-  $child|Add-Member ScriptMethod Dispose {}
-  return $child
  }
  $script:leave=$true
  Invoke-VeliqUpdateProxyRelease $stub $stub $pin $snapshot

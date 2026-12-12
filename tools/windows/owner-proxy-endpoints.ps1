@@ -47,16 +47,41 @@ function Invoke-VeliqOwnerEndpointPreparation([string]$Candidate,[string]$Manife
   if((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'OWNER_PROXY_PREPARE_REPARSE_POINT'}
  }
  $arguments='-remember-owner-proxy-endpoints -config "'+$ManifestFile+'"'
- $process=Start-Process -FilePath $Candidate -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $DiagnosticDirectory 'endpoint-prepare.stdout') -RedirectStandardError (Join-Path $DiagnosticDirectory 'endpoint-prepare.stderr')
+ Invoke-VeliqProxyProcess $Candidate $arguments 'OWNER_PROXY_ENDPOINT' $DiagnosticDirectory
+}
+
+# On Windows PowerShell 5.1 Start-Process -PassThru can lose the exit
+# code of a short-lived redirected process. Own the handle from launch.
+function Invoke-VeliqProxyProcess([string]$Binary,[string]$Arguments,[string]$FailurePrefix,[string]$DiagnosticDirectory='') {
+ $info=[Diagnostics.ProcessStartInfo]::new()
+ $info.FileName=$Binary
+ $info.Arguments=$Arguments
+ $info.UseShellExecute=$false
+ $info.CreateNoWindow=$true
+ $info.RedirectStandardOutput=$true
+ $info.RedirectStandardError=$true
+ $child=[Diagnostics.Process]::new()
+ $child.StartInfo=$info
  try{
-  # Windows PowerShell 5.1 otherwise returns a null ExitCode after timed wait.
-  # Retain the native handle while the child exists, then drain redirection.
-  $null=$process.Handle
-  if(!$process.WaitForExit(15000)){$process.Kill();$process.WaitForExit();throw 'OWNER_PROXY_ENDPOINT_PREPARE_TIMEOUT'}
-  $process.WaitForExit()
-  if($null -eq $process.ExitCode){throw 'OWNER_PROXY_ENDPOINT_EXIT_UNAVAILABLE'}
-  if($process.ExitCode -ne 0){throw 'OWNER_PROXY_ENDPOINT_PREPARE_FAILED'}
- }finally{$process.Dispose()}
+  if(!$child.Start()){throw ($FailurePrefix+'_START_FAILED')}
+  $stdout=$child.StandardOutput.ReadToEndAsync()
+  $stderr=$child.StandardError.ReadToEndAsync()
+  if(!$child.WaitForExit(15000)){
+   if(!$child.HasExited){$child.Kill();$null=$child.WaitForExit(3000)}
+   throw ($FailurePrefix+'_TIMEOUT')
+  }
+  $code=$child.ExitCode
+  if(![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout,$stderr),3000)){throw ($FailurePrefix+'_OUTPUT_TIMEOUT')}
+  if($DiagnosticDirectory){
+   [IO.File]::WriteAllText((Join-Path $DiagnosticDirectory 'endpoint-prepare.stdout'),$stdout.Result)
+   [IO.File]::WriteAllText((Join-Path $DiagnosticDirectory 'endpoint-prepare.stderr'),$stderr.Result)
+  }
+  if($null -eq $code){throw ($FailurePrefix+'_EXIT_UNAVAILABLE')}
+  if($code -ne 0){
+   if($FailurePrefix -eq 'OWNER_PROXY_ENDPOINT'){throw 'OWNER_PROXY_ENDPOINT_PREPARE_FAILED'}
+   throw ($FailurePrefix+'_FAILED')
+  }
+ }finally{$child.Dispose()}
 }
 
 # Журнал — изменяемое состояние, а не часть EXE. Холодный снимок делается
@@ -191,12 +216,6 @@ function Invoke-VeliqUpdateProxyRelease([string]$Candidate,[string]$ManifestFile
  }
  if($ExpectedHash -notmatch '^[0-9a-f]{64}$' -or (Get-FileHash -LiteralPath $Candidate -Algorithm SHA256 -ErrorAction Stop).Hash -ine $ExpectedHash){throw 'OWNER_PROXY_RELEASE_BINARY_CHANGED'}
  $arguments='-release-update-proxy -config "'+$ManifestFile+'"'
- $process=Start-Process -FilePath $Candidate -ArgumentList $arguments -WindowStyle Hidden -PassThru -ErrorAction Stop
- try{
-  $null=$process.Handle
-  if(!$process.WaitForExit(15000)){$process.Kill();$process.WaitForExit();throw 'OWNER_PROXY_RELEASE_TIMEOUT'}
-  $process.WaitForExit()
-  if($null -eq $process.ExitCode -or $process.ExitCode -ne 0){throw 'OWNER_PROXY_RELEASE_FAILED'}
- }finally{$process.Dispose()}
+ Invoke-VeliqProxyProcess $Candidate $arguments 'OWNER_PROXY_RELEASE'
  if(Test-Path -LiteralPath $Snapshot.path -ErrorAction Stop){throw 'OWNER_PROXY_RELEASE_PENDING'}
 }
