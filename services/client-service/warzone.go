@@ -247,7 +247,7 @@ func (c *Controller) openWarzone(ctx context.Context, conn net.Conn, host string
 	if err != nil {
 		return nil, errors.Join(errWarzoneOwner, err)
 	}
-	return c.openWarzoneOrigin(ctx, src, owner, host, browserproxy.NewDoHResolver().Lookup)
+	return c.openWarzoneOrigin(ctx, src, owner, host, browserproxy.NewDoHResolver().LookupForUpdate)
 }
 
 func (c *Controller) openWarzoneOrigin(ctx context.Context, src netip.AddrPort, owner browserproxy.Owner, host string, lookup browserproxy.DNSLookup) (net.Conn, error) {

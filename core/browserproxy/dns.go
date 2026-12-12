@@ -148,11 +148,22 @@ func decodeDNS(data []byte, name dnsmessage.Name) (DNSAnswer, error) {
 	return DNSAnswer{}, errors.New("DNS_CNAME_LIMIT")
 }
 func (r *DoHResolver) Lookup(ctx context.Context, host string, open DNSOpen) (DNSAnswer, error) {
+	return r.lookup(ctx, host, open, false)
+}
+
+// LookupForUpdate reports a retryable timeout only if every provider
+// exhausted its budget. Preserve ordinary lookup errors for other callers.
+func (r *DoHResolver) LookupForUpdate(ctx context.Context, host string, open DNSOpen) (DNSAnswer, error) {
+	return r.lookup(ctx, host, open, true)
+}
+
+func (r *DoHResolver) lookup(ctx context.Context, host string, open DNSOpen, update bool) (DNSAnswer, error) {
 	name, data, err := dnsQuestion(host)
 	if err != nil {
 		return DNSAnswer{}, err
 	}
 	last := errors.New("DNS_DOH_UNAVAILABLE")
+	allExpired := len(r.providers) > 0
 	for i, p := range r.providers {
 		budget := 600 * time.Millisecond
 		if d, ok := ctx.Deadline(); ok {
@@ -162,7 +173,19 @@ func (r *DoHResolver) Lookup(ctx context.Context, host string, open DNSOpen) (DN
 			}
 		}
 		sub, stop := context.WithTimeout(ctx, budget)
-		answer, e := r.query(sub, p, data, name, open)
+		dial := open
+		if update {
+			// net/http detaches DialContext from the request deadline. This
+			// transport serves one query, so bind its OPEN to that query.
+			dial = func(_ context.Context, dst netip.AddrPort) (net.Conn, error) {
+				if err := sub.Err(); err != nil {
+					return nil, err
+				}
+				return open(sub, dst)
+			}
+		}
+		answer, e := r.query(sub, p, data, name, dial)
+		allExpired = allExpired && errors.Is(sub.Err(), context.DeadlineExceeded)
 		stop()
 		if e == nil {
 			answer.Source = "RELAY_DOH_" + p.host
@@ -173,6 +196,9 @@ func (r *DoHResolver) Lookup(ctx context.Context, host string, open DNSOpen) (DN
 		if ctx.Err() != nil {
 			break
 		}
+	}
+	if update && allExpired && ctx.Err() == nil {
+		return DNSAnswer{}, context.DeadlineExceeded
 	}
 	return DNSAnswer{}, last
 }
