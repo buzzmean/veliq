@@ -169,3 +169,34 @@ function Assert-VeliqDiagnosticJournalPreserved([string]$Before,[string]$After) 
  }
  return [pscustomobject]@{preserved=$true;baseline_events=$a.events.Count;current_events=$b.events.Count;lost=[uint64]$b.value.lost;new_lost=0}
 }
+
+# A pre-884 binary cannot parse the GeoTrust lease after an interrupted stop.
+# Only invoke the verified, still-installed candidate, before binary rollback.
+function Invoke-VeliqUpdateProxyRelease([string]$Candidate,[string]$ManifestFile,[string]$ExpectedHash,$Snapshot) {
+ if(!(Test-Path -LiteralPath $Snapshot.path -ErrorAction Stop)){return}
+ $item=Get-Item -LiteralPath $Snapshot.path -Force -ErrorAction Stop
+ if($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -gt 524288){throw 'OWNER_PROXY_LEASE_INVALID'}
+ $lease=Get-Content -Raw -Encoding UTF8 -LiteralPath $Snapshot.path -ErrorAction Stop|ConvertFrom-Json -ErrorAction Stop
+ $requiresRelease=$false
+ foreach($field in 'installed','previous'){
+  $entry=$lease.PSObject.Properties[$field]
+  if($entry -and $entry.Value -and $entry.Value.PSObject.Properties['bypass'] -and ([string]$entry.Value.bypass).EndsWith(';status.geotrust.com;cdp.geotrust.com',[StringComparison]::Ordinal)){
+   $requiresRelease=$true
+  }
+ }
+ if(!$requiresRelease){return}
+ foreach($path in @($Candidate,$ManifestFile)){
+  if(![IO.Path]::IsPathRooted($path) -or $path.IndexOfAny([char[]]@('"',"`r","`n")) -ge 0){throw 'OWNER_PROXY_RELEASE_PATH_INVALID'}
+  if((Get-Item -LiteralPath $path -Force -ErrorAction Stop).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'OWNER_PROXY_RELEASE_REPARSE_POINT'}
+ }
+ if($ExpectedHash -notmatch '^[0-9a-f]{64}$' -or (Get-FileHash -LiteralPath $Candidate -Algorithm SHA256 -ErrorAction Stop).Hash -ine $ExpectedHash){throw 'OWNER_PROXY_RELEASE_BINARY_CHANGED'}
+ $arguments='-release-update-proxy -config "'+$ManifestFile+'"'
+ $process=Start-Process -FilePath $Candidate -ArgumentList $arguments -WindowStyle Hidden -PassThru -ErrorAction Stop
+ try{
+  $null=$process.Handle
+  if(!$process.WaitForExit(15000)){$process.Kill();$process.WaitForExit();throw 'OWNER_PROXY_RELEASE_TIMEOUT'}
+  $process.WaitForExit()
+  if($null -eq $process.ExitCode -or $process.ExitCode -ne 0){throw 'OWNER_PROXY_RELEASE_FAILED'}
+ }finally{$process.Dispose()}
+ if(Test-Path -LiteralPath $Snapshot.path -ErrorAction Stop){throw 'OWNER_PROXY_RELEASE_PENDING'}
+}

@@ -45,7 +45,7 @@ func readOwnerProxyLease(path, owner string) (*ownerProxyLease, error) {
 	return &lease, nil
 }
 func ownedAuthorityProxy(s wp.OwnerProxyState) bool {
-	if s.Bypass != "" && s.Bypass != storeDeliveryProxyBypass && s.Bypass != storeDeliveryProxyBypassV1 {
+	if s.Bypass != "" && s.Bypass != storeDeliveryProxyBypass && s.Bypass != storeDeliveryProxyBypassV2 && s.Bypass != storeDeliveryProxyBypassV1 {
 		return false
 	}
 	if s.Flags == 3 && s.PAC == "" {
@@ -182,6 +182,13 @@ func acquireOwnerProxyState(ctx context.Context, path, owner string, desired wp.
 	return nil
 }
 func releaseOwnerProxy(ctx context.Context, path, owner string, exchange ownerProxyExchange, loopbacks ...*uwpLoopback) (result error) {
+	lease, err := readOwnerProxyLease(path, owner)
+	if err != nil {
+		return err
+	}
+	return releaseKnownOwnerProxy(ctx, path, owner, lease, exchange, loopbacks...)
+}
+func releaseKnownOwnerProxy(ctx context.Context, path, owner string, lease *ownerProxyLease, exchange ownerProxyExchange, loopbacks ...*uwpLoopback) (result error) {
 	defer func() {
 		if result == nil || errors.Is(result, errOwnerProxyForeign) {
 			for _, u := range loopbacks {
@@ -191,10 +198,6 @@ func releaseOwnerProxy(ctx context.Context, path, owner string, exchange ownerPr
 			}
 		}
 	}()
-	lease, err := readOwnerProxyLease(path, owner)
-	if err != nil {
-		return err
-	}
 	if lease == nil {
 		return clearSavedOwnerEndpoint(ctx, filepath.Dir(path), owner, exchange)
 	}
@@ -262,6 +265,27 @@ func clearSavedOwnerEndpoint(ctx context.Context, dir, owner string, exchange ow
 		return errors.New("OWNER_PROXY_RESTORE_READBACK_MISMATCH")
 	}
 	return err
+}
+
+// ReleaseUpdateProxy runs in the stopped candidate's executable, before the
+// installer replaces it. Unlike startup cleanup it must not defer a missing
+// session or silently accept foreign changes and discard the journal.
+func ReleaseUpdateProxy(manifestPath string) error {
+	m, err := LoadManifest(manifestPath)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	return releaseUpdateLease(ctx, filepath.Join(m.StateDirectory, "browser-owner-proxy.json"), m.OwnerSID, exchangeOwnerProxy, newNativeLoopback(m.StateDirectory))
+}
+
+func releaseUpdateLease(ctx context.Context, path, owner string, exchange ownerProxyExchange, loopbacks ...*uwpLoopback) error {
+	lease, err := readOwnerProxyLease(path, owner)
+	if err != nil || lease == nil {
+		return err
+	}
+	return releaseKnownOwnerProxy(ctx, path, owner, lease, exchange, loopbacks...)
 }
 
 func ResetStaleOwnerProxy(m Manifest) error {

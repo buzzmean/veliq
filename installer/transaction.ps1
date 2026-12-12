@@ -270,6 +270,7 @@ try{
    # Closing the old GUI calls optimize=false and releases its reversible
    # proxy lease. Preserve the address and rollback journal before that step.
    Assert-TransactionTree $IncomingService
+   $record.proxy_candidate_sha256=(Get-FileHash -LiteralPath $IncomingService -Algorithm SHA256).Hash
    Assert-TransactionTree $OwnerProxyHelper
    $savedHelper=Join-Path $transaction 'owner-proxy-endpoints.ps1'
    Copy-Item -LiteralPath $OwnerProxyHelper -Destination $savedHelper
@@ -332,6 +333,13 @@ try{
     Stop-Service VELIQ -ErrorAction Stop
     (Get-Service VELIQ).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
     if($scm.ProcessId -gt 0){try{$p=[Diagnostics.Process]::GetProcessById([int]$scm.ProcessId);try{if(!$p.WaitForExit(30000)){throw 'INSTALL_ROLLBACK_SERVICE_BUSY'}}finally{$p.Dispose()}}catch [ArgumentException]{}}
+   }
+   if($scm -and $record.PSObject.Properties['proxy_candidate_sha256']){
+    $savedHelper=Join-Path $transaction 'owner-proxy-endpoints.ps1'
+    if((Get-FileHash -LiteralPath $savedHelper).Hash -cne $record.proxy_helper_sha256){throw 'OWNER_PROXY_ROLLBACK_HELPER_CHANGED'}
+    . $savedHelper
+    $proxySnapshot=Get-Content -Raw -LiteralPath (Join-Path $transaction 'owner-proxy-snapshot.json')|ConvertFrom-Json
+    Invoke-VeliqUpdateProxyRelease (Join-Path $serviceRoot 'veliq-service.exe') (Join-Path $serviceRoot 'service.json') $record.proxy_candidate_sha256 $proxySnapshot
    }
    foreach($name in $names){
     $path=Join-Path $app $name

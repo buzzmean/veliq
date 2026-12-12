@@ -61,6 +61,7 @@ New-Item -ItemType Directory -Path $backup|Out-Null
 $oldAcl=Get-Acl -LiteralPath $target
 $oldAcl.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::All)|Set-Content -LiteralPath (Join-Path $backup 'binary.sddl') -Encoding ASCII
 Copy-Item -LiteralPath $target -Destination (Join-Path $backup 'veliq-service.exe')
+$candidateProxyHash=(Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
 $proxyLeaseBackup=Save-VeliqOwnerProxyLease $manifestFile $backup
 $journalBackup=if($JournalBackupDirectory){[IO.Path]::GetFullPath($JournalBackupDirectory)}else{$backup}
 $null=Get-VeliqDiagnosticJournalPath $manifestFile
@@ -150,6 +151,7 @@ try{
   Stop-Service VELIQ -ErrorAction SilentlyContinue
   $service.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
   if($null -ne $failedService -and $failedService.ProcessId -gt 0){try{$failedProcess=[Diagnostics.Process]::GetProcessById([int]$failedService.ProcessId);if(!$failedProcess.WaitForExit(30000)){throw 'Failed service image still running; backup retained'}}catch [ArgumentException]{} }
+  Invoke-VeliqUpdateProxyRelease $target $manifestFile $candidateProxyHash $proxyLeaseBackup
   $savedService=Join-Path $backup 'veliq-service.exe'
   if($SilentVersion){Install-VeliqVerifiedFile $savedService $target (Get-FileHash -LiteralPath $savedService).Hash}
   else{Copy-Item -LiteralPath $savedService -Destination $target -Force}

@@ -1,5 +1,6 @@
 ﻿$ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot '../../tools/windows/owner-proxy-endpoints.ps1')
+& (Join-Path $PSScriptRoot 'update-proxy-release-checks.ps1')
 $root=Join-Path ([IO.Path]::GetTempPath()) ('veliq-journal-'+[Guid]::NewGuid().ToString('N'))
 $state=Join-Path $root 'state';$backup=Join-Path $root 'backup'
 try{

@@ -146,7 +146,18 @@ func main() {
 	watchdog := flag.Bool("browser-policy-watchdog", false, "independent owned policy cleanup; no capture/enroll/Internet")
 	cleanup := flag.Bool("cleanup-browser-policy", false, "remove only journal-owned browser policies; no capture/enrollment/network")
 	console := flag.Bool("console", false, "run as an interactive service host for diagnostics")
+	releaseUpdate := flag.Bool("release-update-proxy", false, "release the stopped candidate's proxy lease before restoring a previous service")
 	flag.Parse()
+	if *releaseUpdate {
+		if flag.NFlag() != 2 || flag.NArg() != 0 || *path == "" || requireEndpointAdministrator() != nil {
+			os.Exit(1)
+		}
+		if err := clientservice.ReleaseUpdateProxy(*path); err != nil {
+			slog.Error("update proxy release failed", "class", "OWNER_PROXY_RELEASE_FAILED")
+			os.Exit(1)
+		}
+		return
+	}
 	if *rememberEndpoints {
 		if err := requireEndpointAdministrator(); err != nil {
 			slog.Error("owner endpoint preparation refused", "class", "OWNER_PROXY_ADMIN_REQUIRED")
