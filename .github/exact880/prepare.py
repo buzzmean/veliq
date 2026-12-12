@@ -13,7 +13,7 @@ def check(ok):
 def get(endpoint, target, size, sha):
     with target.open('xb') as stream:
         subprocess.run(["gh", "api", "repos/buzzmean/veliq/"+endpoint,
-                        "-H", "Accept: application/octet-stream"],
+                        "-H", "Accept: " + ("application/json" if endpoint.startswith("actions/") else "application/octet-stream")],
                        stdout=stream, stderr=subprocess.DEVNULL, check=True, timeout=160)
     check(target.stat().st_size == size and hashlib.sha256(target.read_bytes()).hexdigest() == sha)
 
