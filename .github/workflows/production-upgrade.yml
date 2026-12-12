@@ -1,6 +1,7 @@
 name: Isolated production upgrade
 on:
   push:
+    branches-ignore: ['ci/880-win-isolated-20261212']
     paths: &deployment-paths
       - '.github/workflows/production-upgrade.yml'
       - 'core/**'

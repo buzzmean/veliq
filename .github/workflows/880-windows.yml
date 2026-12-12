@@ -1,0 +1,50 @@
+name: VELIQ 880 Windows isolated checks
+on:
+  push:
+    branches: ['ci/880-win-isolated-20261212']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 421d5c10e2a58422efc016958c286084e4fdb267
+          persist-credentials: false
+      - name: Confirm source tree
+        run: |
+          if ((git rev-parse 'HEAD^{tree}') -ne 'f26fc5dfe6c99037e2a2cd21617d593197bad635') { throw 'Unexpected source tree' }
+          if ((Get-Content VERSION -Raw).Trim() -ne '0.3.880') { throw 'Version mismatch' }
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: PowerShell update commit and rollback, restart, Warzone and capture
+        run: |
+          $tests = @('TestSilentUpdaterApplyAndRollback','TestSilentRestartEvidence','TestWarzoneSilentOriginReleasesOnlyItsFlow','TestWarzoneFirstReplyDisarmsTimeout','TestAntiCheatRecoveryAfterFailedResume')
+          $pattern = '^(' + ($tests -join '|') + ')$'
+          $result = & go test -count=1 -timeout=180s -json ./services/client-service -run $pattern
+          $code = $LASTEXITCODE
+          $events = @($result | ForEach-Object { $_ | ConvertFrom-Json })
+          $events | Where-Object { $_.Action -in 'pass','fail','skip' } | ForEach-Object { Write-Host $_.Action $_.Test $_.Elapsed }
+          if ($code -ne 0) { throw 'Go tests failed' }
+          $passed = @($events | Where-Object Action -eq 'pass' | ForEach-Object { $_.Test })
+          foreach ($case in ($tests + @('TestSilentUpdaterApplyAndRollback/commit','TestSilentUpdaterApplyAndRollback/rollback'))) {
+            if ($case -notin $passed) { throw "Missing PASS: $case" }
+          }
+          if ($events.Action -contains 'skip') { throw 'Unexpected skip' }
+      - uses: actions/setup-dotnet@v4
+        if: success() || failure()
+        with:
+          dotnet-version: '8.0.x'
+      - name: WPF build and desktop tests
+        if: success() || failure()
+        run: |
+          dotnet build apps/desktop -c Release -p:NuGetAudit=false
+          if ($LASTEXITCODE) { exit 1 }
+          dotnet test tests/desktop -c Release -p:NuGetAudit=false --logger "trx;LogFileName=desktop.trx" --results-directory "$env:RUNNER_TEMP/results"
+          if ($LASTEXITCODE) { exit 1 }
+          [xml]$report = Get-Content "$env:RUNNER_TEMP/results/desktop.trx" -Raw
+          if ([int]$report.TestRun.ResultSummary.Counters.passed -lt 358) { throw 'Incomplete desktop test run' }
