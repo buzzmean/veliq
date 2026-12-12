@@ -45,7 +45,7 @@ script = part(1,175) + r"""
  $born=(Get-Process -Id $svcBefore.ProcessId).StartTime.Ticks
  $probeResult=& go test -mod=readonly -count=1 -timeout=40s -json -run '^TestOneClientLinkCycle$' ./core/controlclient
  if($LASTEXITCODE -ne 0){throw 'LINK_CYCLE_FAILED'}
- $passedCycle=@($probeResult | ForEach-Object {$_ | ConvertFrom-Json} | Where-Object {$_.Action -eq 'pass' -and $_.Test -ceq 'TestOneClientLinkCycle'})
+ $passedCycle=@($probeResult | ForEach-Object {$_ | ConvertFrom-Json} | Where-Object {$_.Action -eq 'pass' -and $null -ne $_.PSObject.Properties['Test'] -and $_.Test -ceq 'TestOneClientLinkCycle'})
  if($passedCycle.Count -ne 1){throw 'LINK_TEST_NOT_RUN'}
  $svcAfter=Assert-OwnedRecoveryFixture $installed
  if($svcBefore.ProcessId -ne $svcAfter.ProcessId -or (Get-Process -Id $svcAfter.ProcessId).StartTime.Ticks -ne $born -or (Invoke-ServiceIPC 'status').version -cne '0.3.880'){throw 'SERVICE_CHANGED_DURING_LINK_CHECK'}

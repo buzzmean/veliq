@@ -163,6 +163,23 @@ jobs:
         $missing = @($expected | Where-Object { $_ -cnotin $passed })
         if ($exit -ne 0 -or $bad.Count -or $missing.Count) {throw 'Incomplete or failed test run'}
         Write-Host "PASS $($expected.Count) top-level tests, no skips"
+    - name: Check strict PowerShell parsing of Go test and package results
+      shell: powershell
+      working-directory: candidate
+      run: |
+        Set-StrictMode -Version Latest
+        $ErrorActionPreference='Stop'
+        $lines=Get-Content tests/windows-tools/migration-smoke.ps1
+        $parse=@($lines | Where-Object { $_.Trim().StartsWith('$passedCycle=') })
+        if ($parse.Count -ne 1) {throw 'EXPECTED_ONE_PARSER'}
+        $parser=[scriptblock]::Create($parse[0])
+        $package='{"Action":"pass","Package":"example"}'
+        $probeResult=@($package)
+        . $parser
+        if ($passedCycle.Count -ne 0) {throw 'FALSE_PACKAGE_PASS'}
+        $probeResult=@('{"Action":"pass","Test":"TestOneClientLinkCycle"}',$package)
+        . $parser
+        if ($passedCycle.Count -ne 1) {throw 'MISSING_CASE_PASS'}
     - name: Real Setup 878, broken 880, automatic rollback, SYSTEM upgrade, uninstall
       shell: powershell
       env:
