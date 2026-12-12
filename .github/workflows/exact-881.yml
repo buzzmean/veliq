@@ -1,0 +1,68 @@
+name: Exact 881 offline Setup
+on:
+  push:
+    branches: [ci/exact-881-20261212]
+    paths: ['.github/workflows/exact-881.yml', '.github/exact881/**']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  lifecycle:
+    if: github.repository == 'buzzmean/veliq'
+    runs-on: windows-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [fresh, upgrade]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch and verify pinned inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FIXTURE_HOST: ${{ runner.environment }}
+          SCENARIO: ${{ matrix.scenario }}
+        run: python .github/exact881/prepare.py
+      - name: Inspect static fallback configuration without executing the client
+        shell: pwsh
+        run: |
+          . ./tools/windows/release-fallback.ps1
+          . ./tools/windows/release-version.ps1
+          foreach($name in 'VELIQ-Setup.exe','veliq-service.exe','VELIQ.exe'){
+            Assert-VeliqEmbeddedVersion "$env:RUNNER_TEMP/exact881/$name" '0.3.881' | Out-Null
+          }
+          Write-Host 'THREE_PE_VERSIONS_PASS'
+          $pair=Get-VeliqReleaseFallback
+          Assert-VeliqReleaseFallback "$env:RUNNER_TEMP/exact881/veliq-service.exe" $pair.Primary
+          Write-Host 'BOUND_PRIMARY_AND_FALLBACK_PASS'
+          if ($LASTEXITCODE) {throw 'PE_READ_FAILED'}
+      - name: Isolate before Setup, check IPC, automatic SCM recovery and removal
+        shell: powershell
+        env:
+          VELIQ_BETA_INSTALL_SMOKE: '1'
+          FIXTURE_HOST: ${{ runner.environment }}
+          SCENARIO: ${{ matrix.scenario }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $ok=@{}
+          try {
+            & ./tests/windows-tools/exact881.ps1 | ForEach-Object {
+              $s=[string]$_
+              if($s -cmatch '^BETA_([A-Z0-9_]+)_PASS '){
+                $ok[$Matches[1]]=$true
+                Write-Host ($Matches[1]+' PASS')
+              } elseif($s -cmatch '^(BETA_INSTALLER_START stage=[a-zA-Z0-9_-]+|CONFIG_FALLBACK_[A-Z]+|AUTOMATIC_RECOVERY_MS=[0-9]+)$'){
+                Write-Host $s
+                if($s.StartsWith('AUTOMATIC_RECOVERY_MS=')){$ok['RECOVERY']=$true}
+              }
+            }
+          } catch {
+            Write-Host ('FAILED line='+$_.InvocationInfo.ScriptLineNumber+' type='+$_.Exception.GetType().Name)
+            if($_.Exception.Message -cmatch '^[A-Z_0-9]{3,72}( stage=[a-zA-Z0-9_-]+ expected=[0-9]+ actual=[0-9]+)?$'){Write-Host $_.Exception.Message}
+            throw 'ISOLATED_TEST_FAILED'
+          }
+          $checks=@('ISOLATED','EXACT881','RECOVERY','REMOVED')
+          if($env:SCENARIO -eq 'upgrade'){$checks+=@('BASE876','SYSTEM_UPDATE','BACKGROUND_UPDATE')}
+          foreach($check in $checks){if(!$ok.ContainsKey($check)){throw "MISSING_$check"}}
