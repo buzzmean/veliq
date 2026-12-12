@@ -549,6 +549,8 @@ func (s *Server) handle(c net.Conn, acceptedAt time.Time) {
 		if errors.Is(planErr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			plan.Probe = "NETWORK_TIMEOUT"
 		}
+	} else if plan.Policy.Action == flowpolicy.Block && plan.Probe == "" {
+		plan.Probe = "ORIGIN_POLICY_BLOCK"
 	}
 	s.mu.Lock()
 	s.next++
