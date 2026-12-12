@@ -90,10 +90,27 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           if ((Get-FileHash bin/beta-installer-smoke/output/VELIQ-Setup.exe).Hash -ne $env:SETUP_SHA) { throw 'SETUP_CHANGED' }
-          $lines = & ./tests/windows-tools/beta-installer-smoke.ps1 -SetupExecutable './bin/beta-installer-smoke/output/VELIQ-Setup.exe' -PackageDirectory './bin/beta-installer-smoke/payload' -ExpectedCommit $env:EXPECTED_COMMIT
+          $passed = @{}
+          & ./tests/windows-tools/beta-installer-smoke.ps1 -SetupExecutable './bin/beta-installer-smoke/output/VELIQ-Setup.exe' -PackageDirectory './bin/beta-installer-smoke/payload' -ExpectedCommit $env:EXPECTED_COMMIT | ForEach-Object {
+            $line = [string]$_
+            if ($line -cmatch '^BETA_([A-Z0-9_]+)_PASS (.*)$') {
+              $passed[$Matches[1]] = $true
+              Write-Host ($Matches[1] + ' PASS')
+            } elseif ($line -cmatch '^BETA_INSTALLER_PRIMARY_FAILURE code=[A-Z0-9_]+ line=[0-9]+ type=[A-Za-z0-9_]+$' -or
+                      $line -cmatch '^BETA_INSTALL_RESULT (result|step|code)=[A-Z0-9_]+$') {
+              Write-Host $line
+            } elseif ($line -cmatch '^BETA_TRANSACTION_TRACE (.+)$') {
+              try {
+                $detail = $Matches[1] | ConvertFrom-Json
+                foreach ($key in 'stage','code','action') {
+                  $v = [string]$detail.$key
+                  if ($v -cmatch '^[A-Za-z0-9_-]{1,80}$') { Write-Host "TRACE $key=$v" }
+                }
+              } catch { Write-Host 'TRACE_INVALID' }
+            }
+          }
           foreach ($check in 'SERVICE_FAILURE_ROLLBACK','REINSTALL','CRASH_RECOVERY','DOWNGRADE_REFUSED','BACKGROUND_UPDATE','SYSTEM_UPDATE','INSTALLER_SMOKE') {
-            if (!($lines -match "^BETA_${check}_PASS ")) { throw "MISSING_$check" }
-            Write-Host "$check PASS"
+            if (!$passed.ContainsKey($check)) { throw "MISSING_$check" }
           }
       - name: Setup session policy (PowerShell 7)
         shell: pwsh
@@ -108,8 +125,25 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           if ((Get-FileHash bin/beta-installer-smoke/output/VELIQ-Setup.exe).Hash -ne $env:SETUP_SHA) { throw 'SETUP_CHANGED' }
-          $lines = & ./tests/windows-tools/beta-installer-smoke.ps1 -SetupExecutable './bin/beta-installer-smoke/output/VELIQ-Setup.exe' -PackageDirectory './bin/beta-installer-smoke/payload' -ExpectedCommit $env:EXPECTED_COMMIT
+          $passed = @{}
+          & ./tests/windows-tools/beta-installer-smoke.ps1 -SetupExecutable './bin/beta-installer-smoke/output/VELIQ-Setup.exe' -PackageDirectory './bin/beta-installer-smoke/payload' -ExpectedCommit $env:EXPECTED_COMMIT | ForEach-Object {
+            $line = [string]$_
+            if ($line -cmatch '^BETA_([A-Z0-9_]+)_PASS (.*)$') {
+              $passed[$Matches[1]] = $true
+              Write-Host ($Matches[1] + ' PASS')
+            } elseif ($line -cmatch '^BETA_INSTALLER_PRIMARY_FAILURE code=[A-Z0-9_]+ line=[0-9]+ type=[A-Za-z0-9_]+$' -or
+                      $line -cmatch '^BETA_INSTALL_RESULT (result|step|code)=[A-Z0-9_]+$') {
+              Write-Host $line
+            } elseif ($line -cmatch '^BETA_TRANSACTION_TRACE (.+)$') {
+              try {
+                $detail = $Matches[1] | ConvertFrom-Json
+                foreach ($key in 'stage','code','action') {
+                  $v = [string]$detail.$key
+                  if ($v -cmatch '^[A-Za-z0-9_-]{1,80}$') { Write-Host "TRACE $key=$v" }
+                }
+              } catch { Write-Host 'TRACE_INVALID' }
+            }
+          }
           foreach ($check in 'SERVICE_FAILURE_ROLLBACK','REINSTALL','CRASH_RECOVERY','DOWNGRADE_REFUSED','BACKGROUND_UPDATE','SYSTEM_UPDATE','INSTALLER_SMOKE') {
-            if (!($lines -match "^BETA_${check}_PASS ")) { throw "MISSING_$check" }
-            Write-Host "$check PASS"
+            if (!$passed.ContainsKey($check)) { throw "MISSING_$check" }
           }
