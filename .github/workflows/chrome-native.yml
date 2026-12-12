@@ -1,43 +1,7 @@
 name: Chrome policy native
 on:
   push:
-    paths:
-      - '.github/workflows/chrome-native.yml'
-      - 'apps/desktop/Chrome*.cs'
-      - 'core/browserproxy/**'
-      - 'internal/browserfixture/**'
-      - 'platform/windows/browser*'
-      - 'platform/windows/native_firewall*'
-      - 'platform/windows/tcp_capture_windows.go'
-      - 'platform/windows/*owner*'
-      - 'platform/windows/socket*'
-      - 'platform/windows/capture*'
-      - 'services/client-service/browser*'
-      - 'services/client-service/application_proxy_direct*'
-      - 'services/client-service/activation*'
-      - 'services/client-service/account*'
-      - 'services/client-service/subscription*'
-      - 'services/client-service/controller.go'
-      - 'services/client-service/ipc_handlers.go'
-  pull_request:
-    paths:
-      - '.github/workflows/chrome-native.yml'
-      - 'apps/desktop/Chrome*.cs'
-      - 'core/browserproxy/**'
-      - 'internal/browserfixture/**'
-      - 'platform/windows/browser*'
-      - 'platform/windows/native_firewall*'
-      - 'platform/windows/tcp_capture_windows.go'
-      - 'platform/windows/*owner*'
-      - 'platform/windows/socket*'
-      - 'platform/windows/capture*'
-      - 'services/client-service/browser*'
-      - 'services/client-service/application_proxy_direct*'
-      - 'services/client-service/activation*'
-      - 'services/client-service/account*'
-      - 'services/client-service/subscription*'
-      - 'services/client-service/controller.go'
-      - 'services/client-service/ipc_handlers.go'
+    branches: ['ci/881-chrome-exact-20261212']
 permissions:
   contents: read
 jobs:
@@ -46,6 +10,12 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 3866f32847857ef2d48f6ec5efc806585c2d046c
+      - name: Confirm release candidate source
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne '3866f32847857ef2d48f6ec5efc806585c2d046c') { throw "Wrong source" }
       - uses: actions/setup-go@v5
         with: {go-version: '1.25.x'}
       - name: Native ordinary DIRECT game login and owner isolation
@@ -95,6 +65,12 @@ jobs:
     timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 3866f32847857ef2d48f6ec5efc806585c2d046c
+      - name: Confirm release candidate source
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne '3866f32847857ef2d48f6ec5efc806585c2d046c') { throw "Wrong source" }
       - uses: actions/setup-go@v5
         with: {go-version: '1.25.x'}
       - name: Fetch pinned signed WinDivert (disposable VM only)

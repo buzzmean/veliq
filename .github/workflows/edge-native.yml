@@ -1,6 +1,7 @@
 name: Edge policy acceptance
 on:
   push:
+    branches-ignore: ['ci/881-chrome-exact-20261212']
     paths:
       - '.github/workflows/edge-native.yml'
       - 'apps/desktop/EdgeRouting*.cs'
