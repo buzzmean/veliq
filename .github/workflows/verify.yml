@@ -1,5 +1,8 @@
 name: Verify
-on: [push, pull_request]
+on:
+  push:
+    branches-ignore: ['ci/878-880-upgrade-20261212']
+  pull_request:
 permissions:
   contents: read
 jobs:

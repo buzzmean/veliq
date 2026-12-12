@@ -1,5 +1,9 @@
 name: Relay release and route test
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches-ignore: ['ci/878-880-upgrade-20261212']
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

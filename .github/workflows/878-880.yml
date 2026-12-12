@@ -1,0 +1,197 @@
+name: VELIQ isolated 878 to 880 upgrade
+'on':
+  push:
+    branches:
+    - ci/878-880-upgrade-20261212
+    paths:
+    - .github/workflows/878-880.yml
+permissions:
+  contents: read
+jobs:
+  migration:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        path: harness
+        ref: ${{ github.sha }}
+        persist-credentials: false
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        path: old
+        ref: a9ec7e92e26141c90b2e8a2f0f3ac85f41ee6d9a
+        persist-credentials: false
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        path: candidate
+        ref: f225559fba316d7bf6b6cbc2c998c4ee81100f41
+        persist-credentials: false
+    - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      with:
+        go-version: 1.25.14
+        cache: false
+    - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+      with:
+        dotnet-version: 8.0.x
+    - name: 878 Confirm 878 tree and version
+      shell: pwsh
+      run: |
+        if ((git rev-parse 'HEAD^{tree}') -ne 'cd5e23dacb20b7150b8da70e65a94cb2e5b96c5e') { throw 'TREE_MISMATCH' }
+        if ((Get-Content VERSION -Raw).Trim() -ne '0.3.878') { throw 'WRONG_VERSION' }
+      working-directory: old
+    - name: 878 Build desktop
+      shell: powershell
+      run: ./tools/windows/build-desktop.ps1
+      working-directory: old
+    - name: 878 Build service for disposable Setup
+      shell: pwsh
+      env:
+        EXPECTED_COMMIT: a9ec7e92e26141c90b2e8a2f0f3ac85f41ee6d9a
+      run: ./tools/windows/package-r1-service.ps1 -ExpectedCommit $env:EXPECTED_COMMIT -OutputDirectory (Join-Path $PWD 'bin/beta-service-ps7')
+      working-directory: old
+    - name: 878 Compile actual Setup with a disposable public CA (no artifact publication)
+      shell: powershell
+      run: |
+        $download=Join-Path $env:RUNNER_TEMP 'innosetup-6.4.3.exe'
+        Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_4_3/innosetup-6.4.3.exe' -OutFile $download
+        $signature=Get-AuthenticodeSignature -LiteralPath $download
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Jordan Russell|O=Pyrsys B\.V\.') { throw 'INNO_INSTALLER_SIGNATURE_INVALID' }
+        $compilerHome=Join-Path $env:RUNNER_TEMP 'veliq-inno-6.4.3'
+        $process=Start-Process -FilePath $download -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="'+$compilerHome+'"')) -Wait -PassThru
+        if ($process.ExitCode -ne 0) { throw 'INNO_INSTALL_FAILED' }
+        $trust=Join-Path $env:RUNNER_TEMP 'beta-disposable-ca'
+        New-Item $trust -ItemType Directory | Out-Null
+        $rsa=[Security.Cryptography.RSACryptoServiceProvider]::new(2048)
+        $rsa.PersistKeyInCsp=$false
+        $request=[Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=VELIQ disposable beta installer CA',$rsa,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)
+        $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($true,$false,0,$true))
+        $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new([Security.Cryptography.X509Certificates.X509KeyUsageFlags]::KeyCertSign,$true))
+        $cert=$request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-5),[DateTimeOffset]::UtcNow.AddDays(2))
+        try {
+          $pem='-----BEGIN CERTIFICATE-----'+"`n"+[Convert]::ToBase64String($cert.RawData)+"`n"+'-----END CERTIFICATE-----'+"`n"
+          [IO.File]::WriteAllText((Join-Path $trust 'ca.pem'),$pem,[Text.UTF8Encoding]::new($false))
+        } finally { $cert.Dispose();$rsa.Dispose() }
+        New-Item bin/windows-e2e -ItemType Directory -Force | Out-Null
+        Copy-Item bin/beta-service-ps7/veliq-service.exe bin/windows-e2e/
+        & ./tests/windows-tools/installer-session-policy-checks.ps1 -Compiler (Join-Path $compilerHome 'ISCC.exe')
+        & ./tests/windows-tools/installer-mode-checks.ps1 -Compiler (Join-Path $compilerHome 'ISCC.exe')
+        & ./installer/build.ps1 -PublicTrustDirectory $trust -ControlPlaneUrl 'https://127.0.0.1:1' -ProbeTarget '127.0.0.1:1' -TCPProbeTarget '127.0.0.1:1' -Compiler (Join-Path $compilerHome 'ISCC.exe') -Output (Join-Path $PWD 'bin/beta-installer-smoke')
+      working-directory: old
+    - name: 878 Write snapshot manifest from the exact disposable Setup payload
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $exe = Get-Item bin/beta-installer-smoke/output/VELIQ-Setup.exe
+        $digest = (Get-FileHash $exe.FullName).Hash
+        $receipt = Get-Content bin/beta-installer-smoke/output/versions.json -Raw | ConvertFrom-Json
+        if ($receipt.commit -ne (git rev-parse HEAD) -or $receipt.version -ne '0.3.878' -or $receipt.build -ne 878) { throw 'INVALID_SETUP_RECEIPT' }
+        Write-Host "::notice::Disposable 878 Setup bytes=$($exe.Length) SHA256=$digest"
+        "OLD_SETUP_SHA=$digest" >> $env:GITHUB_ENV
+      working-directory: old
+    - name: 880 Confirm 880 tree and version
+      shell: pwsh
+      run: |
+        if ((git rev-parse 'HEAD^{tree}') -ne 'ef990cba9c775a1830e0dc2c8f9db81c08ba34c6') { throw 'TREE_MISMATCH' }
+        if ((Get-Content VERSION -Raw).Trim() -ne '0.3.880') { throw 'WRONG_VERSION' }
+      working-directory: candidate
+    - name: 880 Build desktop
+      shell: powershell
+      run: ./tools/windows/build-desktop.ps1
+      working-directory: candidate
+    - name: 880 Build service for disposable Setup
+      shell: pwsh
+      env:
+        EXPECTED_COMMIT: f225559fba316d7bf6b6cbc2c998c4ee81100f41
+      run: ./tools/windows/package-r1-service.ps1 -ExpectedCommit $env:EXPECTED_COMMIT -OutputDirectory (Join-Path $PWD 'bin/beta-service-ps7')
+      working-directory: candidate
+    - name: 880 Compile actual Setup with a disposable public CA (no artifact publication)
+      shell: powershell
+      run: |
+        $compilerHome=Join-Path $env:RUNNER_TEMP 'veliq-inno-6.4.3'
+        $trust=Join-Path $env:RUNNER_TEMP 'beta-disposable-ca'
+        New-Item bin/windows-e2e -ItemType Directory -Force | Out-Null
+        Copy-Item bin/beta-service-ps7/veliq-service.exe bin/windows-e2e/
+        & ./tests/windows-tools/installer-session-policy-checks.ps1 -Compiler (Join-Path $compilerHome 'ISCC.exe')
+        & ./tests/windows-tools/installer-mode-checks.ps1 -Compiler (Join-Path $compilerHome 'ISCC.exe')
+        & ./installer/build.ps1 -PublicTrustDirectory $trust -ControlPlaneUrl 'https://127.0.0.1:1' -ProbeTarget '127.0.0.1:1' -TCPProbeTarget '127.0.0.1:1' -Compiler (Join-Path $compilerHome 'ISCC.exe') -Output (Join-Path $PWD 'bin/beta-installer-smoke')
+      working-directory: candidate
+    - name: 880 Write snapshot manifest from the exact disposable Setup payload
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $exe = Get-Item bin/beta-installer-smoke/output/VELIQ-Setup.exe
+        $digest = (Get-FileHash $exe.FullName).Hash
+        $receipt = Get-Content bin/beta-installer-smoke/output/versions.json -Raw | ConvertFrom-Json
+        if ($receipt.commit -ne (git rev-parse HEAD) -or $receipt.version -ne '0.3.880' -or $receipt.build -ne 880) { throw 'INVALID_SETUP_RECEIPT' }
+        Write-Host "::notice::Disposable 880 Setup bytes=$($exe.Length) SHA256=$digest"
+        "SETUP_SHA=$digest" >> $env:GITHUB_ENV
+        $kit = New-Item 'bin/beta-kit' -ItemType Directory -Force
+        $template = Join-Path $kit.FullName 'BETA_RESULTS.template.json'
+        Copy-Item -LiteralPath 'docs/BETA_RESULTS.template.json' -Destination $template
+        $payload = (Resolve-Path 'bin/beta-installer-smoke/payload').Path
+        $entries = @(
+          @{path='veliq-service.exe'; sha256=(Get-FileHash -LiteralPath (Join-Path $payload 'service/veliq-service.exe') -Algorithm SHA256).Hash.ToLowerInvariant()}
+          @{path='VELIQ.exe'; sha256=(Get-FileHash -LiteralPath (Join-Path $payload 'gui/VELIQ.exe') -Algorithm SHA256).Hash.ToLowerInvariant()}
+          @{path='BETA_RESULTS.template.json'; sha256=(Get-FileHash -LiteralPath $template -Algorithm SHA256).Hash.ToLowerInvariant()}
+        )
+        $manifest = @{schema_version=1; source_commit='f225559fba316d7bf6b6cbc2c998c4ee81100f41'; kind='disposable-loopback-smoke'; approval='NOT_APPROVED'; files=$entries}
+        [IO.File]::WriteAllText((Join-Path $kit.FullName 'candidate.json'), ($manifest | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
+      working-directory: candidate
+    - name: Prepare guarded cross-version fixture
+      working-directory: candidate
+      shell: pwsh
+      run: |
+        python ../harness/.github/upgrade880/prepare.py
+        if ($LASTEXITCODE) {throw 'FIXTURE_INVALID'}
+        Copy-Item ../harness/.github/upgrade880/link_cycle_test.go ./core/controlclient/
+    - name: Verified TLS loss and recovery on loopback
+      working-directory: candidate
+      shell: pwsh
+      run: |
+        $ErrorActionPreference='Stop'
+        $expected=@('TestOneClientLinkCycle','TestFallbackTLSHostAndPostOnce','TestFallbackRejectsWrongTLSName','TestFallbackWhenPrimaryTCPAcceptsButTLSHangs','TestRaceUsesBackupForHungPrimaryAndClosesLoser','TestRacePrimaryWinsWithoutStartingBackup')
+        $pattern = '^(' + ($expected -join '|') + ')$'
+        $results = & go test -mod=readonly -p 1 -count=1 -timeout=5m -json -run $pattern ./core/controlclient 2>$null
+        $exit = $LASTEXITCODE
+        $events = @($results | ForEach-Object { $_ | ConvertFrom-Json -AsHashtable })
+        $bad = @($events | Where-Object { $_.Action -in 'fail','skip' })
+        $passed = @($events | Where-Object { $_.Action -eq 'pass' } | ForEach-Object { $_.Test })
+        foreach ($case in $expected) {
+          if ($case -cnotin $passed) {Write-Host "Missing PASS $case"}
+        }
+        $missing = @($expected | Where-Object { $_ -cnotin $passed })
+        if ($exit -ne 0 -or $bad.Count -or $missing.Count) {throw 'Incomplete or failed test run'}
+        Write-Host "PASS $($expected.Count) top-level tests, no skips"
+    - name: Real Setup 878, broken 880, automatic rollback, SYSTEM upgrade, uninstall
+      shell: powershell
+      env:
+        VELIQ_BETA_INSTALL_SMOKE: '1'
+        EXPECTED_COMMIT: f225559fba316d7bf6b6cbc2c998c4ee81100f41
+        FIXTURE_HOST: ${{ runner.environment }}
+      run: |
+        $ErrorActionPreference='Stop'
+        if ((Get-FileHash bin/beta-installer-smoke/output/VELIQ-Setup.exe).Hash -ne $env:SETUP_SHA) { throw 'SETUP_CHANGED' }
+        $passed = @{}
+        & ./tests/windows-tools/migration-smoke.ps1 -SetupExecutable './bin/beta-installer-smoke/output/VELIQ-Setup.exe' -PackageDirectory './bin/beta-installer-smoke/payload' -ExpectedCommit $env:EXPECTED_COMMIT | ForEach-Object {
+          $line = [string]$_
+          if ($line -cmatch '^BETA_([A-Z0-9_]+)_PASS (.*)$') {
+            $passed[$Matches[1]] = $true
+            Write-Host ($Matches[1] + ' PASS')
+          } elseif ($line -cmatch '^BETA_INSTALLER_PRIMARY_FAILURE code=[A-Z0-9_]+ line=[0-9]+ type=[A-Za-z0-9_]+$' -or
+                    $line -cmatch '^BETA_INSTALL_RESULT (result|step|code)=[A-Z0-9_]+$') {
+            Write-Host $line
+          } elseif ($line -cmatch '^BETA_TRANSACTION_TRACE (.+)$') {
+            try {
+              $detail = $Matches[1] | ConvertFrom-Json
+              foreach ($key in 'stage','code','action') {
+                $v = [string]$detail.$key
+                if ($v -cmatch '^[A-Za-z0-9_-]{1,80}$') { Write-Host "TRACE $key=$v" }
+              }
+            } catch { Write-Host 'TRACE_INVALID' }
+          }
+        }
+        foreach ($check in 'BASE878','RESTORE878','SYSTEM_UPDATE','BACKGROUND_UPDATE','MIGRATION880','LINK_CYCLE','CLEANUP880'){
+          if (!$passed.ContainsKey($check)) {throw "MISSING_$check"}
+        }
+      working-directory: candidate
