@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/base64"
 	"fmt"
 	"github.com/buzzmean/veliq/core/browserproxy"
@@ -17,7 +16,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/netip"
 	"sync/atomic"
 	"testing"
@@ -38,12 +36,26 @@ func (r *loopbackWSRelay) OpenTCP(ctx context.Context, _ netip.AddrPort) (net.Co
 // Real CONNECT, policy resolution, engine pinning, TLS and WebSocket frames.
 // Only process discovery, capture and the external relay are simulated.
 func TestContinuityWebSocketPause(t *testing.T) {
+	testContinuityWebSocketPause(t, "voice.exe", "example.com", false)
+}
+
+// Exercise the priority CONNECT path too. The default fixture uses a custom
+// profile and a different planner. Process identities here are synthetic.
+func TestPriorityWebSocketPause(t *testing.T) {
+	for _, tc := range []struct{ exe, host string }{
+		{"codex.exe", "chatgpt.com"}, {"ChatGPT.exe", "api.openai.com"},
+		{"Discord.exe", "discord.com"}, {"chrome.exe", "gemini.google.com"},
+	} {
+		t.Run(tc.exe, func(t *testing.T) { testContinuityWebSocketPause(t, tc.exe, tc.host, true) })
+	}
+}
+func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool) {
 	c, b, _ := safeFixture(t, true)
 	accept := func(key string) string {
 		h := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
 		return base64.StdEncoding.EncodeToString(h[:])
 	}
-	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	origin, roots := youtubeTLSHTTPFixture(t, host, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/reject" {
 			http.Error(w, "fixture", 403)
 			return
@@ -70,15 +82,20 @@ func TestContinuityWebSocketPause(t *testing.T) {
 			}
 		}
 	}))
-	defer origin.Close()
-	roots := x509.NewCertPool()
-	roots.AddCert(origin.Certificate())
 	c.settings.Automatic = true
 	c.BrowserResolver = proxyAddressResolver(t, [4]byte{192, 0, 2, 43})
 	relay := &loopbackWSRelay{endpoint: origin.Listener.Addr().String()}
-	c.Engine.SetRelay("VPS-01", relay)
+	if priority {
+		c.relayPrimary.primary = "fixture-primary"
+		c.Engine.SetExactRelay(primaryRelayID, c.relayPrimary.primary, relay)
+	} else {
+		c.Engine.SetRelay("VPS-01", relay)
+	}
 	profile := profiles.Profile{ID: "custom-voice", Name: "Voice", Mode: profiles.Auto, Custom: true, AppPreset: "discord", Executables: []string{"C:/Apps/voice.exe"}, Rules: []flowpolicy.Rule{{ID: "deny", Domains: []string{"deny.example.org"}, Protocol: "tcp", Action: flowpolicy.Block}}}
-	if err := c.Profiles.Upsert(profile); err != nil {
+	if priority {
+		profile.ID = "owner-system-passthrough"
+		profile.Executables = []string{"C:/Apps/" + exe}
+	} else if err := c.Profiles.Upsert(profile); err != nil {
 		t.Fatal(err)
 	}
 	id := wp.ProcessIdentity{PID: 7, CreationTime: 9, Path: profile.Executables[0]}
@@ -91,6 +108,12 @@ func TestContinuityWebSocketPause(t *testing.T) {
 			return c.authorityPlanForOwner(ctx, id, q)
 		},
 		Open: func(ctx context.Context, q browserproxy.Request, plan browserproxy.Plan) (net.Conn, error) {
+			if priority {
+				if plan.Policy.Source != "force_relay" || plan.Policy.Action != flowpolicy.RelayRequired || plan.Policy.RelayID != primaryRelayID || plan.Policy.Fallback != flowpolicy.Required {
+					return nil, fmt.Errorf("priority policy changed: %v", plan.Policy)
+				}
+				return c.openPriorityProxy(ctx, q, plan)
+			}
 			if plan.Policy.Action != flowpolicy.RelayRequired || plan.Policy.Fallback != flowpolicy.Required || plan.Policy.RelayID != "VPS-01" {
 				return nil, fmt.Errorf("unexpected plan %v", plan.Policy)
 			}
@@ -119,20 +142,20 @@ func TestContinuityWebSocketPause(t *testing.T) {
 		must(e)
 		t.Cleanup(func() { raw.Close() })
 		must(raw.SetDeadline(time.Now().Add(5 * time.Second)))
-		_, e = fmt.Fprint(raw, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+		_, e = fmt.Fprintf(raw, "CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\n\r\n", host, host)
 		must(e)
 		resp, e := http.ReadResponse(bufio.NewReader(raw), &http.Request{Method: "CONNECT"})
 		must(e)
 		if resp.StatusCode != 200 {
 			t.Fatal(path, resp.StatusCode, p.Snapshot().Failures)
 		}
-		s := tls.Client(raw, &tls.Config{RootCAs: roots, ServerName: "example.com", MinVersion: tls.VersionTLS12})
+		s := tls.Client(raw, &tls.Config{RootCAs: roots, ServerName: host, MinVersion: tls.VersionTLS12})
 		must(s.Handshake())
 		var nonce [16]byte
 		_, e = rand.Read(nonce[:])
 		must(e)
 		key := base64.StdEncoding.EncodeToString(nonce[:])
-		_, e = fmt.Fprintf(s, "GET %s HTTP/1.1\r\nHost: example.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\n\r\n", path, key)
+		_, e = fmt.Fprintf(s, "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\n\r\n", path, host, key)
 		must(e)
 		reader := bufio.NewReader(s)
 		reply, e := http.ReadResponse(reader, &http.Request{Method: "GET"})
@@ -175,6 +198,8 @@ func TestContinuityWebSocketPause(t *testing.T) {
 	second := open("/second", 101)
 	second(3)
 	open("/reject", 403)
+	retry := open("/retry-during-pause", 101)
+	retry(7)
 	first(4)
 	c.antiCheat.observe(c, now.Add(time.Second), nil, nil)
 	c.antiCheat.observe(c, now.Add(7*time.Second), nil, nil)
@@ -183,16 +208,18 @@ func TestContinuityWebSocketPause(t *testing.T) {
 	}
 	first(5)
 	second(6)
+	retry(8)
+	role := wp.ContinuityRole(exe)
 
-	if relay.opens.Load() != 3 {
+	if relay.opens.Load() != 4 {
 		t.Fatal("relay opens", relay.opens.Load())
 	}
 	view, records := authorityListenerSnapshot(authorityListenerPublished{Server: p})
-	if counts := view.Connect.Established["other"]; counts.Written != 3 || counts.Bound != 3 || counts.LastMS == 0 || view.Connect.Forbidden != 0 {
+	if counts := view.Connect.Established[role]; counts.Written != 4 || counts.Bound != 4 || counts.LastMS == 0 || view.Connect.Forbidden != 0 {
 		t.Fatalf("origin 403 inside TLS must not count as a local CONNECT refusal: %+v", view.Connect)
 	}
 	retained := retainedContinuity(records)
-	if retained["other"].Bound != 3 {
+	if retained[role].Bound != 4 {
 		t.Fatalf("missing transport evidence: %v", retained)
 	}
 }
