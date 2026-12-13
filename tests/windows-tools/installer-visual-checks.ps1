@@ -16,10 +16,10 @@ function Handler([string]$Start,[string]$End){
 }
 $handlers=(Handler 'function RequestedVeliqOperation()' 'procedure LockNoRestartChoice;')+"`n"+
  (Handler 'procedure LockNoRestartChoice;' 'procedure InitializeWizard;')+"`n"+
- (Handler 'procedure CurPageChanged(' 'function ShouldSkipPage(').Replace('procedure CurPageChanged(','procedure ActualPageChanged(')+"`n"+
+ (Handler 'var CompactPath:' 'function NextButtonClick(').Replace('procedure CurPageChanged(','procedure ActualPageChanged(')+"`n"+
  (Handler 'function NextButtonClick(' 'function DiagnosticFile(').Replace('function NextButtonClick(','function ActualNextButtonClick(')
-if($source -match '(?m)^(Wizard(Small)?ImageFile=|#include "setup-theme)' -or $source -notmatch '(?m)^WizardStyle=modern\s*$'){throw 'STANDARD_WIZARD_REQUIRED'}
-$appearance=@((Section 'Setup') -split "`r?`n" | Where-Object {$_ -match '^(WizardStyle|WizardSizePercent|WizardImageFile|WizardSmallImageFile|WizardImageStretch|DisableWelcomePage)='}) -join "`n"
+if($source -match '(?m)^(Wizard(Small)?ImageFile=|#include "setup-theme)' -or $source -notmatch '(?m)^WizardStyle=classic\s*$'){throw 'STANDARD_WIZARD_REQUIRED'}
+$appearance=@((Section 'Setup') -split "`r?`n" | Where-Object {$_ -match '^(WizardStyle|WizardSizePercent|WizardImageFile|WizardSmallImageFile|WizardImageStretch|DisableWelcomePage|DisableReadyPage)='}) -join "`n"
 . (Join-Path $repo 'tools/windows/release-version.ps1')
 $build=(Get-VeliqReleaseVersion $repo).Version
 $output=Join-Path $repo 'bin/installer-visual';$null=New-Item $output -ItemType Directory -Force
@@ -28,7 +28,7 @@ $null=New-Item $directory -ItemType Directory
 $fixture=@'
 #define AppVersion "{BUILD}"
 [Setup]
-AppName=VELIQ visual fixture
+AppName=VELIQ
 AppVersion=1
 DefaultDirName={tmp}\veliq-inert-visual
 CreateAppDir=no
@@ -52,7 +52,6 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 {LANG}
 [Messages]
 {MESSAGES}
-SetupWindowTitle=VELIQ — проверка оформления
 [Tasks]
 Name: "desktopicon"; Description: "Создать ярлык на рабочем столе"; GroupDescription: "Ярлыки:"
 [Run]
@@ -67,7 +66,7 @@ procedure ReadVeliqInstallation;
 begin
  ExistingInstall := ExpandConstant('{param:PRESENT|0}')='1';
  ExistingManifest := ExistingInstall;
- InstalledVersion := '0.3.739';
+ InstalledVersion := ExpandConstant('{param:OLD|0.3.739}');
 end;
 {HANDLERS}
 function Stage: String;
@@ -103,7 +102,25 @@ begin
 end;
 procedure CurPageChanged(CurPageID: Integer);
 begin
- CurrentPage := CurPageID; ActualPageChanged(CurPageID); SaveState;
+ CurrentPage := CurPageID; ActualPageChanged(CurPageID);
+ if CurPageID=wpReady then begin
+   CompactPath.Text := 'C:\Program Files\VELIQ';
+   if not CompactPath.ReadOnly or (ReadyGauge.Top+ReadyGauge.Height>WizardForm.ReadyPage.Height)
+      or (WizardForm.ReadyMemo.Height<ScaleY(64)) then RaiseException('VISUAL_LAYOUT_INVALID');
+   if RepairChoice.Visible then begin
+     RepairChoice.Checked := True;
+     if SelectedOperation<>'REINSTALL' then RaiseException('VISUAL_REPAIR_FAILED');
+     RepairChoice.Checked := False;
+     if SelectedOperation<>'UPDATE' then RaiseException('VISUAL_UPDATE_FAILED');
+   end;
+   if ShortcutChoice.Visible then begin
+     ShortcutChoice.Checked := False;
+     if WizardIsTaskSelected('desktopicon') then RaiseException('VISUAL_UNCHECK_FAILED');
+     ShortcutChoice.Checked := True;
+     if not WizardIsTaskSelected('desktopicon') then RaiseException('VISUAL_CHECK_FAILED');
+   end;
+ end;
+ SaveState;
 end;
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
@@ -130,11 +147,8 @@ public static class InertWizardCapture {
  [StructLayout(LayoutKind.Sequential)] public struct Rect {public int Left,Top,Right,Bottom;}
  [StructLayout(LayoutKind.Sequential)] public struct Point {public int X,Y;}
  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out Rect r);
- [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h,uint attribute,out Rect r,int size);
- [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h,ref Point p);
+ [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint id);
- [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
- [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
 }
 '@
@@ -151,21 +165,29 @@ function Click-Own([object]$State,[string]$Control){
  [void][InertWizardCapture]::SendMessage([IntPtr]([long]$State.$Control),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
 }
 function Save-Shot([object]$State,[string]$Name){
- [void][InertWizardCapture]::SetForegroundWindow([IntPtr]([long]$State.window))
  Start-Sleep -Milliseconds 250
- if([InertWizardCapture]::GetForegroundWindow() -ne [IntPtr]([long]$State.window)){throw 'VISUAL_OWN_FOREGROUND_REQUIRED'}
+ $hwnd=[IntPtr]([long]$State.window)
+ [uint32]$owner=0
+ [void][InertWizardCapture]::GetWindowThreadProcessId($hwnd,[ref]$owner)
+ if(!$owner -or $owner -ne $fixturePid){throw 'VISUAL_FOREIGN_WINDOW_REFUSED'}
  $rect=New-Object InertWizardCapture+Rect
  if(![InertWizardCapture]::GetWindowRect([IntPtr]([long]$State.window),[ref]$rect)){throw 'VISUAL_WINDOW_UNAVAILABLE'}
- $frame=New-Object InertWizardCapture+Rect
- if([InertWizardCapture]::DwmGetWindowAttribute([IntPtr]([long]$State.window),9,[ref]$frame,16) -eq 0){$rect=$frame}
  # GDI не записывает alpha. RGB исключает прозрачные пропуски на настоящих снимках.
  $bitmap=New-Object Drawing.Bitmap ($rect.Right-$rect.Left),($rect.Bottom-$rect.Top),([Drawing.Imaging.PixelFormat]::Format24bppRgb)
  try{
   $graphics=[Drawing.Graphics]::FromImage($bitmap)
-  # Снимается только собственное окно стенда на переднем плане, включая графические дочерние элементы.
-  try{$graphics.CopyFromScreen($rect.Left,$rect.Top,0,0,$bitmap.Size)}finally{$graphics.Dispose()}
+  # Request only this fixture window. Never copy pixels from the desktop.
+  try{
+   $dc=$graphics.GetHdc()
+   try{if(![InertWizardCapture]::PrintWindow($hwnd,$dc,0)){throw 'VISUAL_RENDER_FAILED'}}finally{$graphics.ReleaseHdc($dc)}
+  }finally{$graphics.Dispose()}
+  $colors=@{}
+  for($x=8;$x -lt $bitmap.Width-8;$x+=7){
+   for($y=8;$y -lt $bitmap.Height-8;$y+=7){$colors[$bitmap.GetPixel($x,$y).ToArgb()]=$true}
+  }
+  if($colors.Count -lt 6){throw 'VISUAL_EMPTY_RENDER'}
   $path=Join-Path $output ($Name+'.png');$bitmap.Save($path,[Drawing.Imaging.ImageFormat]::Png);$shots.Add($path)
-  if($env:VELIQ_INSTALLER_VISUAL_EXPORT -ceq '1' -and $Name -in @('update-welcome-standard','update-ready-standard')){
+  if($env:VELIQ_INSTALLER_VISUAL_EXPORT -ceq '1' -and $Name -in @('fresh-ready-standard','update-ready-standard')){
    $encoded=[Convert]::ToBase64String([IO.File]::ReadAllBytes($path))
    for($n=0;$n -lt $encoded.Length;$n+=3000){Write-Host ('VELIQ_VISUAL_PNG raw-'+$Name+' '+[int]($n/3000)+' '+$encoded.Substring($n,[math]::Min(3000,$encoded.Length-$n)))}
   }
@@ -180,18 +202,15 @@ function Standard-Page([object]$State,[string]$Name){
 }
 try{
  & $Compiler '/Q' (Join-Path $directory 'visual.iss');if($LASTEXITCODE){throw 'VISUAL_FIXTURE_COMPILE_FAILED'}
- foreach($case in @(@{name='fresh';present=0;error=0},@{name='update';present=1;error=0},@{name='error';present=1;error=1})){
+ foreach($case in @(@{name='fresh';present=0;error=0},@{name='update';present=1;error=0},@{name='repair';present=1;error=0},@{name='error';present=1;error=1})){
   $stateFile=Join-Path $directory ($case.name+'.json');$fixturePid=0
-  $p=Start-Process -FilePath (Join-Path $directory 'visual.exe') -ArgumentList @('/SP-','/NORESTART',('/STATE="'+$stateFile+'"'),('/PRESENT='+$case.present),('/SHOWERROR='+$case.error)) -PassThru
+  $old=if($case.name -eq 'repair'){$build}else{'0.3.739'}
+  $p=Start-Process -FilePath (Join-Path $directory 'visual.exe') -ArgumentList @('/SP-','/NORESTART',('/STATE="'+$stateFile+'"'),('/OLD='+$old),('/PRESENT='+$case.present),('/SHOWERROR='+$case.error)) -PassThru
   try{
    $s=Read-State $stateFile;[uint32]$windowPid=0;[void][InertWizardCapture]::GetWindowThreadProcessId([IntPtr]([long]$s.window),[ref]$windowPid)
    $processInfo=Get-CimInstance Win32_Process -Filter ('ProcessId='+$windowPid)
    if($windowPid -eq 0 -or ($windowPid -ne $p.Id -and $processInfo.ParentProcessId -ne $p.Id)){throw 'VISUAL_FOREIGN_WINDOW_REFUSED'}
-   $fixturePid=$windowPid;$s=Standard-Page $s ($case.name+'-welcome')
-   for($i=0;$i -lt 10 -and $s.stage -cne 'ready';$i++){
-    Click-Own $s 'next';$s=Read-State $stateFile $s.revision
-    if($s.stage -eq 'operation'){$s=Standard-Page $s ($case.name+'-operation')}
-   }
+   $fixturePid=$windowPid
    if($s.stage -cne 'ready'){throw 'VISUAL_READY_NOT_REACHED'}
    $s=Standard-Page $s ($case.name+'-ready')
    Click-Own $s 'next'
@@ -204,7 +223,7 @@ try{
  }
  if($env:VELIQ_INSTALLER_VISUAL_EXPORT -ceq '1'){
   foreach($flavor in @('standard')){
-   $chosen=@('update-welcome','update-operation','update-ready','update-finished','failure')
+   $chosen=@('fresh-ready','update-ready','repair-ready','update-finished','failure')
    $tileWidth=620;$tileHeight=500;$sheet=New-Object Drawing.Bitmap ($tileWidth*2),($tileHeight*3)
    try{
     $g=[Drawing.Graphics]::FromImage($sheet);$g.Clear([Drawing.Color]::FromArgb(34,37,42));$font=New-Object Drawing.Font 'Segoe UI',10

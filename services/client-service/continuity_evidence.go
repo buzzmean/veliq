@@ -9,7 +9,12 @@ import (
 
 // Local IPC only. Each slot belongs to a single listener lifetime. No host,
 // process identifier, network address, payload or raw error is retained.
+const slotWorkers = 32
+
 type slotObservation struct {
+	// Same hard bound as the listener. Closing a worker marks the entry
+	// reusable before the listener returns its capacity token.
+	live                                    [slotWorkers]*slotConnection
 	mu                                      sync.Mutex
 	started                                 int64
 	opened, rejected, openFailed, saturated uint64
@@ -29,6 +34,8 @@ type slotFlowView struct {
 	Closed   bool   `json:"closed"`
 }
 type slotView struct {
+	ActiveCount   int            `json:"active_count"`
+	OldestDuplex  []slotFlowView `json:"oldest_duplex,omitempty"`
 	Slot          int            `json:"slot"`
 	BoundUnixNano int64          `json:"bound_unix_ns"`
 	Opened        uint64         `json:"opened"`
@@ -51,6 +58,12 @@ func (o *slotObservation) record(role string) *slotConnection {
 	o.opened++
 	f := &slotConnection{id: o.opened, role: role}
 	o.recent[(o.opened-1)%uint64(len(o.recent))] = f
+	for i, prev := range o.live {
+		if prev == nil || prev.closed.Load() {
+			o.live[i] = f
+			break
+		}
+	}
 	return f
 }
 func (o *slotObservation) view(index int) slotView {
@@ -61,6 +74,32 @@ func (o *slotObservation) view(index int) slotView {
 		f := o.recent[(i-1)%uint64(len(o.recent))]
 		closed := f.closed.Load()
 		v.Recent = append(v.Recent, slotFlowView{f.id, f.role, f.sent.Load(), f.received.Load(), closed})
+	}
+	// Keep the oldest duplex connection per desktop role independently of
+	// the recent ring. IDs may overlap; clients must not add the two lists.
+	var oldest [2]slotFlowView
+	for _, f := range o.live {
+		if f == nil || f.closed.Load() {
+			continue
+		}
+		v.ActiveCount++
+		var index int
+		switch f.role {
+		case "codex":
+		case "chat":
+			index = 1
+		default:
+			continue
+		}
+		sent, received := f.sent.Load(), f.received.Load()
+		if sent > 0 && received > 0 && (oldest[index].ID == 0 || f.id < oldest[index].ID) {
+			oldest[index] = slotFlowView{ID: f.id, Role: f.role, Sent: sent, Received: received}
+		}
+	}
+	for _, f := range oldest {
+		if f.ID != 0 {
+			v.OldestDuplex = append(v.OldestDuplex, f)
+		}
 	}
 	v.Omitted = o.opened - uint64(len(v.Recent))
 	return v

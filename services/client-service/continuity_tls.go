@@ -138,7 +138,7 @@ func (a *continuityTLS) serve(parent context.Context, ln net.Listener) error {
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { ln.Close() })
 	defer stop()
-	slots := make(chan struct{}, 32)
+	slots := make(chan struct{}, slotWorkers)
 	for {
 		conn, err := ln.Accept()
 		if err != nil {

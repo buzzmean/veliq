@@ -89,7 +89,11 @@ public partial class MainWindow : Window
         };
         toast.Tick += (_, _) => { toast.Stop(); model.ExpireProfileNotice(); };
         if (background) hiddenTray.SetHidden(true);
-        Loaded += (_, _) => { ApplyStartupState(); SyncPolling(); };
+        Loaded += (_, _) => {
+            ApplyStartupState();
+            if (background && IsVisible) _ = Execute(() => model.RefreshUpdateAsync(lifetime.Token));
+            SyncPolling();
+        };
         IsVisibleChanged += (_, _) => SyncPolling();
         timer.Tick += async (_, _) => await Refresh();
         Closing += OnClosing;
@@ -246,6 +250,7 @@ public partial class MainWindow : Window
             ((FrameworkElement)FindName(name)).Visibility = name == page ? Visibility.Visible : Visibility.Collapsed;
         if (page == "Settings")
         {
+            _ = Execute(() => model.RefreshUpdateAsync(lifetime.Token));
             if (model.Snapshot is { } snapshot)
                 LoadSettings(snapshot);
         }

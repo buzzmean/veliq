@@ -80,3 +80,37 @@ func TestSlotBoundedConcurrent(t *testing.T) {
 		}
 	}
 }
+
+func TestSlotOldestDuplexSurvivesRing(t *testing.T) {
+	o := newSlotObservation()
+	first := o.record("codex")
+	first.sent.Add(1)
+	if len(o.view(1).OldestDuplex) != 0 {
+		t.Fatal("one way counted")
+	}
+	first.received.Add(2)
+	chat := o.record("chat")
+	chat.sent.Add(3)
+	chat.received.Add(4)
+	for i := 0; i < 100; i++ {
+		f := o.record("other")
+		f.closed.Store(true)
+	}
+	next := o.record("codex")
+	next.sent.Add(5)
+	next.received.Add(6)
+	v := o.view(1)
+	if v.ActiveCount != 3 || len(v.OldestDuplex) != 2 || v.OldestDuplex[0].ID != first.id || v.OldestDuplex[1].ID != chat.id || v.Recent[3].ID <= chat.id {
+		t.Fatal(v)
+	}
+	first.closed.Store(true)
+	chat.closed.Store(true)
+	v = o.view(1)
+	if v.ActiveCount != 1 || len(v.OldestDuplex) != 1 || v.OldestDuplex[0].ID != next.id {
+		t.Fatal(v)
+	}
+	next.closed.Store(true)
+	if v = o.view(1); v.ActiveCount != 0 || len(v.OldestDuplex) != 0 {
+		t.Fatal(v)
+	}
+}

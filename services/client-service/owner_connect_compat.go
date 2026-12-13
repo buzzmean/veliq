@@ -92,7 +92,15 @@ func (c *Controller) compatibleOwnerConnect(id wp.ProcessIdentity, t wp.Tuple, q
 	r := final.Policy
 	switch r.Action {
 	case flowpolicy.Direct:
-		if final.BlockOnFailure || r.Source != "auto_direct_default" || r.Fallback != flowpolicy.FailOpen ||
+		// A successful DIRECT observation changes the source, not the route.
+		// Only retain that decision for an authenticated, unpinned AUTO request.
+		learned := r.Source == "learned" && r.RuleID == "" && r.RelayID == "" && r.Strategy == "" &&
+			p.RelayID == "" && p.Fallback == "" && len(p.Rules) == 0 && !d.Block &&
+			d.Policy.Action == flowpolicy.Direct && d.Policy.Fallback == flowpolicy.FailOpen &&
+			(d.Policy.Source == "auto_direct_default" || d.Policy.Source == "learned") &&
+			d.Route.Direct() && !d.Route.Local() && t.Source == q.Source && t.Destination.Port() == q.Port &&
+			c.antiCheat.view.Load().Suspended && !directOnlyFlow(t)
+		if final.BlockOnFailure || (r.Source != "auto_direct_default" && !learned) || r.Fallback != flowpolicy.FailOpen ||
 			!final.Route.Direct() || c.cs2RestrictedOrigin(host) || c.directProxyRestrictedAddress(p, t) {
 			return safe
 		}

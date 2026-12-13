@@ -30,8 +30,9 @@ OutputBaseFilename=VELIQ-Setup
 Compression=lzma2
 ; Подготовка и копирование обращаются к одним и тем же файлам в разном порядке.
 SolidCompression=no
-WizardStyle=modern
-DisableWelcomePage=no
+WizardStyle=classic
+DisableWelcomePage=yes
+DisableReadyPage=no
 RestartIfNeededByRun=no
 AlwaysRestart=no
 SetupLogging=yes
@@ -48,16 +49,9 @@ UninstallDisplayName=VELIQ
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 [LangOptions]
 DialogFontName=Segoe UI
-DialogFontSize=10
-WelcomeFontName=Segoe UI
-WelcomeFontSize=22
+DialogFontSize=9
 [Messages]
-ClickNext=
-WelcomeLabel1=Установка VELIQ
-WelcomeLabel2=VELIQ подбирает маршруты для сайтов, приложений и игр.%n%nПосле установки подключите компьютер по коду или войдите в аккаунт.
-FinishedHeadingLabel=Готово
-FinishedLabelNoIcons=Установка VELIQ завершена.
-FinishedLabel=Установка VELIQ завершена.
+SetupWindowTitle=Установка — %1
 [InstallDelete]
 ; Pre-rebrand installs used "VELIQ Setup"; its payload is superseded by {app}.
 Type: filesandordirs; Name: "{autopf}\VELIQ Setup"
@@ -270,26 +264,144 @@ begin
  LockNoRestartChoice;
 end;
 
+{ Keep Inno's confirmation page, progress, failure and cancellation logic. }
+var CompactPath: TNewEdit;
+    ShortcutChoice, RepairChoice: TNewCheckBox;
+    CompactBanner: TBitmapImage;
+    ReadyGauge: TNewProgressBar;
+
+procedure DrawVeliqBanner;
+var X, W, H, Y: Integer; C: TCanvas;
+begin
+ CompactBanner := TBitmapImage.Create(WizardForm);
+ CompactBanner.Parent := WizardForm.MainPanel;
+ W := ScaleX(209);
+ H := WizardForm.MainPanel.Height - ScaleY(12);
+ CompactBanner.SetBounds(ScaleX(12), ScaleY(6), W, H);
+ CompactBanner.Bitmap.Width := W;
+ CompactBanner.Bitmap.Height := H;
+ C := CompactBanner.Bitmap.Canvas;
+ for X := 0 to W-1 do begin
+   C.Pen.Color := (32 - 24*X div W) + 256*(66 + 112*X div W) + 65536*(171 + 56*X div W);
+   C.MoveTo(X, 0); C.LineTo(X, H);
+ end;
+ C.Pen.Color := $FFF1AD;
+ C.Pen.Width := ScaleX(2);
+ for X := 0 to 2 do begin
+   Y := H div 2 + ScaleY(7*X);
+   C.MoveTo(ScaleX(106), Y);
+   C.LineTo(ScaleX(134), Y);
+   C.LineTo(ScaleX(150), Y - ScaleY(13));
+   C.LineTo(ScaleX(166), Y);
+   C.LineTo(ScaleX(185), Y - ScaleY(15));
+   C.LineTo(W, Y - ScaleY(15));
+ end;
+ C.Brush.Style := bsClear;
+ C.Font.Name := 'Segoe UI';
+ C.Font.Size := 18;
+ C.Font.Style := [fsBold];
+ C.Font.Color := clWhite;
+ C.TextOut(ScaleX(12), (H-C.TextHeight('VELIQ')) div 2, 'VELIQ');
+end;
+
+procedure RefreshCompactAction;
+var Summary: String;
+begin
+ WizardForm.NextButton.Caption := VeliqOperationCaption(SelectedOperation);
+ if SelectedOperation='REINSTALL' then Summary := 'Переустановка VELIQ'
+ else if SelectedOperation='UPDATE' then Summary := 'Обновление VELIQ'
+ else Summary := 'Будут установлены приложение и фоновая служба VELIQ.';
+ if ExistingInstall then
+   Summary := Summary + #13#10#13#10 + 'Активация, настройки и профили сохранятся.'
+ else
+   Summary := Summary + #13#10#13#10 + 'После установки войдите в аккаунт или подключите компьютер по коду.';
+ Summary := Summary + #13#10 + 'Служба VELIQ будет запущена автоматически.';
+ WizardForm.ReadyMemo.Lines.Text := Summary;
+end;
+
+procedure CompactRepairClick(Sender: TObject);
+begin
+ if RepairChoice.Checked then begin
+   SelectedOperation := 'REINSTALL';
+   OperationPage.SelectedValueIndex := ReinstallOption;
+ end else begin
+   SelectedOperation := 'UPDATE';
+   OperationPage.SelectedValueIndex := UpdateOption;
+ end;
+ RefreshCompactAction;
+end;
+
+procedure CompactShortcutClick(Sender: TObject);
+begin
+ if ShortcutChoice.Checked then WizardSelectTasks('desktopicon')
+ else WizardSelectTasks('!desktopicon');
+end;
+
+procedure ShowCompactReady;
+var W, H, Y, LabelHeight: Integer;
+begin
+ W := WizardForm.ReadyPage.Width;
+ H := WizardForm.ReadyPage.Height;
+ WizardForm.WizardSmallBitmapImage.Visible := False;
+ WizardForm.PageNameLabel.SetBounds(ScaleX(235), ScaleY(11), WizardForm.MainPanel.Width-ScaleX(245), ScaleY(19));
+ WizardForm.PageDescriptionLabel.SetBounds(ScaleX(235), ScaleY(30), WizardForm.MainPanel.Width-ScaleX(245), ScaleY(19));
+ WizardForm.PageNameLabel.Caption := 'VELIQ {#AppVersion}';
+ WizardForm.PageDescriptionLabel.Caption := 'Windows x64';
+ WizardForm.ReadyLabel.Caption := 'Папка установки';
+ WizardForm.ReadyLabel.SetBounds(0, 0, W, ScaleY(18));
+ if CompactPath=nil then begin
+   DrawVeliqBanner;
+   CompactPath := TNewEdit.Create(WizardForm);
+   CompactPath.Parent := WizardForm.ReadyPage;
+   CompactPath.ReadOnly := True;
+   CompactPath.SetBounds(0, ScaleY(19), W, ScaleY(23));
+   ShortcutChoice := TNewCheckBox.Create(WizardForm);
+   ShortcutChoice.Parent := WizardForm.ReadyPage;
+   ShortcutChoice.Caption := 'Создать ярлык на рабочем столе';
+   ShortcutChoice.OnClick := @CompactShortcutClick;
+   RepairChoice := TNewCheckBox.Create(WizardForm);
+   RepairChoice.Parent := WizardForm.ReadyPage;
+   RepairChoice.Caption := 'Переустановить вместо обновления';
+   RepairChoice.OnClick := @CompactRepairClick;
+   ReadyGauge := TNewProgressBar.Create(WizardForm);
+   ReadyGauge.Parent := WizardForm.ReadyPage;
+ end;
+ CompactPath.Text := ExpandConstant('{app}');
+ LabelHeight := ScaleY(22);
+ Y := H - ScaleY(15);
+ ReadyGauge.SetBounds(0, Y, W, ScaleY(14));
+ ShortcutChoice.Visible := ExpandConstant('{param:CLUBIMAGE|0}')<>'1';
+ if ShortcutChoice.Visible then begin
+   ShortcutChoice.Checked := WizardIsTaskSelected('desktopicon');
+   Y := Y - LabelHeight - ScaleY(4);
+   ShortcutChoice.SetBounds(0, Y, W, LabelHeight);
+ end;
+ RepairChoice.Visible := (UpdateOption>=0) and (ReinstallOption>=0) and (RequestedVeliqOperation()='');
+ if RepairChoice.Visible then begin
+   RepairChoice.Checked := SelectedOperation='REINSTALL';
+   Y := Y - LabelHeight;
+   RepairChoice.SetBounds(0, Y, W, LabelHeight);
+ end;
+ WizardForm.ReadyMemo.SetBounds(0, ScaleY(49), W, Y-ScaleY(54));
+ WizardForm.ReadyMemo.Visible := True;
+ if (SelectedOperation='INSTALL') or (SelectedOperation='UPDATE') or (SelectedOperation='REINSTALL') then
+   RefreshCompactAction
+ else begin
+   WizardForm.ReadyMemo.Lines.Text := VeliqFailureMessage(SelectedOperation);
+   WizardForm.NextButton.Enabled := False;
+ end;
+end;
+
 procedure CurPageChanged(CurPageID: Integer);
 begin
  LockNoRestartChoice;
- if (CurPageID=wpWelcome) and ExistingInstall then begin
-   if SelectedOperation='REINSTALL' then WizardForm.WelcomeLabel1.Caption := 'Переустановка VELIQ'
-   else WizardForm.WelcomeLabel1.Caption := 'Обновление VELIQ';
-   WizardForm.WelcomeLabel2.Caption := 'Установщик обновит файлы программы. Активация, настройки и профили сохранятся.';
- end;
- if OperationPage<>nil then
-   if CurPageID=OperationPage.ID then
-     WizardForm.NextButton.Enabled := (UpdateOption>=0) or (ReinstallOption>=0);
- if CurPageID=wpReady then begin
-   WizardForm.NextButton.Caption := VeliqOperationCaption(SelectedOperation);
-   if SelectedOperation='UPDATE' then WizardForm.PageNameLabel.Caption := 'Готово к обновлению'
-   else if SelectedOperation='REINSTALL' then WizardForm.PageNameLabel.Caption := 'Готово к переустановке'
-   else WizardForm.PageNameLabel.Caption := 'Готово к установке';
-   WizardForm.PageDescriptionLabel.Caption := 'Проверьте выбранное действие и параметры.';
-   WizardForm.ReadyLabel.Visible := False;
-   WizardForm.ReadyMemo.Top := 0;
-   WizardForm.ReadyMemo.Height := WizardForm.ReadyPage.Height;
+ if not WizardSilent then begin
+   if CurPageID=wpReady then ShowCompactReady
+   else if CompactBanner<>nil then begin
+     WizardForm.PageNameLabel.Caption := 'VELIQ {#AppVersion}';
+     if CurPageID=wpInstalling then WizardForm.PageDescriptionLabel.Caption := 'Установка файлов'
+     else WizardForm.PageDescriptionLabel.Caption := 'Подготовка';
+   end;
  end;
  if (CurPageID=wpFinished) and PackageCompleted then begin
    if SelectedOperation='UPDATE' then WizardForm.FinishedLabel.Caption := 'VELIQ обновлён до {#AppVersion}. Активация и настройки сохранены.'
@@ -306,9 +418,9 @@ end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
- Result := False;
+ Result := PageID=wpSelectTasks;
  if OperationPage<>nil then
-   if PageID=OperationPage.ID then Result := WizardSilent or (RequestedVeliqOperation()<>'');
+   if PageID=OperationPage.ID then Result := True;
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;

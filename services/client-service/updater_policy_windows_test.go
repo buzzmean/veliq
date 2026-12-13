@@ -95,3 +95,48 @@ func TestManagedUpdatePolicyNativeRegistryValuesAndACL(t *testing.T) {
 		t.Fatal("string enabled accepted")
 	}
 }
+
+func TestSetupUpdatePolicyNative(t *testing.T) {
+	// Unique disposable HKCU subtree only. Exercise a missing parent and leaf.
+	path := fmt.Sprintf(`Software\VELIQ-Setup-Test-%d-%d`, os.Getpid(), time.Now().UnixNano())
+	leaf := path + `\ClubUpdates`
+	defer func() {
+		for _, p := range []string{leaf, path} {
+			if err := registry.DeleteKey(registry.CURRENT_USER, p); err != nil {
+				t.Error(err)
+			}
+		}
+	}()
+	if err := createUpdateDefault(registry.CURRENT_USER, path); err != nil {
+		t.Fatal(err)
+	}
+	k, err := registry.OpenKey(registry.CURRENT_USER, leaf, registry.ALL_ACCESS|registry.WOW64_64KEY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer k.Close()
+	check := func(want bool) {
+		t.Helper()
+		got, e := readManagedUpdatePolicyKey(k)
+		if e != nil || got != want {
+			t.Fatal(got, e)
+		}
+	}
+	check(true)
+	if err = k.SetDWordValue("AutoInstall", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err = createUpdateDefault(registry.CURRENT_USER, path); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if err = k.SetStringValue("AutoInstall", "1"); err != nil {
+		t.Fatal(err)
+	}
+	if err = createUpdateDefault(registry.CURRENT_USER, path); err == nil {
+		t.Fatal("invalid value accepted")
+	}
+	if v, _, e := k.GetStringValue("AutoInstall"); e != nil || v != "1" {
+		t.Fatal("existing invalid policy changed", e)
+	}
+}

@@ -22,6 +22,7 @@ public sealed partial class DesktopViewModel
     public bool AutoInstallEnabled => update.PolicyKnown && update.ManagedAutoInstall;
     public bool CanChangeAutoInstall => Available && update.PolicyKnown && !changingPolicy && update.State != "INSTALLING";
     bool changingPolicy;
+    readonly SemaphoreSlim updateRead = new(1, 1);
 
     public async Task<bool> ChangeAutoInstallAsync(bool enabled, Func<bool, Task<bool>> confirm, CancellationToken ct)
     {
@@ -74,11 +75,15 @@ public sealed partial class DesktopViewModel
     {
         foreach (var name in new[] { nameof(AutoInstallEnabled), nameof(CanChangeAutoInstall), nameof(ShowUpdate), nameof(UpdateDownloading), nameof(CanUpdate), nameof(UpdatePercent), nameof(UpdateTooltip), nameof(UpdateArc) }) Changed(name);
     }
-    async Task RefreshUpdateAsync(CancellationToken ct)
+    // Read the machine decision without asking GitHub or starting a download.
+    // Setup can finish while the previously running GUI is being resumed.
+    public async Task RefreshUpdateAsync(CancellationToken ct)
     {
+        await updateRead.WaitAsync(ct);
         try { ApplyUpdate(await client.Call<UpdateSnapshot>("update.status", cancellationToken: ct)); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch { ApplyUpdate(new()); } // Older services must remain usable.
+        finally { updateRead.Release(); }
     }
     public async Task ApplyUpdateAsync(CancellationToken ct = default)
     {

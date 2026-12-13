@@ -151,7 +151,21 @@ func main() {
 	console := flag.Bool("console", false, "run as an interactive service host for diagnostics")
 	releaseUpdate := flag.Bool("release-update-proxy", false, "release the stopped candidate's proxy lease before restoring a previous service")
 	trial := flag.String("https-trial", "", "temporary machine-wide chat HTTPS trial (admin only): start or stop")
+	initPolicy := flag.Bool("initialize-update-policy", false, "Setup only: initialize missing machine update policy")
 	flag.Parse()
+	if *initPolicy {
+		if flag.NFlag() != 1 || flag.NArg() != 0 || requireEndpointAdministrator() != nil {
+			os.Exit(1)
+		}
+		if err := clientservice.InitializeUpdatePolicy(); err != nil {
+			var errno syscall.Errno
+			if errors.As(err, &errno) && errno > 0 && errno <= 65535 {
+				os.Exit(int(errno))
+			}
+			os.Exit(65536)
+		}
+		return
+	}
 	if *trial != "" {
 		if flag.NFlag() != 1 || flag.NArg() != 0 || clientservice.SendTrialCommand(*trial) != nil {
 			slog.Error("HTTPS trial command not confirmed")

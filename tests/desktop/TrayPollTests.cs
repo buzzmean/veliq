@@ -61,6 +61,19 @@ public sealed class TrayPollTests
     }
 
     [Fact]
+    public async Task FirstSettingsReadSeesSetupDefaultAndKeepsAdminOptOut()
+    {
+        var client = new PolicyClient { Enabled = true };
+        var vm = new DesktopViewModel(client);
+        await vm.RefreshUpdateAsync(default);
+        Assert.True(vm.AutoInstallEnabled);
+        client.Enabled = false;
+        await vm.RefreshUpdateAsync(default);
+        Assert.False(vm.AutoInstallEnabled);
+        Assert.False(client.Enabled);
+    }
+
+    [Fact]
     public async Task SwitchReflectsOnlyConfirmedPolicy()
     {
         var client = new PolicyClient { Enabled = true };

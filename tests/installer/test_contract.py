@@ -1,6 +1,18 @@
 import pathlib, unittest
 ROOT=pathlib.Path(__file__).resolve().parents[2]
 class InstallerContract(unittest.TestCase):
+ def test_compact_install_screen(self):
+  iss=(ROOT/'installer/setup.iss').read_text(encoding='utf-8-sig')
+  for expected in ('WizardStyle=classic','DisableWelcomePage=yes','DisableReadyPage=no',
+                   'CompactPath.ReadOnly := True','PageID=wpSelectTasks',
+                   "WizardSelectTasks('!desktopicon')","WizardSelectTasks('desktopicon')",
+                   "RepairChoice.OnClick := @CompactRepairClick","if CurPageID=wpReady then ShowCompactReady"):
+   self.assertIn(expected,iss)
+  self.assertNotIn('setup-theme.iss',iss)
+  fixture=(ROOT/'tests/windows-tools/installer-visual-checks.ps1').read_text(encoding='utf-8-sig')
+  self.assertIn('VISUAL_REPAIR_FAILED',fixture)
+  self.assertIn('VISUAL_UNCHECK_FAILED',fixture)
+  self.assertNotIn('CopyFromScreen',fixture)
  def test_browser_processes_not_closed(self):
   iss=(ROOT/'installer/setup.iss').read_text(encoding='utf-8-sig')
   self.assertIn('CloseApplications=no',iss);self.assertIn('RestartApplications=no',iss)

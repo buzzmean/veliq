@@ -457,7 +457,14 @@ try{
  # Never reset the administrator's choice during an upgrade or rollback.
  if($Action -eq 'ResumeCommit' -or ($Action -eq 'Commit' -and !$DeferGuiResume)){
   try{
-   & (Join-Path $app 'tools\windows\Set-ClubUpdatePolicy.ps1') -Enabled $true -OnlyIfMissing
+   # Use the packaged native helper, outside the running SCM process.
+   $policyHelper=Join-Path $app 'service\veliq-service.exe'
+   & $policyHelper -initialize-update-policy
+   if($LASTEXITCODE -ne 0){
+    Write-VeliqInstallDiagnostic 'AUTO_UPDATE_POLICY_INIT_FAILED' @{result='FAILED';source='native';exit_code=$LASTEXITCODE}
+   }else{
+    Write-VeliqInstallDiagnostic 'AUTO_UPDATE_POLICY_CHECKED' @{result='OK'}
+   }
   }catch{
    # Record only bounded location and type, never paths or exception text.
    $failure=$_
