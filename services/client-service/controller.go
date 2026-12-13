@@ -101,6 +101,7 @@ type Snapshot struct {
 }
 type Controller struct {
 	warzone *warzoneForwarder
+	continuity *continuityPilot
 	optimizeMu sync.Mutex
 	gameAuto          *gameAutopilot
 	silentHistory     *silentUpdateManager
@@ -390,6 +391,7 @@ func (c *Controller) Close() {
 	c.closeOnce.Do(c.closeResources)
 }
 func (c *Controller) closeResources() {
+	if err := c.continuity.set(c.ctx, false); err != nil { c.ObserveDiagnosticError("CONTINUITY_CLEANUP", err) }
 	if err := c.warzone.set(c.ctx, false); err != nil { c.ObserveDiagnosticError("WARZONE_HOSTS_CLEANUP", err) }
 	if c.Engine != nil && c.Engine.GameQoS != nil {
 		c.Engine.GameQoS.Hold(true)

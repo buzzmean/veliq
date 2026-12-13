@@ -59,6 +59,7 @@ func (c *Controller) FinishEmergencyStop() error {
 	c.mu.Unlock()
 	c.Measurements.Active.Store(false)
 	guardErr:=c.publishBrowserGuard(false)
+	continuityErr:=c.continuity.set(c.ctx,false)
 	authorityErr:=c.releaseBrowserAuthority()
 	c.browser.mu.Lock()
 	policyErr:=c.cleanupOwnedBrowserPoliciesLocked(nil)
@@ -68,7 +69,7 @@ func (c *Controller) FinishEmergencyStop() error {
 	c.activationMu.Unlock()
 	c.Close()
 	if c.Backend!=nil && c.Backend.Status().Ready {captureErr=errors.New("EMERGENCY_CAPTURE_STILL_ACTIVE")}
-	if errors.Join(guardErr,authorityErr,policyErr,captureErr)!=nil {return errors.New("EMERGENCY_CLEANUP_FAILED")}
+	if errors.Join(guardErr,authorityErr,policyErr,captureErr,continuityErr)!=nil {return errors.New("EMERGENCY_CLEANUP_FAILED")}
 	c.emergencyClosed.Store(true)
 	return nil
 }

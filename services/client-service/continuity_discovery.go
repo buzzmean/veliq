@@ -18,7 +18,7 @@ func continuityTLSBindings() func() (net.Listener, error) {
 			return nil, errContinuityScope
 		}
 		n++
-		addr := netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 88, n}), 443)
+		addr := netip.AddrPortFrom(continuityAddress(int(n)-1), 443)
 		return net.Listen("tcp4", addr.String())
 	}
 }

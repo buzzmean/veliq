@@ -4,11 +4,13 @@ package clientservice
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 	"unsafe"
@@ -27,10 +29,13 @@ func warzoneHostsPath() (string, error) {
 var warzoneHostsMu sync.Mutex
 
 func updateWarzoneHosts(path string, on bool, flush func() error) error {
+	return updateManagedHosts(path, func(data []byte) ([]byte, error) { return warzoneHosts(data, on) }, flush)
+}
+func updateManagedHosts(path string, edit func([]byte) ([]byte, error), flush func() error) error {
 	warzoneHostsMu.Lock()
 	defer warzoneHostsMu.Unlock()
 	for attempt := 0; ; attempt++ {
-		err := replaceWarzoneHosts(path, on, flush)
+		err := replaceManagedHosts(path, edit, flush)
 		if err == nil {
 			return nil
 		}
@@ -38,13 +43,13 @@ func updateWarzoneHosts(path string, on bool, flush func() error) error {
 			return err
 		}
 		delay := min(100*time.Millisecond<<attempt, 800*time.Millisecond)
-		slog.Warn("Повтор изменения hosts для Warzone", "attempt", attempt+1, "delay", delay, "enabled", on, "error", err)
+		slog.Warn("Повтор изменения hosts VELIQ", "attempt", attempt+1, "delay", delay, "error", err)
 		time.Sleep(delay)
 	}
 }
 
 // Каждая попытка заново читает файл и закрывает все дескрипторы до повтора.
-func replaceWarzoneHosts(path string, on bool, flush func() error) error {
+func replaceManagedHosts(path string, edit func([]byte) ([]byte, error), flush func() error) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
@@ -56,7 +61,7 @@ func replaceWarzoneHosts(path string, on bool, flush func() error) error {
 	if err != nil {
 		return err
 	}
-	next, err := warzoneHosts(original, on)
+	next, err := edit(original)
 	if err != nil || bytes.Equal(original, next) {
 		return err
 	}
@@ -102,16 +107,37 @@ func systemWarzoneHosts(on bool) error {
 	if err != nil {
 		return err
 	}
-	return updateWarzoneHosts(path, on, func() error {
-		ok, _, err := windows.NewLazySystemDLL("dnsapi.dll").NewProc("DnsFlushResolverCache").Call()
-		if ok == 0 {
-			return err
-		}
-		return nil
-	})
+	return updateWarzoneHosts(path, on, flushManagedDNS)
+}
+func flushManagedDNS() error {
+	ok, _, err := windows.NewLazySystemDLL("dnsapi.dll").NewProc("DnsFlushResolverCache").Call()
+	if ok == 0 {
+		return err
+	}
+	return nil
 }
 
 func ResetWarzoneHosts() error { return systemWarzoneHosts(false) }
 func (c *Controller) ConfigureWarzone() {
 	c.warzone = &warzoneForwarder{hosts: systemWarzoneHosts, open: c.openWarzone, listen: func() (net.Listener, error) { return net.Listen("tcp4", "127.0.0.2:443") }}
+}
+
+func ResetContinuityHosts() error { return systemContinuityHosts(nil) }
+func systemContinuityHosts(names []string) error {
+	path, err := warzoneHostsPath()
+	if err != nil {
+		return err
+	}
+	return updateManagedHosts(path, func(data []byte) ([]byte, error) { return continuityHosts(data, names) }, flushManagedDNS)
+}
+func (c *Controller) ConfigureContinuity(names []string) {
+	if len(names) == 0 || c.BrowserOwnerSID == "" {
+		return
+	}
+	c.continuity = &continuityPilot{names: slices.Clone(names), publish: systemContinuityHosts, start: func(ctx context.Context, names []string) (*continuitySession, error) {
+		if !c.activationNetworkAllowed() || len(c.relayCandidates(c.gameMeasurementNetwork())) == 0 {
+			return nil, errContinuityScope
+		}
+		return startContinuityListeners(ctx, names, c.continuityEndpoint, continuityTLSBindings())
+	}}
 }

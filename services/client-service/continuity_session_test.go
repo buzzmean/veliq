@@ -150,10 +150,25 @@ func testExternalHTTPS(t *testing.T, private bool) {
 			}
 			var sandbox []string
 			if private {
-				names, e := s.privateNames()
+				// Run the service lifecycle with an isolated backing file.
+				original := []byte("# unrelated fixture record\n")
+				names := original
+				c.continuity = &continuityPilot{names: []string{host}, start: func(context.Context, []string) (*continuitySession, error) { return s, nil }, publish: func(hosts []string) error {
+					next, err := continuityHosts(names, hosts)
+					if err == nil {
+						names = next
+					}
+					return err
+				}}
+				e := c.continuity.set(c.ctx, true)
 				if e != nil {
 					t.Fatal(e)
 				}
+				defer func() {
+					if err := c.continuity.set(c.ctx, false); err != nil || string(names) != string(original) {
+						t.Error("name rollback failed")
+					}
+				}()
 				dir := t.TempDir()
 				// No external DNS fallback. Mount only the two private files in the
 				// test client's namespace, leaving the host resolver untouched.
