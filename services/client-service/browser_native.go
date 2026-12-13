@@ -57,6 +57,7 @@ type nativeBrowserProfileStatus struct {
 }
 type nativeBrowserRecord struct {
 	Evidence        *connectionEvidence `json:"evidence,omitempty"`
+	openStage       string
 	LastSent        time.Time           `json:"last_sent_at,omitzero"`
 	LastReceived    time.Time           `json:"last_received_at,omitzero"`
 	LastIO          *connectionIO       `json:"last_io_end,omitempty"`
@@ -445,6 +446,7 @@ func (n *nativeBrowserRuntime) opened(id uint64, plan browserproxy.Plan, err err
 		r.Active = false
 		r.Result = "BLOCK"
 		r.Failure = nativeFailureCode(err)
+		r.openStage = observedOpenStage(err)
 		p.Failed++
 	} else {
 		p.Opened++

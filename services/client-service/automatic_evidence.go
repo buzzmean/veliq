@@ -14,6 +14,7 @@ import (
 // encrypted application rejected a request. In TLS1.3 even handshake records
 // use type23: an encrypted record is not evidence of an application response.
 type connectionEvidence struct {
+	Signal      string    `json:"signal,omitempty"`
 	ObservedAt  time.Time `json:"observed_at"`
 	Connection  string    `json:"connection_state"`
 	Transport   string    `json:"transport_state"`
@@ -100,6 +101,7 @@ func snapshotConnectionEvidence(r nativeBrowserRecord) nativeBrowserRecord {
 			e.TLS = "CLIENT_HELLO_HEADER_OBSERVED"
 		}
 	}
+	e.Signal = observedSignal(r, e)
 	r.Evidence = e
 	return r
 }

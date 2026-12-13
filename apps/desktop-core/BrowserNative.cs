@@ -46,8 +46,32 @@ public sealed class NativeIngressProof
     public ulong SentBytes { get; set; }
     public ulong ReceivedBytes { get; set; }
 }
+public sealed class NativeObservation
+{
+    public string Signal { get; set; } = "";
+
+    public string? Description => Signal switch
+    {
+        "DNS_ERROR" => "DNS не смог определить адрес",
+        "CERTIFICATE_ERROR" => "Не удалось проверить сертификат",
+        "TLS_HEADER_ERROR" => "Получен некорректный заголовок TLS",
+        "TLS_ALERT" => "Получено предупреждение TLS",
+        "DIAL_ERROR" => "Не удалось установить соединение",
+        "CANCELED" => "Запрос отменён",
+        "FIRST_FLIGHT_TIMEOUT" => "Истекло время ожидания первого ответа",
+        "RETRY_NOT_SAFE" => "Повторная отправка небезопасна",
+        "IO_ERROR_AFTER_EXCHANGE" => "Ошибка после двустороннего обмена",
+        "IO_ERROR" => "Ошибка передачи данных",
+        "AWAITING_BYTES" => "Данные отправлены, ответа пока нет",
+        "CLOSED_NO_REPLY" => "Соединение закрыто без ответных данных",
+        "EXCHANGE_ONLY" => "Есть обмен данными. Результат в приложении неизвестен",
+        _ => null
+    };
+}
+
 public sealed class NativeBrowserRecord
 {
+    public NativeObservation? Evidence { get; set; }
     public string Ingress { get; set; } = "";
     public ulong Id { get; set; }
     public BrowserOwner Owner { get; set; } = new();
@@ -61,7 +85,7 @@ public sealed class NativeBrowserRecord
     public ulong ReceivedBytes { get; set; }
     public bool Active { get; set; }
     public BrowserConnection Connection() => new() { Id = Id, Owner = Owner, Started = Started, Domain = Domain,
-        Plan = new() { Policy = Policy, Probe = OriginProbe }, Result = Result, OpenFailure = FailureReason,
+        Plan = new() { Policy = Policy, Probe = OriginProbe }, Result = Result, OpenFailure = FailureReason, Observation = Evidence?.Description,
         SentBytes = SentBytes, ReceivedBytes = ReceivedBytes, Active = Active, EvidenceSource = Ingress == "" ? "NATIVE_TCP" : Ingress };
 }
 public sealed partial class DesktopViewModel
