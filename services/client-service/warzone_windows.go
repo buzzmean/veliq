@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -27,7 +28,8 @@ func warzoneHostsPath() (string, error) {
 }
 
 var warzoneHostsMu sync.Mutex
-var pendingHostsFlush = hostsFlushState{} // guarded by warzoneHostsMu
+var pendingHostsSecurity = map[string]string{} // guarded by warzoneHostsMu
+var pendingHostsFlush = hostsFlushState{}      // guarded by warzoneHostsMu
 
 func updateWarzoneHosts(path string, on bool, flush func() error) error {
 	return updateManagedHosts(path, func(data []byte) ([]byte, error) { return warzoneHosts(data, on) }, flush)
@@ -58,27 +60,81 @@ func replaceManagedHosts(path string, edit func([]byte) ([]byte, error), flush f
 	if !info.Mode().IsRegular() || info.Size() > maxManagedHostsSize {
 		return errors.New("unsafe hosts file")
 	}
-	original, err := os.ReadFile(path)
+	security, err := managedFileSecurity(path)
 	if err != nil {
 		return err
+	}
+	if expected, ok := pendingHostsSecurity[path]; ok && expected != security.text {
+		return errManagedSecurity
+	}
+	// Lstat can defer loading the Windows file ID until SameFile. Pin it
+	// through the same handle used to read the bytes, before invoking edit.
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	info, err = f.Stat()
+	if err != nil {
+		return errors.Join(err, f.Close())
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxManagedHostsSize {
+		return errors.Join(errors.New("unsafe hosts file"), f.Close())
+	}
+	original, err := io.ReadAll(io.LimitReader(f, maxManagedHostsSize+1))
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	if len(original) > maxManagedHostsSize {
+		return errManagedHostsSize
 	}
 	next, err := edit(original)
 	if err != nil {
 		return err
 	}
-	return pendingHostsFlush.commit(path, original, next, func() error { return replaceHostsBytes(path, original, next) }, flush)
+	return pendingHostsFlush.commit(path, original, next, func() error {
+		if err := replaceHostsBytes(path, info, security, original, next); err != nil {
+			return err
+		}
+		pendingHostsSecurity[path] = security.text
+		return nil
+	}, func() error {
+		if err := security.verify(path); err != nil {
+			return err
+		}
+		if err := flush(); err != nil {
+			return err
+		}
+		delete(pendingHostsSecurity, path)
+		return nil
+	})
 }
-func replaceHostsBytes(path string, original, next []byte) error {
+func replaceHostsBytes(path string, info os.FileInfo, security managedSecurity, original, next []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".veliq-warzone-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
+	if err := security.prepare(tmp.Name()); err != nil {
+		return errors.Join(err, tmp.Close())
+	}
 	_, err = tmp.Write(next)
 	if err == nil {
 		err = tmp.Sync()
 	}
 	if err = errors.Join(err, tmp.Close()); err != nil {
+		return err
+	}
+	if err := security.verify(tmp.Name()); err != nil {
+		return err
+	}
+	current, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !current.Mode().IsRegular() || !os.SameFile(info, current) {
+		return errors.New("hosts identity changed")
+	}
+	if err := security.verify(path); err != nil {
 		return err
 	}
 	before, err := os.ReadFile(path)
@@ -96,8 +152,7 @@ func replaceHostsBytes(path string, original, next []byte) error {
 	if err != nil {
 		return err
 	}
-	// ReplaceFile preserves the original ACL and attributes. Never fall back
-	// to truncating the live file if the atomic replacement is refused.
+	// Do not truncate the live file. Verify the published descriptor before flushing DNS.
 	proc := windows.NewLazySystemDLL("kernel32.dll").NewProc("ReplaceFileW")
 	ok, _, err := proc.Call(uintptr(unsafe.Pointer(dst)), uintptr(unsafe.Pointer(src)), 0, 0, 0, 0)
 	if ok == 0 {

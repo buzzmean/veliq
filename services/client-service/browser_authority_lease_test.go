@@ -166,3 +166,47 @@ func TestAuthorityLeaseRefusesForeignAndCorruptJournalBeforeMutation(t *testing.
 		})
 	}
 }
+
+func TestAuthorityLeaseSettlesConfirmedTransition(t *testing.T) {
+	for _, stage := range []string{"confirmed", "resume-installed", "resume-previous"} {
+		t.Run(stage, func(t *testing.T) {
+			path, _, state, exchange := authorityLeaseFixture(t)
+			ctx := context.Background()
+			first := authorityFixedState("127.0.0.1:23456")
+			second := authorityFixedState("127.0.0.1:23457")
+			original := *state
+			if err := acquireOwnerProxyState(ctx, path, "owner", first, exchange); err != nil {
+				t.Fatal(err)
+			}
+			want, stale := second, first
+			if stage == "confirmed" {
+				if err := acquireOwnerProxyState(ctx, path, "owner", second, exchange); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := writeOwnerProxyLease(path, ownerProxyLease{Version: 1, Owner: "owner", Original: original, Installed: second, Previous: &first}); err != nil {
+					t.Fatal(err)
+				}
+				if stage == "resume-previous" {
+					want, stale = first, second
+				}
+				*state = want
+				if err := acquireOwnerProxyState(ctx, path, "owner", want, exchange); err != nil {
+					t.Fatal(err)
+				}
+			}
+			*state = stale
+			if err := releaseOwnerProxy(ctx, path, "owner", exchange); !errors.Is(err, errOwnerProxyForeign) || *state != stale {
+				t.Fatal("stale endpoint overwritten")
+			}
+			lease, err := readOwnerProxyLease(path, "owner")
+			if err != nil || lease == nil || lease.Installed != want || lease.Previous != nil || lease.Original != original {
+				t.Fatal("lease not settled")
+			}
+			*state = want
+			if err := releaseOwnerProxy(ctx, path, "owner", exchange); err != nil || *state != original {
+				t.Fatal("original not restored")
+			}
+		})
+	}
+}

@@ -160,8 +160,19 @@ func acquireOwnerProxyState(ctx context.Context, path, owner string, desired wp.
 			}
 		}
 	}
+	// Previous authorizes recovery only while the result of a change is
+	// uncertain. Once confirmed, an external return to that endpoint must
+	// be treated as a foreign edit. Keep the original restoration target.
+	settle := func() error {
+		if lease.Previous == nil {
+			return nil
+		}
+		lease.Installed = desired
+		lease.Previous = nil
+		return writeOwnerProxyLease(path, *lease)
+	}
 	if current == desired {
-		return nil
+		return settle()
 	}
 	lease.Installed = desired
 	lease.Previous = nil
@@ -179,7 +190,7 @@ func acquireOwnerProxyState(ctx context.Context, path, owner string, desired wp.
 	if actual != desired {
 		return errors.New("OWNER_PROXY_READBACK_MISMATCH")
 	}
-	return nil
+	return settle()
 }
 func releaseOwnerProxy(ctx context.Context, path, owner string, exchange ownerProxyExchange, loopbacks ...*uwpLoopback) (result error) {
 	lease, err := readOwnerProxyLease(path, owner)
