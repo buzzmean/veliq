@@ -7,6 +7,7 @@ import (
 	"crypto/sha1"
 	"crypto/tls"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"github.com/buzzmean/veliq/core/browserproxy"
 	"github.com/buzzmean/veliq/core/flowpolicy"
@@ -17,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,7 +38,7 @@ func (r *loopbackWSRelay) OpenTCP(ctx context.Context, _ netip.AddrPort) (net.Co
 // Real CONNECT, policy resolution, engine pinning, TLS and WebSocket frames.
 // Only process discovery, capture and the external relay are simulated.
 func TestContinuityWebSocketPause(t *testing.T) {
-	testContinuityWebSocketPause(t, "voice.exe", "example.com", false)
+	testContinuityWebSocketPause(t, "voice.exe", "example.com", false, false)
 }
 
 // Exercise the priority CONNECT path too. The default fixture uses a custom
@@ -46,10 +48,20 @@ func TestPriorityWebSocketPause(t *testing.T) {
 		{"codex.exe", "chatgpt.com"}, {"ChatGPT.exe", "api.openai.com"},
 		{"Discord.exe", "discord.com"}, {"chrome.exe", "gemini.google.com"},
 	} {
-		t.Run(tc.exe, func(t *testing.T) { testContinuityWebSocketPause(t, tc.exe, tc.host, true) })
+		t.Run(tc.exe, func(t *testing.T) { testContinuityWebSocketPause(t, tc.exe, tc.host, true, false) })
 	}
 }
-func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool) {
+
+// Exercise a proxy-aware HTTP client without manually writing CONNECT.
+// A control client ignoring the proxy is denied by the test dialer, never by a real site.
+func TestClientScopedProxyPause(t *testing.T) {
+	for _, tc := range []struct{ exe, host string }{
+		{"desktop.exe", "example.com"}, {"voice.exe", "discord.com"}, {"browser.exe", "gemini.google.com"}, {"helper.exe", "chatgpt.com"},
+	} {
+		t.Run(tc.host, func(t *testing.T) { testContinuityWebSocketPause(t, tc.exe, tc.host, tc.host != "example.com", true) })
+	}
+}
+func testContinuityWebSocketPause(t *testing.T, exe, host string, priority, standard bool) {
 	c, b, _ := safeFixture(t, true)
 	accept := func(key string) string {
 		h := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
@@ -137,35 +149,81 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool)
 			t.Fatal(err)
 		}
 	}
-	open := func(path string, want int) func(byte) {
-		raw, e := net.DialTimeout("tcp", p.Address(), 2*time.Second)
-		must(e)
-		t.Cleanup(func() { raw.Close() })
-		must(raw.SetDeadline(time.Now().Add(5 * time.Second)))
-		_, e = fmt.Fprintf(raw, "CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\n\r\n", host, host)
-		must(e)
-		resp, e := http.ReadResponse(bufio.NewReader(raw), &http.Request{Method: "CONNECT"})
-		must(e)
-		if resp.StatusCode != 200 {
-			t.Fatal(path, resp.StatusCode, p.Snapshot().Failures)
+	// The test transport can only open the actual fixture listener.
+	bypass := errors.New("fixture: client did not select the listener")
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != p.Address() {
+			return nil, bypass
 		}
-		s := tls.Client(raw, &tls.Config{RootCAs: roots, ServerName: host, MinVersion: tls.VersionTLS12})
-		must(s.Handshake())
+		return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, network, addr)
+	}
+	transport := &http.Transport{DialContext: dial, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
+	if standard {
+		addr := authorityServerAddress(authorityFixedState(p.Address()).Server)
+		if addr != p.Address() {
+			t.Fatal("wrong listener")
+		}
+		transport.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: addr})
+		defer transport.CloseIdleConnections()
+	}
+	open := func(path string, want int) func(byte) {
 		var nonce [16]byte
-		_, e = rand.Read(nonce[:])
+		_, e := rand.Read(nonce[:])
 		must(e)
 		key := base64.StdEncoding.EncodeToString(nonce[:])
-		_, e = fmt.Fprintf(s, "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\n\r\n", path, host, key)
-		must(e)
-		reader := bufio.NewReader(s)
-		reply, e := http.ReadResponse(reader, &http.Request{Method: "GET"})
-		must(e)
+		var reply *http.Response
+		var s io.ReadWriteCloser
+		var reader io.Reader
+		if standard {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			t.Cleanup(cancel)
+			req, err := http.NewRequestWithContext(ctx, "GET", "https://"+host+path, nil)
+			must(err)
+			req.Header.Set("Connection", "Upgrade")
+			req.Header.Set("Upgrade", "websocket")
+			req.Header.Set("Sec-WebSocket-Version", "13")
+			req.Header.Set("Sec-WebSocket-Key", key)
+			reply, err = transport.RoundTrip(req)
+			must(err)
+			t.Cleanup(func() { reply.Body.Close() })
+			if reply.StatusCode == 101 {
+				var ok bool
+				s, ok = reply.Body.(io.ReadWriteCloser)
+				if !ok {
+					t.Fatal("missing upgraded stream")
+				}
+				reader = s
+			}
+		} else {
+			raw, err := net.DialTimeout("tcp", p.Address(), 2*time.Second)
+			must(err)
+			t.Cleanup(func() { raw.Close() })
+			must(raw.SetDeadline(time.Now().Add(5 * time.Second)))
+			_, e = fmt.Fprintf(raw, "CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\n\r\n", host, host)
+			must(e)
+			resp, err := http.ReadResponse(bufio.NewReader(raw), &http.Request{Method: "CONNECT"})
+			must(err)
+			if resp.StatusCode != 200 {
+				t.Fatal(path, resp.StatusCode, p.Snapshot().Failures)
+			}
+			conn := tls.Client(raw, &tls.Config{RootCAs: roots, ServerName: host, MinVersion: tls.VersionTLS12})
+			must(conn.Handshake())
+			s = conn
+			_, e = fmt.Fprintf(s, "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\n\r\n", path, host, key)
+			must(e)
+			br := bufio.NewReader(s)
+			reader = br
+			reply, e = http.ReadResponse(br, &http.Request{Method: "GET"})
+			must(e)
+		}
 		if reply.StatusCode != want {
 			t.Fatal(reply.StatusCode)
 		}
 		if want == 403 {
 			reply.Body.Close()
-			s.Close()
+			if s != nil {
+				s.Close()
+			}
 			return nil
 		}
 		if reply.Header.Get("Sec-WebSocket-Accept") != accept(key) {
@@ -193,6 +251,15 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool)
 	waitAntiCheatStop(t, c.antiCheat)
 	if b.ready.Load() {
 		t.Fatal("no pause")
+	}
+	if standard {
+		plain := &http.Transport{DialContext: dial}
+		req, err := http.NewRequest("GET", "https://"+host+"/control", nil)
+		must(err)
+		if _, err = plain.RoundTrip(req); !errors.Is(err, bypass) {
+			t.Fatal("unexpected socket path", err)
+		}
+		plain.CloseIdleConnections()
 	}
 	first(2)
 	second := open("/second", 101)
