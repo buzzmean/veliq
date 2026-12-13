@@ -70,7 +70,14 @@ const (
 	rawConnect pauseClientMode = iota
 	explicitProxy
 	childProxy
+	nativeTLS
 )
+
+func TestNativeTLSPause(t *testing.T) {
+	for _, host := range []string{"chatgpt.com", "discord.com", "gemini.google.com"} {
+		t.Run(host, func(t *testing.T) { testContinuityWebSocketPause(t, "generic.exe", host, true, nativeTLS) })
+	}
+}
 
 func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool, mode pauseClientMode) {
 	standard := mode != rawConnect
@@ -173,13 +180,61 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool,
 		}
 		return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, network, addr)
 	}
+	var recovered atomic.Int32
+	if mode == nativeTLS {
+		// Stand in for per-origin discovery. No system hosts or DNS changes.
+		a, err := c.continuityEndpoint(host)
+		must(err)
+		a.authorize = func(context.Context, netip.AddrPort, netip.AddrPort) (browserproxy.Owner, error) {
+			return browserproxy.Owner{PID: id.PID, Birth: id.CreationTime, Exe: id.Path, Profile: profile.ID}, nil
+		}
+		// Both sides see the same local DNS answer. The planner must resolve
+		// the real origin separately instead of recursively opening the listener.
+		c.BrowserResolver = proxyAddressResolver(t, [4]byte{127, 0, 0, 1})
+		c.BrowserAlternativeDNS = func(_ context.Context, name string, _ browserproxy.DNSOpen) (browserproxy.DNSAnswer, error) {
+			if name != host {
+				return browserproxy.DNSAnswer{}, browserproxy.ErrOriginDNS
+			}
+			recovered.Add(1)
+			return browserproxy.DNSAnswer{Addresses: []netip.Addr{netip.MustParseAddr("93.184.216.34")}}, nil
+		}
+		a.plan = func(ctx context.Context, q browserproxy.Request) (browserproxy.Plan, error) {
+			return c.authorityPlanForOwner(ctx, id, q)
+		}
+		a.open = c.openPriorityProxy
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		must(err)
+		life, closeLife := context.WithCancel(c.ctx)
+		done := make(chan error, 1)
+		go func() { done <- a.serve(life, ln) }()
+		t.Cleanup(func() {
+			closeLife()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		})
+		dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if addr != host+":443" {
+				return nil, bypass
+			}
+			ips, err := c.BrowserResolver.LookupNetIP(ctx, "ip4", host)
+			if err != nil || len(ips) != 1 || !ips[0].IsLoopback() {
+				return nil, bypass
+			}
+			// Only the port differs from production so tests need no privileged bind.
+			dest := netip.AddrPortFrom(ips[0].Unmap(), ln.Addr().(*net.TCPAddr).AddrPort().Port())
+			return (&net.Dialer{}).DialContext(ctx, network, dest.String())
+		}
+	}
 	transport := &http.Transport{DialContext: dial, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
 	if standard {
 		addr := authorityServerAddress(authorityFixedState(p.Address()).Server)
 		if addr != p.Address() {
 			t.Fatal("wrong listener")
 		}
-		transport.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: addr})
+		if mode != nativeTLS {
+			transport.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: addr})
+		}
 		defer transport.CloseIdleConnections()
 	}
 	open := func(path string, want int) func(byte) {
@@ -268,7 +323,7 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool,
 	if b.ready.Load() {
 		t.Fatal("no pause")
 	}
-	if standard {
+	if standard && mode != nativeTLS {
 		plain := &http.Transport{DialContext: dial}
 		req, err := http.NewRequest("GET", "https://"+host+"/control", nil)
 		must(err)
@@ -317,6 +372,15 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool,
 
 	if relay.opens.Load() != 4 {
 		t.Fatal("relay opens", relay.opens.Load())
+	}
+	if mode == nativeTLS {
+		if recovered.Load() != 4 {
+			t.Fatal("origin lookups", recovered.Load())
+		}
+		if len(p.Snapshot().Records) != 0 {
+			t.Fatal("unexpected explicit proxy request")
+		}
+		return
 	}
 	view, records := authorityListenerSnapshot(authorityListenerPublished{Server: p})
 	if counts := view.Connect.Established[role]; counts.Written != 4 || counts.Bound != 4 || counts.LastMS == 0 || view.Connect.Forbidden != 0 {
