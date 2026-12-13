@@ -269,3 +269,21 @@ func TestSilentFailedAttemptKeepsRollbackState(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestSilentPermissionChangesWithoutRestart(t *testing.T) {
+	u, requests := silentReleaseFixture(t, release.SilentDomain, false)
+	enabled := false
+	u.managedPolicy = func() (bool, error) { return enabled, nil }
+	u.status = u.initialSilentStatus()
+	for _, want := range []bool{false, true, false} {
+		enabled = want
+		v := u.displayStatus()
+		if !v.PolicyKnown || v.Managed != want || u.silentStatus().Enabled != want || (v.State == "DISABLED") == want || requests.Load() != 0 || u.snapshot().State != "DISABLED" {
+			t.Fatal(v)
+		}
+	}
+	u.managedPolicy = func() (bool, error) { return false, os.ErrPermission }
+	if v := u.displayStatus(); v.PolicyKnown || v.Managed || v.Error != "UPDATE_POLICY_UNTRUSTED" {
+		t.Fatal(v)
+	}
+}

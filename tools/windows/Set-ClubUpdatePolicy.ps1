@@ -1,11 +1,12 @@
-# Explicit machine administrator opt-in. No service/GUI restart or Setup launch.
+# Machine administrator policy. Setup supplies a default only for a missing key. No service/GUI restart or Setup launch.
 [CmdletBinding()]
-param([Parameter(Mandatory=$true)][bool]$Enabled)
+param([Parameter(Mandatory=$true)][bool]$Enabled,[switch]$OnlyIfMissing)
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 if(![Environment]::Is64BitProcess){throw 'CLUB_UPDATE_POLICY_REQUIRES_64BIT_HOST'}
 . (Join-Path $PSScriptRoot 'common.ps1');Assert-Administrator
 $path='HKLM:\SOFTWARE\VELIQ\ClubUpdates'
-if(Test-Path -LiteralPath $path){
+if(Test-Path -LiteralPath $path -ErrorAction Stop){
+ if($OnlyIfMissing){return}
  $existing=Get-Acl -LiteralPath $path
  $owner=$existing.GetOwner([Security.Principal.SecurityIdentifier]).Value
  if($owner -notin @('S-1-5-18','S-1-5-32-544') -or !$existing.AreAccessRulesProtected){throw 'CLUB_UPDATE_FOREIGN_POLICY_PRESERVED'}

@@ -104,7 +104,7 @@ type Controller struct {
 	optimizeMu sync.Mutex
 	gameAuto          *gameAutopilot
 	silentHistory     *silentUpdateManager
-	silentInitial     UpdateStatus
+	silentInitial     *updater
 	lastSilentGame    atomic.Int64
 	silentEnabled     bool
 	antiCheat         *antiCheat
@@ -230,7 +230,7 @@ func NewForManifest(ctx context.Context, manifest Manifest) *Controller {
 	c.silentEnabled = manifest.SilentAutoUpdaterV1
 	if c.silentEnabled && filepath.IsAbs(manifest.StateDirectory) {
 		c.silentHistory = &silentUpdateManager{dir: filepath.Dir(manifest.StateDirectory), safe: c.silentWindow}
-		c.silentInitial = newUpdater(nil, c.silentHistory.dir, nil).initialSilentStatus()
+		c.silentInitial = newUpdater(nil, c.silentHistory.dir, nil)
 	}
 	c.antiCheat = newAntiCheat(manifest)
 	c.voiceProtected = manifest.VoiceAntiRobotingV1
@@ -808,7 +808,7 @@ func (c *Controller) Snapshot() Snapshot {
 	if u := c.updater.Load(); u != nil && u.silent != nil {
 		snapshot.AutoUpdater = u.silentStatus()
 	} else if c.silentHistory != nil {
-		snapshot.AutoUpdater = c.silentHistory.status(c.silentInitial)
+		snapshot.AutoUpdater = c.silentHistory.status(c.silentInitial.initialSilentStatus())
 	}
 	if c.antiCheat != nil {
 		snapshot.AntiCheat = c.antiCheat.view.Load()
@@ -1025,10 +1025,10 @@ func (c *Controller) handleRequest(ctx context.Context, method string, raw json.
 		return false, nil
 	case "update.status":
 		if u := c.updater.Load(); u != nil {
-			return u.snapshot(), nil
+			return u.displayStatus(), nil
 		}
 		if c.silentHistory != nil {
-			return c.silentInitial, nil
+			return c.silentInitial.initialSilentStatus(), nil
 		}
 		return UpdateStatus{State: "NOT_STARTED", Current: BuildSequence}, nil
 	case "traffic.status":

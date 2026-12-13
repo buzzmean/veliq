@@ -50,16 +50,37 @@ func (c *Controller) configureSilentUpdater(u *updater, m Manifest) {
 // Read machine permission before the first delayed check. No network or
 // launch here. The check and the installer both revalidate permission.
 func (u *updater) initialSilentStatus() UpdateStatus {
-	v := UpdateStatus{State: "IDLE", Current: u.status.Current}
-	v.Managed, v.Error = u.updateMode()
-	if !v.Managed {
-		v.State = "DISABLED"
-		if v.Error == "" {
-			v.Error = "UPDATE_POLICY_REQUIRED"
+	return u.withPolicy(UpdateStatus{State: "IDLE", Current: u.snapshot().Current})
+}
+
+// Read permission for display without scheduling a check or mutating an active download.
+func (u *updater) displayStatus() UpdateStatus {
+	v := u.snapshot()
+	if u.silent == nil {
+		return v
+	}
+	return u.withPolicy(v)
+}
+
+func (u *updater) withPolicy(v UpdateStatus) UpdateStatus {
+	managed, reason := u.updateMode()
+	v.Managed = managed
+	v.PolicyKnown = reason == "" || reason == "CLUB_IMAGE_MANAGED"
+	if v.State == "INSTALLING" {
+		return v
+	}
+	if !managed {
+		if reason == "" {
+			reason = "UPDATE_POLICY_REQUIRED"
 		}
+		v.State, v.Error = "DISABLED", reason
+		v.Version, v.Available = "", 0
+	} else if v.State == "DISABLED" {
+		v.State, v.Error = "IDLE", ""
 	}
 	return v
 }
+
 func silentInterval() time.Duration { return time.Hour + rand.N(time.Hour) }
 func (s *silentUpdateManager) checked() {
 	s.mu.Lock()
@@ -169,7 +190,7 @@ func (s *silentUpdateManager) readRollbacks(dir string) {
 }
 
 func (u *updater) silentStatus() silentUpdateStatus {
-	return u.silent.status(u.snapshot())
+	return u.silent.status(u.displayStatus())
 }
 
 func (s *silentUpdateManager) status(v UpdateStatus) silentUpdateStatus {

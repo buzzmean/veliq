@@ -444,6 +444,22 @@ public partial class MainWindow : Window
         }
         catch (Exception error) { model.ReportActionFailure(error); }
     }
+    async void ChangeAutoInstall(object sender, RoutedEventArgs e)
+    {
+        bool requested = AutoInstallUpdates.IsChecked == true;
+        // A click is a request. Only display the service-confirmed value.
+        AutoInstallUpdates.SetCurrentValue(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty, model.AutoInstallEnabled);
+        try
+        {
+            if (!await model.ChangeAutoInstallAsync(requested, UpdatePermission.RequestAsync, lifetime.Token)
+                && !lifetime.IsCancellationRequested)
+                ShowMessage("AutoInstallFailed");
+        }
+        catch (Win32Exception error) when (error.NativeErrorCode == 1223) { }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch { if (!lifetime.IsCancellationRequested) ShowMessage("AutoInstallFailed"); }
+    }
+
     async void SaveSettings(object sender, RoutedEventArgs e)
     {
         try

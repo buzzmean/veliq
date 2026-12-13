@@ -106,7 +106,7 @@ public sealed partial class DesktopViewModel : Observable
         get => available; private set
         {
             if (Set(ref available, value))
-            { Changed(nameof(CanControl)); HealthChanged(); }
+            { Changed(nameof(CanControl)); Changed(nameof(CanChangeAutoInstall)); HealthChanged(); }
         }
     }
     public bool Busy

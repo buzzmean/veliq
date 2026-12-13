@@ -42,16 +42,17 @@ const updateRepository = "buzzmean/veliq"
 const updateInterval = 6 * time.Hour
 
 type UpdateStatus struct {
-	Managed    bool      `json:"managed_auto_install,omitempty"`
-	Downloaded int64     `json:"downloaded_bytes,omitempty"`
-	Total      int64     `json:"total_bytes,omitempty"`
-	State      string    `json:"state"`
-	Current    string    `json:"current_build"`
-	Available  uint64    `json:"available_build,omitempty"`
-	Version    string    `json:"available_version,omitempty"`
-	Error      string    `json:"error,omitempty"`
-	Via        string    `json:"via,omitempty"`
-	Checked    time.Time `json:"checked_at,omitempty"`
+	PolicyKnown bool      `json:"policy_known,omitempty"`
+	Managed     bool      `json:"managed_auto_install,omitempty"`
+	Downloaded  int64     `json:"downloaded_bytes,omitempty"`
+	Total       int64     `json:"total_bytes,omitempty"`
+	State       string    `json:"state"`
+	Current     string    `json:"current_build"`
+	Available   uint64    `json:"available_build,omitempty"`
+	Version     string    `json:"available_version,omitempty"`
+	Error       string    `json:"error,omitempty"`
+	Via         string    `json:"via,omitempty"`
+	Checked     time.Time `json:"checked_at,omitempty"`
 }
 
 type updater struct {

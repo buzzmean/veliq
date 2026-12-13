@@ -13,6 +13,11 @@ public partial class App : System.Windows.Application
         CultureInfo.DefaultThreadCurrentCulture = Text.Russian;
         CultureInfo.DefaultThreadCurrentUICulture = Text.Russian;
         base.OnStartup(e);
+        if (e.Args is [UpdatePermission.Enable] or [UpdatePermission.Disable])
+        {
+            Shutdown(UpdatePermission.Apply(e.Args[0] == UpdatePermission.Enable) ? 0 : 1);
+            return;
+        }
         if (e.Args.Contains("--configure-emergency-password",StringComparer.OrdinalIgnoreCase))
         {
             try {

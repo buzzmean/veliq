@@ -4,6 +4,7 @@ public sealed record UpdateSnapshot
 {
     public string State { get; set; } = "";
     public string Error { get; set; } = "";
+    public bool PolicyKnown { get; set; }
     public bool ManagedAutoInstall { get; set; }
     public string CurrentBuild { get; set; } = "";
     public ulong AvailableBuild { get; set; }
@@ -18,23 +19,28 @@ public sealed partial class DesktopViewModel
     bool updateAction;
     string updateMessage = "";
     bool HasNewerUpdate => ulong.TryParse(update.CurrentBuild, out var current) && current > 0 && update.AvailableBuild > current;
-    public string AutoUpdateStatus => update.State switch
+    public bool AutoInstallEnabled => update.PolicyKnown && update.ManagedAutoInstall;
+    public bool CanChangeAutoInstall => Available && update.PolicyKnown && !changingPolicy && update.State != "INSTALLING";
+    bool changingPolicy;
+
+    public async Task<bool> ChangeAutoInstallAsync(bool enabled, Func<bool, Task<bool>> confirm, CancellationToken ct)
     {
-        "DISABLED" when update.Error == "UPDATE_POLICY_REQUIRED" => "Для автоматической установки нужно разрешение администратора",
-        "DISABLED" when update.Error == "CLUB_IMAGE_MANAGED" => "Обновлениями управляет клуб",
-        "DISABLED" when update.Error == "UPDATE_POLICY_UNTRUSTED" => "Не удалось подтвердить разрешение на установку",
-        "DISABLED" => "Отключено",
-        "WAITING_SAFE_WINDOW" => "Установка отложена до окончания активности",
-        "INSTALLING" => "Установка обновления",
-        "DOWNLOADING" => "Загрузка обновления",
-        "CHECK_FAILED" => "Не удалось проверить обновления",
-        "INSTALL_FAILED" when update.Error == "UPDATE_AUTO_ATTEMPT_RECORDED" => "Предыдущая попытка уже зарегистрирована. Автоповтор отключён",
-        "INSTALL_FAILED" => "Не удалось установить обновление",
-        "DOWNLOAD_FAILED" => "Не удалось загрузить обновление",
-        "IDLE" when !update.ManagedAutoInstall => "Ожидается проверка",
-        "" or "NOT_STARTED" => Text.Get("NoData"),
-        _ => update.ManagedAutoInstall ? "Автоматическая установка разрешена" : "Автоматическая установка не подтверждена"
-    };
+        if (!CanChangeAutoInstall || enabled == AutoInstallEnabled) return false;
+        changingPolicy = true;
+        UpdateChanged();
+        try
+        {
+            if (!await confirm(enabled)) return false;
+            await RefreshUpdateAsync(ct);
+            return update.PolicyKnown && update.ManagedAutoInstall == enabled;
+        }
+        finally
+        {
+            changingPolicy = false;
+            UpdateChanged();
+        }
+    }
+
     public bool ShowUpdate => HasNewerUpdate && update.State is ("DOWNLOADING" or "READY" or "INSTALLING" or "DOWNLOAD_FAILED" or "CHECK_FAILED" or "INSTALL_FAILED");
     public bool UpdateDownloading => update.State == "DOWNLOADING";
     public bool CanUpdate => ShowUpdate && Available && !updateAction && update.State is ("READY" or "DOWNLOAD_FAILED" or "CHECK_FAILED" or "INSTALL_FAILED");
@@ -66,7 +72,7 @@ public sealed partial class DesktopViewModel
     }
     void UpdateChanged()
     {
-        foreach (var name in new[] { nameof(AutoUpdateStatus), nameof(ShowUpdate), nameof(UpdateDownloading), nameof(CanUpdate), nameof(UpdatePercent), nameof(UpdateTooltip), nameof(UpdateArc) }) Changed(name);
+        foreach (var name in new[] { nameof(AutoInstallEnabled), nameof(CanChangeAutoInstall), nameof(ShowUpdate), nameof(UpdateDownloading), nameof(CanUpdate), nameof(UpdatePercent), nameof(UpdateTooltip), nameof(UpdateArc) }) Changed(name);
     }
     async Task RefreshUpdateAsync(CancellationToken ct)
     {

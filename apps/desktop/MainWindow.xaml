@@ -298,6 +298,13 @@
       <ComboBox x:Name="Channel" DockPanel.Dock="Right" IsEnabled="{Binding Available}" DisplayMemberPath="Label" SelectedValuePath="Value" MinWidth="200" Margin="0"/>
       <TextBlock Text="{ui:Tr UpdateChannel}" FontWeight="Medium" VerticalAlignment="Center"/>
      </DockPanel></Border>
+     <Border Style="{StaticResource PanelBox}" Margin="0,0,0,8">
+      <Border Style="{StaticResource SetRow}" BorderThickness="0">
+       <CheckBox x:Name="AutoInstallUpdates" Content="{ui:Tr AutoInstallUpdates}" Margin="0"
+                 IsChecked="{Binding AutoInstallEnabled, Mode=OneWay}" IsEnabled="{Binding CanChangeAutoInstall}"
+                 Click="ChangeAutoInstall"/>
+      </Border>
+     </Border>
      <TextBlock Text="{ui:Tr SetSupport}" Style="{StaticResource GroupTitle}"/>
      <Border Style="{StaticResource PanelBox}" Margin="0,10,0,18"><Border Style="{StaticResource SetRow}" BorderThickness="0"><CheckBox x:Name="ShowTechnical" Content="{ui:Tr ShowTechnical}" IsChecked="{Binding ShowTechnical, Mode=OneWay}" Click="ToggleTechnical" Margin="0"/></Border></Border>
      <Button Content="{ui:Tr SaveSettings}" Style="{StaticResource Primary}" HorizontalAlignment="Left" Click="SaveSettings" Margin="0,4,0,8"/>
@@ -315,7 +322,6 @@
         <StackPanel>
          <DockPanel><TextBlock Text="{ui:Tr AboutVersion}" Style="{StaticResource Small}" Width="140"/><TextBlock x:Name="AboutVersion" FontWeight="Medium"/></DockPanel>
          <DockPanel Margin="0,8,0,0"><TextBlock Text="{ui:Tr AboutService}" Style="{StaticResource Small}" Width="140"/><TextBlock Text="{Binding Connection}" TextWrapping="Wrap"/></DockPanel>
-         <DockPanel Margin="0,8,0,0"><TextBlock Text="{ui:Tr AboutAutoUpdate}" Style="{StaticResource Small}" Width="140"/><TextBlock Text="{Binding AutoUpdateStatus}" TextWrapping="Wrap"/></DockPanel>
         </StackPanel>
        </Border>
        <TextBlock Text="{ui:Tr AboutFont}" Style="{StaticResource Caption}" TextWrapping="Wrap"/>

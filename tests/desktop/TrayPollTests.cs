@@ -50,14 +50,39 @@ public sealed class TrayPollTests
     [InlineData("unknown", "error")]
     public void IconStates(string value, string icon) => Assert.Equal(icon, TrayReading.FromState(value).Icon);
 
-    [Fact]
-    public void PolicyRequiredIsVisibleWithoutOfferingInstallation()
+    sealed class PolicyClient : IServiceClient
     {
-        var vm = new DesktopViewModel(new Client());
-        vm.ApplyUpdate(new() { State = "DISABLED", Error = "UPDATE_POLICY_REQUIRED" });
-        Assert.Contains("администратора", vm.AutoUpdateStatus);
-        Assert.False(vm.CanUpdate);
-        vm.ApplyUpdate(new() { State = "WAITING_SAFE_WINDOW", ManagedAutoInstall = true });
-        Assert.Contains("отложена", vm.AutoUpdateStatus);
+        public bool Enabled;
+        public Task<T> Call<T>(string method, object? payload = null, CancellationToken cancellationToken = default)
+        {
+            Assert.Equal("update.status", method);
+            return Task.FromResult((T)(object)new UpdateSnapshot { PolicyKnown = true, ManagedAutoInstall = Enabled });
+        }
+    }
+
+    [Fact]
+    public async Task SwitchReflectsOnlyConfirmedPolicy()
+    {
+        var client = new PolicyClient { Enabled = true };
+        var vm = new DesktopViewModel(client);
+        vm.Apply(new Snapshot());
+        Assert.False(vm.CanChangeAutoInstall);
+        vm.ApplyUpdate(new() { PolicyKnown = true, ManagedAutoInstall = true });
+        Assert.True(vm.AutoInstallEnabled);
+        Assert.False(await vm.ChangeAutoInstallAsync(false, _ => Task.FromResult(false), default));
+        Assert.False(await vm.ChangeAutoInstallAsync(false, _ => Task.FromResult(true), default));
+        Assert.True(vm.AutoInstallEnabled);
+        foreach (bool value in new[] { false, true })
+        {
+            Assert.True(await vm.ChangeAutoInstallAsync(value, requested =>
+            {
+                Assert.False(vm.CanChangeAutoInstall);
+                client.Enabled = requested;
+                return Task.FromResult(true);
+            }, default));
+            Assert.Equal(value, vm.AutoInstallEnabled);
+        }
+        vm.ApplyUpdate(new() { PolicyKnown = true, State = "INSTALLING" });
+        Assert.False(vm.CanChangeAutoInstall);
     }
 }
