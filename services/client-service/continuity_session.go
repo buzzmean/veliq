@@ -11,10 +11,11 @@ import (
 // per-request connection overrides. No proxy, DNS or machine settings are edited.
 // The launcher must keep the session alive until the client has exited.
 type continuitySession struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
-	addresses map[string]netip.AddrPort
+	observations []*slotObservation
+	ctx          context.Context
+	cancel       context.CancelFunc
+	wg           sync.WaitGroup
+	addresses    map[string]netip.AddrPort
 }
 
 func (s *continuitySession) close() {
@@ -72,11 +73,14 @@ func startContinuityListeners(parent context.Context, hosts []string, endpoint f
 			return nil, errContinuityScope
 		}
 		s.addresses[host] = addr
+		instance := *a
+		instance.observation = newSlotObservation()
+		s.observations = append(s.observations, instance.observation)
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
 			defer cancel()
-			_ = a.serve(ctx, ln)
+			_ = instance.serve(ctx, ln)
 		}()
 	}
 	if err := ctx.Err(); err != nil {

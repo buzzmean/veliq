@@ -84,6 +84,7 @@ type nativeBrowserRecord struct {
 	Active          bool               `json:"active"`
 }
 type nativeBrowserSnapshot struct {
+	Continuity *pilotView `json:"continuity,omitempty"`
 	Authority    browserAuthorityView `json:"authority_transport"`
 	YoutubeLocal youtubeSnapshot      `json:"youtube_local_ladder"`
 	DNS          map[string]any       `json:"browser_dns"`
@@ -147,7 +148,7 @@ func (c *Controller) nativeBrowserActivation(enabled, wasEnabled bool, at time.T
 	}
 }
 func (c *Controller) nativeSnapshot() nativeBrowserSnapshot {
-	s := nativeBrowserSnapshot{Authority: c.authorityStatus(), YoutubeLocal: c.browser.youtube.snapshot(), NativeOnlyState: "NATIVE_ONLY_NOT_OBSERVED", NativeOnlyAutoMode: "DEGRADED_AUTHENTICATED_RELAY_WITHOUT_AUTHORITY", Version: 1, Ready: c.nativeBackendReady(), ExistingTCP: "PINNED_UNTIL_CLOSED; reload may reuse HTTP/2", PageVerification: "NOT_OBSERVED; bidirectional bytes are not HTTPS/page PASS", Profiles: []nativeBrowserProfileStatus{}, Records: []nativeBrowserRecord{}}
+	s := nativeBrowserSnapshot{Continuity: c.continuity.evidence(), Authority: c.authorityStatus(), YoutubeLocal: c.browser.youtube.snapshot(), NativeOnlyState: "NATIVE_ONLY_NOT_OBSERVED", NativeOnlyAutoMode: "DEGRADED_AUTHENTICATED_RELAY_WITHOUT_AUTHORITY", Version: 1, Ready: c.nativeBackendReady(), ExistingTCP: "PINNED_UNTIL_CLOSED; reload may reuse HTTP/2", PageVerification: "NOT_OBSERVED; bidirectional bytes are not HTTPS/page PASS", Profiles: []nativeBrowserProfileStatus{}, Records: []nativeBrowserRecord{}}
 	c.mu.Lock()
 	s.Enabled = c.enabled
 	c.mu.Unlock()

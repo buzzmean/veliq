@@ -18,10 +18,11 @@ import (
 // One loopback endpoint per exact origin. The caller owns endpoint discovery
 // and lifecycle. No system DNS changes or listener creation on service start.
 type continuityTLS struct {
-	host      string
-	authorize func(context.Context, netip.AddrPort, netip.AddrPort) (browserproxy.Owner, error)
-	plan      func(context.Context, browserproxy.Request) (browserproxy.Plan, error)
-	open      func(context.Context, browserproxy.Request, browserproxy.Plan) (net.Conn, error)
+	observation *slotObservation
+	host        string
+	authorize   func(context.Context, netip.AddrPort, netip.AddrPort) (browserproxy.Owner, error)
+	plan        func(context.Context, browserproxy.Request) (browserproxy.Plan, error)
+	open        func(context.Context, browserproxy.Request, browserproxy.Plan) (net.Conn, error)
 }
 
 var errContinuityScope = errors.New("continuity TLS outside protected scope")
@@ -34,7 +35,7 @@ func (c *Controller) continuityEndpoint(host string) (*continuityTLS, error) {
 	return &continuityTLS{host: host, authorize: c.authorityOwner, plan: c.authorityPlan, open: c.authorityOpen}, nil
 }
 
-func (a *continuityTLS) connect(ctx context.Context, conn net.Conn) (net.Conn, []byte, error) {
+func (a *continuityTLS) connect(ctx context.Context, conn net.Conn, role *string, opening *bool) (net.Conn, []byte, error) {
 	src, e1 := netip.ParseAddrPort(conn.RemoteAddr().String())
 	dst, e2 := netip.ParseAddrPort(conn.LocalAddr().String())
 	if e1 != nil || e2 != nil || !src.Addr().IsLoopback() || !dst.Addr().IsLoopback() {
@@ -59,6 +60,8 @@ func (a *continuityTLS) connect(ctx context.Context, conn net.Conn) (net.Conn, [
 		return nil, nil, errContinuityScope
 	}
 	// authorityOpen revalidates the process identity and current optimization state.
+	*role = wp.ContinuityRole(owner.Exe)
+	*opening = true
 	up, err := a.open(ctx, q, p)
 	if err != nil {
 		return nil, nil, err
@@ -73,22 +76,41 @@ func (a *continuityTLS) serveConn(ctx context.Context, conn net.Conn) error {
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	attempt, cancel := context.WithTimeout(ctx, 10*time.Second)
-	up, hello, err := a.connect(attempt, conn)
+	var role string
+	var opening bool
+	up, hello, err := a.connect(attempt, conn, &role, &opening)
 	cancel()
+	o := a.observation
 	if err != nil {
+		if o != nil {
+			o.mu.Lock()
+			if opening {
+				o.openFailed++
+			} else {
+				o.rejected++
+			}
+			o.mu.Unlock()
+		}
 		return err
+	}
+	var outbound, inbound io.Writer = up, conn
+	if o != nil {
+		f := o.record(role)
+		defer f.closed.Store(true)
+		outbound = slotWriter{up, &f.sent}
+		inbound = slotWriter{conn, &f.received}
 	}
 	defer up.Close()
 	stopUp := context.AfterFunc(ctx, func() { up.Close() })
 	defer stopUp()
 	timer := time.AfterFunc(10*time.Second, func() { up.Close(); conn.Close() })
 	defer timer.Stop()
-	if _, err = up.Write(hello); err != nil {
+	if _, err = outbound.Write(hello); err != nil {
 		return err
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, e := io.Copy(up, conn)
+		_, e := io.Copy(outbound, conn)
 		if half, ok := up.(interface{ CloseWrite() error }); ok && e == nil {
 			half.CloseWrite()
 		} else {
@@ -96,7 +118,7 @@ func (a *continuityTLS) serveConn(ctx context.Context, conn net.Conn) error {
 		}
 		done <- e
 	}()
-	_, err = io.Copy(conn, &warzoneReply{src: up, timer: timer})
+	_, err = io.Copy(inbound, &warzoneReply{src: up, timer: timer})
 	conn.Close()
 	up.Close()
 	return errors.Join(err, <-done)
@@ -134,6 +156,11 @@ func (a *continuityTLS) serve(parent context.Context, ln net.Listener) error {
 				_ = a.serveConn(ctx, conn)
 			}()
 		default:
+			if o := a.observation; o != nil {
+				o.mu.Lock()
+				o.saturated++
+				o.mu.Unlock()
+			}
 			conn.Close()
 		}
 	}

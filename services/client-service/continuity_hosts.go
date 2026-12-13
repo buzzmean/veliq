@@ -117,6 +117,7 @@ func continuityHosts(data []byte, names []string) ([]byte, error) {
 }
 
 type continuityPilot struct {
+	startFailed bool
 	mu          sync.Mutex
 	names       []string
 	start       func(context.Context, []string) (*continuitySession, error)
@@ -177,12 +178,13 @@ func (p *continuityPilot) stopLocked(ctx context.Context) error {
 	}
 	return err
 }
-func (p *continuityPilot) set(ctx context.Context, on bool) error {
+func (p *continuityPilot) set(ctx context.Context, on bool) (result error) {
 	if p == nil {
 		return nil
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	defer func() { p.startFailed = on && result != nil }()
 	if !on {
 		return p.stopLocked(ctx)
 	}

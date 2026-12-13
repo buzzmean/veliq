@@ -204,10 +204,12 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool,
 		return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, network, addr)
 	}
 	var recovered atomic.Int32
+	observation := newSlotObservation()
 	if native {
 		// Stand in for per-origin discovery. No system hosts or DNS changes.
 		a, err := c.continuityEndpoint(host)
 		must(err)
+		a.observation = observation
 		a.authorize = func(context.Context, netip.AddrPort, netip.AddrPort) (browserproxy.Owner, error) {
 			return browserproxy.Owner{PID: id.PID, Birth: id.CreationTime, Exe: id.Path, Profile: profile.ID}, nil
 		}
@@ -455,6 +457,15 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool,
 		t.Fatal("relay opens", relay.opens.Load())
 	}
 	if native {
+		v := observation.view(1)
+		if v.Opened != uint64(wantOpens) || v.Omitted != 0 || v.Rejected+v.Failed != 0 {
+			t.Fatal(v)
+		}
+		for _, f := range v.Recent {
+			if f.Role != role || f.Sent == 0 || f.Received == 0 {
+				t.Fatal(f)
+			}
+		}
 		if recovered.Load() != wantOpens {
 			t.Fatal("origin lookups", recovered.Load())
 		}
