@@ -17,8 +17,17 @@ public sealed class NativeBrowserStatus
     public bool Truncated { get; set; }
     public ulong Lost { get; set; }
 }
+public sealed class BrowserListenerStatus
+{
+    public string Role { get; set; } = "";
+    public string Address { get; set; } = "";
+    public bool Listening { get; set; }
+    public string Error { get; set; } = "";
+}
 public sealed class BrowserAuthorityStatus
 {
+    public string Reason { get; set; } = "";
+    public BrowserListenerStatus[] Listeners { get; set; } = [];
     public string State { get; set; } = "";
     public bool SystemProxyApplied { get; set; }
     public int SafeFallbackRequests { get; set; }

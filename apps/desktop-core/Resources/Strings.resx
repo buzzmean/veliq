@@ -690,4 +690,12 @@
   <data name="NoOptimizedApplications" xml:space="preserve"><value>Нет приложений с активной оптимизацией</value></data>
   <data name="BenefitTitle" xml:space="preserve"><value>Защита и оптимизация</value></data>
   <data name="ServerOrRoute" xml:space="preserve"><value>Сервер / маршрут</value></data>
+ <data name="LaunchViaProxy" xml:space="preserve"><value>Запустить через прокси…</value></data>
+ <data name="SessionConfirm" xml:space="preserve"><value>Запустить это приложение с HTTPS_PROXY? Настройку получат только новый процесс и его дочерние процессы. Приложение может её игнорировать. После остановки VELIQ может понадобиться перезапуск приложения.</value></data>
+ <data name="SessionBusy" xml:space="preserve"><value>Приложение с таким именем уже запущено.</value></data>
+ <data name="SessionConflict" xml:space="preserve"><value>Уже заданы переменные прокси. Запуск отменён.</value></data>
+ <data name="SessionUnavailable" xml:space="preserve"><value>Не удалось подтвердить готовность прокси VELIQ. Запуск отменён.</value></data>
+ <data name="SessionInvalid" xml:space="preserve"><value>Выберите локальный EXE-файл приложения. Запуск доступен только в обычном пользовательском режиме.</value></data>
+ <data name="SessionSent" xml:space="preserve"><value>Приложению передан адрес прокси. Использование пока не подтверждено.</value></data>
+ <data name="SessionFailed" xml:space="preserve"><value>Не удалось запустить приложение.</value></data>
 </root>
