@@ -5,7 +5,6 @@ $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 if($env:GITHUB_ACTIONS -cne 'true' -and !$AllowLocalInertFixture){throw 'EXPLICIT_INERT_VISUAL_CHECK_REQUIRED'}
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $source=Get-Content -Raw -Encoding UTF8 (Join-Path $repo 'installer/setup.iss')
-$theme=Get-Content -Raw -Encoding UTF8 (Join-Path $repo 'installer/setup-theme.iss')
 $policy=Get-Content -Raw -Encoding UTF8 (Join-Path $repo 'installer/setup-mode.iss')
 function Section([string]$Name){
  $m=[regex]::Match($source,'(?ms)^\['+[regex]::Escape($Name)+'\]\r?\n(.*?)(?=^\[|\z)')
@@ -19,13 +18,13 @@ $handlers=(Handler 'function RequestedVeliqOperation()' 'procedure LockNoRestart
  (Handler 'procedure LockNoRestartChoice;' 'procedure InitializeWizard;')+"`n"+
  (Handler 'procedure CurPageChanged(' 'function ShouldSkipPage(').Replace('procedure CurPageChanged(','procedure ActualPageChanged(')+"`n"+
  (Handler 'function NextButtonClick(' 'function DiagnosticFile(').Replace('function NextButtonClick(','function ActualNextButtonClick(')
+if($source -match '(?m)^(Wizard(Small)?ImageFile=|#include "setup-theme)' -or $source -notmatch '(?m)^WizardStyle=modern\s*$'){throw 'STANDARD_WIZARD_REQUIRED'}
 $appearance=@((Section 'Setup') -split "`r?`n" | Where-Object {$_ -match '^(WizardStyle|WizardSizePercent|WizardImageFile|WizardSmallImageFile|WizardImageStretch|DisableWelcomePage)='}) -join "`n"
 . (Join-Path $repo 'tools/windows/release-version.ps1')
 $build=(Get-VeliqReleaseVersion $repo).Version
 $output=Join-Path $repo 'bin/installer-visual';$null=New-Item $output -ItemType Directory -Force
 $directory=Join-Path ([IO.Path]::GetTempPath()) ('veliq-inert-design-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item $directory -ItemType Directory
-Copy-Item -LiteralPath (Join-Path $repo 'installer/assets') -Destination $directory -Recurse
 $fixture=@'
 #define AppVersion "{BUILD}"
 [Setup]
@@ -64,7 +63,6 @@ var ExistingInstall, ExistingManifest, PackageCompleted: Boolean;
     OperationPage: TInputOptionWizardPage;
     UpdateOption, ReinstallOption, Revision, CurrentPage: Integer;
 {POLICY}
-{THEME}
 procedure ReadVeliqInstallation;
 begin
  ExistingInstall := ExpandConstant('{param:PRESENT|0}')='1';
@@ -87,9 +85,9 @@ var Choice: Integer; S: String;
 begin
  Revision := Revision+1; Choice := -1;
  if OperationPage<>nil then Choice := OperationPage.SelectedValueIndex;
- S := '{"revision":'+IntToStr(Revision)+',"stage":"'+Stage+'","dark":'+IntToStr(Ord(VeliqDark))+
+ S := '{"revision":'+IntToStr(Revision)+',"stage":"'+Stage+'"'+
    ',"window":'+IntToStr(WizardForm.Handle)+',"next":'+IntToStr(WizardForm.NextButton.Handle)+
-   ',"theme":'+IntToStr(VeliqThemeButton.Handle)+',"choice":'+IntToStr(Choice)+
+   ',"choice":'+IntToStr(Choice)+
    ',"width":'+IntToStr(WizardForm.ClientWidth)+',"height":'+IntToStr(WizardForm.ClientHeight)+
    ',"brand_width":'+IntToStr(WizardForm.WizardBitmapImage.Width)+
    ',"brand_height":'+IntToStr(WizardForm.WizardBitmapImage.Height)+
@@ -98,15 +96,10 @@ begin
    ',"memo_background":'+IntToStr(WizardForm.ReadyMemo.Color)+'}';
  SaveStringToFile(ExpandConstant('{param:STATE}'),S,False);
 end;
-procedure ToggleTheme(Sender: TObject);
-begin
- VeliqThemeChanged(Sender); SaveState;
-end;
 procedure InitializeWizard;
 begin
  DiagnosticPath := 'Визуальный стенд: продукт не устанавливается';
- InitializeVeliqOperation; LockNoRestartChoice; InitializeVeliqTheme;
- VeliqThemeButton.OnClick := @ToggleTheme;
+ InitializeVeliqOperation; LockNoRestartChoice;
 end;
 procedure CurPageChanged(CurPageID: Integer);
 begin
@@ -127,7 +120,7 @@ begin
  if CurStep=ssPostInstall then PackageCompleted := True;
 end;
 '@
-$fixture=$fixture.Replace('{BUILD}',$build).Replace('{ICON}',(Join-Path $repo 'brand/icons/app-icon.ico')).Replace('{APPEARANCE}',$appearance).Replace('{LANG}',(Section 'LangOptions')).Replace('{MESSAGES}',(Section 'Messages')).Replace('{POLICY}',$policy).Replace('{THEME}',$theme).Replace('{HANDLERS}',$handlers)
+$fixture=$fixture.Replace('{BUILD}',$build).Replace('{ICON}',(Join-Path $repo 'brand/icons/app-icon.ico')).Replace('{APPEARANCE}',$appearance).Replace('{LANG}',(Section 'LangOptions')).Replace('{MESSAGES}',(Section 'Messages')).Replace('{POLICY}',$policy).Replace('{HANDLERS}',$handlers)
 [IO.File]::WriteAllText((Join-Path $directory 'visual.iss'),$fixture,[Text.UTF8Encoding]::new($true))
 Add-Type -AssemblyName System.Drawing
 Add-Type -TypeDefinition @'
@@ -172,39 +165,18 @@ function Save-Shot([object]$State,[string]$Name){
   # Снимается только собственное окно стенда на переднем плане, включая графические дочерние элементы.
   try{$graphics.CopyFromScreen($rect.Left,$rect.Top,0,0,$bitmap.Size)}finally{$graphics.Dispose()}
   $path=Join-Path $output ($Name+'.png');$bitmap.Save($path,[Drawing.Imaging.ImageFormat]::Png);$shots.Add($path)
-  if($env:VELIQ_INSTALLER_VISUAL_EXPORT -ceq '1' -and $Name -in @('update-welcome-dark','update-welcome-light','update-ready-dark','update-ready-light')){
+  if($env:VELIQ_INSTALLER_VISUAL_EXPORT -ceq '1' -and $Name -in @('update-welcome-standard','update-ready-standard')){
    $encoded=[Convert]::ToBase64String([IO.File]::ReadAllBytes($path))
    for($n=0;$n -lt $encoded.Length;$n+=3000){Write-Host ('VELIQ_VISUAL_PNG raw-'+$Name+' '+[int]($n/3000)+' '+$encoded.Substring($n,[math]::Min(3000,$encoded.Length-$n)))}
-  }
-  if($State.stage -in @('welcome','finished')){
-   $origin=New-Object InertWizardCapture+Point
-   if(![InertWizardCapture]::ClientToScreen([IntPtr]([long]$State.window),[ref]$origin)){throw 'VISUAL_CLIENT_UNAVAILABLE'}
-   $white=0;$orange=0;$dx=$origin.X-$rect.Left;$dy=$origin.Y-$rect.Top
-   for($y=2;$y -lt $State.brand_height-2;$y+=2){for($x=2;$x -lt $State.brand_width-2;$x+=2){
-    $color=$bitmap.GetPixel($dx+$x,$dy+$y)
-    if($color.R -gt 210 -and $color.G -gt 210 -and $color.B -gt 210){$white++}
-    if($color.R -gt 180 -and $color.G -gt 30 -and $color.G -lt 180 -and $color.B -lt 100){$orange++}
-   }}
-   Write-Host ('VISUAL_BRAND '+$Name+' width='+$State.brand_width+' height='+$State.brand_height+' bitmap='+$State.brand_bitmap_width+' offset='+$dx+','+$dy+' white='+$white+' orange='+$orange)
-   if($white -lt 40 -or $orange -lt 2){
-    $encoded=[Convert]::ToBase64String([IO.File]::ReadAllBytes($path))
-    for($n=0;$n -lt $encoded.Length;$n+=3000){Write-Host ('VELIQ_VISUAL_PNG failure '+[int]($n/3000)+' '+$encoded.Substring($n,[math]::Min(3000,$encoded.Length-$n)))}
-    throw ('VISUAL_BRAND_MISSING '+$Name+' white='+$white+' orange='+$orange)
-   }
   }
  }finally{$bitmap.Dispose()}
  [IO.File]::WriteAllText((Join-Path $output ($Name+'.json')),($State|ConvertTo-Json),[Text.UTF8Encoding]::new($false))
 }
-function Both-Themes([object]$State,[string]$Name,[string]$StateFile){
- if($State.dark -ne 1){throw 'VISUAL_INITIAL_THEME_NOT_DARK'}
- if($State.bitmap_background -ne 0x0B0A0A){throw 'VISUAL_WHITE_BITMAP_FRAME'}
- Save-Shot $State ($Name+'-dark')
- Click-Own $State 'theme';$light=Read-State $StateFile $State.revision
- if($light.dark -ne 0 -or $light.choice -ne $State.choice -or $light.stage -cne $State.stage){throw 'VISUAL_THEME_CHANGED_SELECTION'}
- Save-Shot $light ($Name+'-light')
- Click-Own $light 'theme';$dark=Read-State $StateFile $light.revision
- if($dark.dark -ne 1 -or $dark.choice -ne $State.choice -or $dark.stage -cne $State.stage){throw 'VISUAL_THEME_RESTORE_CHANGED_SELECTION'}
- return $dark
+function Standard-Page([object]$State,[string]$Name){
+ if($State.memo_background -eq 0x0B0A0A -or $State.bitmap_background -eq 0x0B0A0A){throw 'VISUAL_CUSTOM_DARK_BACKGROUND'}
+ if($State.width -le 0 -or $State.height -le 0){throw 'VISUAL_EMPTY_PAGE'}
+ Save-Shot $State ($Name+'-standard')
+ return $State
 }
 try{
  & $Compiler '/Q' (Join-Path $directory 'visual.iss');if($LASTEXITCODE){throw 'VISUAL_FIXTURE_COMPILE_FAILED'}
@@ -215,23 +187,23 @@ try{
    $s=Read-State $stateFile;[uint32]$windowPid=0;[void][InertWizardCapture]::GetWindowThreadProcessId([IntPtr]([long]$s.window),[ref]$windowPid)
    $processInfo=Get-CimInstance Win32_Process -Filter ('ProcessId='+$windowPid)
    if($windowPid -eq 0 -or ($windowPid -ne $p.Id -and $processInfo.ParentProcessId -ne $p.Id)){throw 'VISUAL_FOREIGN_WINDOW_REFUSED'}
-   $fixturePid=$windowPid;$s=Both-Themes $s ($case.name+'-welcome') $stateFile
+   $fixturePid=$windowPid;$s=Standard-Page $s ($case.name+'-welcome')
    for($i=0;$i -lt 10 -and $s.stage -cne 'ready';$i++){
     Click-Own $s 'next';$s=Read-State $stateFile $s.revision
-    if($s.stage -eq 'operation'){$s=Both-Themes $s ($case.name+'-operation') $stateFile}
+    if($s.stage -eq 'operation'){$s=Standard-Page $s ($case.name+'-operation')}
    }
    if($s.stage -cne 'ready'){throw 'VISUAL_READY_NOT_REACHED'}
-   $s=Both-Themes $s ($case.name+'-ready') $stateFile
+   $s=Standard-Page $s ($case.name+'-ready')
    Click-Own $s 'next'
-   if($case.error){$s=Read-State $stateFile $s.revision @('preparing');Start-Sleep -Milliseconds 400;$null=Both-Themes $s 'failure' $stateFile}
-   else{$s=Read-State $stateFile $s.revision @('finished');$null=Both-Themes $s ($case.name+'-finished') $stateFile}
+   if($case.error){$s=Read-State $stateFile $s.revision @('preparing');Start-Sleep -Milliseconds 400;$null=Standard-Page $s 'failure'}
+   else{$s=Read-State $stateFile $s.revision @('finished');$null=Standard-Page $s ($case.name+'-finished')}
   }finally{
    if($fixturePid -ne 0 -and $fixturePid -ne $p.Id){$child=Get-Process -Id $fixturePid -ErrorAction SilentlyContinue;if($child){$child.Kill();$child.WaitForExit();$child.Dispose()}}
    if(!$p.HasExited){$p.Kill();$p.WaitForExit()};$p.Dispose()
   }
  }
  if($env:VELIQ_INSTALLER_VISUAL_EXPORT -ceq '1'){
-  foreach($flavor in @('dark','light')){
+  foreach($flavor in @('standard')){
    $chosen=@('update-welcome','update-operation','update-ready','update-finished','failure')
    $tileWidth=620;$tileHeight=500;$sheet=New-Object Drawing.Bitmap ($tileWidth*2),($tileHeight*3)
    try{

@@ -28,14 +28,10 @@ MinVersion=10.0
 OutputDir={#StageRoot}\output
 OutputBaseFilename=VELIQ-Setup
 Compression=lzma2
-SolidCompression=yes
+; Подготовка и копирование обращаются к одним и тем же файлам в разном порядке.
+SolidCompression=no
 WizardStyle=modern
-WizardSizePercent=110,105
-; Brand images: dark side panel; regenerate with installer/make-wizard-images.py.
 DisableWelcomePage=no
-WizardImageFile=assets\wizard-100.bmp,assets\wizard-125.bmp,assets\wizard-150.bmp,assets\wizard-175.bmp,assets\wizard-200.bmp,assets\wizard-225.bmp,assets\wizard-250.bmp
-WizardSmallImageFile=assets\wizard-small-100.bmp,assets\wizard-small-125.bmp,assets\wizard-small-150.bmp,assets\wizard-small-175.bmp,assets\wizard-small-200.bmp,assets\wizard-small-225.bmp,assets\wizard-small-250.bmp
-WizardImageStretch=no
 RestartIfNeededByRun=no
 AlwaysRestart=no
 SetupLogging=yes
@@ -105,7 +101,6 @@ var TransactionPrepared, PackageCompleted, GuiInstalled: Boolean;
     UpdateOption, ReinstallOption: Integer;
 
 #include "setup-mode.iss"
-#include "setup-theme.iss"
 
 function OpenGuiBarrier(Attributes: LongWord; ManualReset, Signaled: Boolean; Name: String): LongWord;
  external 'CreateEventW@kernel32.dll stdcall';
@@ -152,6 +147,7 @@ function RunTransaction(Action: String): Integer;
 var Code: Integer; Command: String;
 begin
  Result := 1;
+ Log('VELIQ_PHASE begin ' + Action);
  Command := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\transaction.ps1') +
   '" -Action ' + Action + ' -AppDirectory "' + ExpandConstant('{app}') + '" -TransactionDirectory "' +
   TransactionPath + '" -DiagnosticFile "' + DiagnosticPath + '" -ErrorFile "' +
@@ -272,13 +268,11 @@ begin
  if InstallScanDirectory='' then InstallScanDirectory := ExpandConstant('{autopf}\VELIQ');
  InitializeVeliqOperation;
  LockNoRestartChoice;
- InitializeVeliqTheme;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
  LockNoRestartChoice;
- ApplyVeliqTheme;
  if (CurPageID=wpWelcome) and ExistingInstall then begin
    if SelectedOperation='REINSTALL' then WizardForm.WelcomeLabel1.Caption := 'Переустановка VELIQ'
    else WizardForm.WelcomeLabel1.Caption := 'Обновление VELIQ';
@@ -377,6 +371,7 @@ begin
  if not TransactionPrepared then RaiseException('INSTALL_TRANSACTION_NOT_PREPARED');
  if RunTransaction('ReplaceGui')<>0 then RaiseException(TransactionErrorCode('ReplaceGui'));
  GuiInstalled := True;
+ Log('VELIQ_PHASE begin Payload');
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -410,6 +405,7 @@ begin
    Result := 'INSTALL_PREFLIGHT_PATH_INVALID';
    Exit;
  end;
+ Log('VELIQ_PHASE begin Extract');
  if ExpandConstant('{param:SILENTUPDATEV1|0}')='1' then ExtractTemporaryFile('silent-common.ps1');
  ExtractTemporaryFile('transaction.ps1');
  ExtractTemporaryFile('install-safety.ps1');
@@ -417,6 +413,7 @@ begin
  ExtractTemporaryFile('veliq-owner-endpoints.exe');
  ExtractTemporaryFile('owner-proxy-endpoints.ps1');
  ExtractTemporaryFile('veliq-incoming-gui.exe');
+ Log('VELIQ_PHASE end Extract');
  if not BeginGuiUpdateBarrier() then begin
    Result := 'Не удалось подготовить обновление VELIQ. Код: INSTALL_GUI_UPDATE_BARRIER_UNAVAILABLE';
    Exit;
@@ -454,6 +451,8 @@ begin
 end;
 procedure ClearInstallMarker;
 begin
+ Log('VELIQ_PHASE end Payload');
+ Log('VELIQ_PHASE begin Package');
  DeleteFile(ExpandConstant('{app}\install-success.json'));
 end;
 function InitializeUninstall(): Boolean;
@@ -483,6 +482,7 @@ begin
 end;
 procedure CheckInstall;
 begin
+ Log('VELIQ_PHASE end Package');
  if not FileExists(ExpandConstant('{app}\install-success.json')) then
  begin
    if RollbackAndResume()=0 then TransactionPrepared := False;

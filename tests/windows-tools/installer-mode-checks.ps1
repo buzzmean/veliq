@@ -6,7 +6,6 @@ $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 if($env:GITHUB_ACTIONS -cne 'true' -and !$AllowLocalInertFixture){throw 'EXPLICIT_INERT_MODE_CHECK_REQUIRED'}
 $source=Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $PSScriptRoot '../../installer/setup.iss')
 $policy=Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $PSScriptRoot '../../installer/setup-mode.iss')
-$theme=Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $PSScriptRoot '../../installer/setup-theme.iss')
 function Get-ActualHandler([string]$Start,[string]$End){
  $body=[regex]::Match($source,'(?s)'+[regex]::Escape($Start)+'.*?(?='+[regex]::Escape($End)+')').Value
  if(!$body){throw ('MODE_HANDLER_NOT_FOUND '+$Start)}
@@ -40,7 +39,6 @@ var ExistingInstall, ExistingManifest: Boolean;
     OperationPage: TInputOptionWizardPage;
     UpdateOption, ReinstallOption: Integer;
 {POLICY}
-{THEME}
 {INITIAL_READ}
 procedure ReadVeliqInstallation;
 begin
@@ -55,12 +53,7 @@ begin
  InstallScanDirectory := ExpandConstant('{tmp}\veliq-inert-mode');
  ReadRealVeliqInstallation;
  InitializeVeliqOperation;
- InitializeVeliqTheme;
- if WizardForm.Color<>$0B0A0A then begin Log('MODE_DARK_THEME_FAILED'); Abort; end;
- VeliqThemeChanged(VeliqThemeButton);
- if (WizardForm.Color<>clWhite) or (WizardForm.ReadyMemo.Font.Color<>$0B0A0A) then begin Log('MODE_LIGHT_THEME_FAILED'); Abort; end;
- VeliqThemeChanged(VeliqThemeButton);
- if (WizardForm.Color<>$0B0A0A) or (WizardForm.ReadyMemo.Font.Color<>clWhite) then begin Log('MODE_THEME_RESTORE_FAILED'); Abort; end;
+ if WizardForm.Color=$0B0A0A then begin Log('MODE_CUSTOM_DARK_BACKGROUND'); Abort; end;
  Expected := ExpandConstant('{param:EXPECT|}');
  if SelectedOperation<>Expected then begin Log('MODE_UNEXPECTED=' + SelectedOperation); Abort; end;
  Count := 0;
@@ -70,8 +63,7 @@ begin
  if ExpandConstant('{param:SELECTREINSTALL|0}')='1' then begin
    OperationPage.SelectedValueIndex := ReinstallOption;
    if not NextButtonClick(OperationPage.ID) or (SelectedOperation<>'REINSTALL') then begin Log('MODE_REINSTALL_SELECTION_FAILED'); Abort; end;
-   VeliqThemeChanged(VeliqThemeButton); VeliqThemeChanged(VeliqThemeButton);
-   if (OperationPage.SelectedValueIndex<>ReinstallOption) or (SelectedOperation<>'REINSTALL') then begin Log('MODE_THEME_REINSTALL_CHANGED'); Abort; end;
+   if (OperationPage.SelectedValueIndex<>ReinstallOption) or (SelectedOperation<>'REINSTALL') then begin Log('MODE_REINSTALL_CHANGED'); Abort; end;
  end;
  if (SelectedOperation='UPDATE') or (SelectedOperation='REINSTALL') then begin
    if UpdateArgument('')<>'-Update' then begin Log('MODE_OWNER_PRESERVATION_FAILED'); Abort; end;
@@ -91,7 +83,7 @@ begin
  Abort;
 end;
 '@
-$fixture=$fixture.Replace('{POLICY}',$policy).Replace('{HANDLERS}',$handlers).Replace('{THEME}',$theme).Replace('{INITIAL_READ}',$initialRead)
+$fixture=$fixture.Replace('{POLICY}',$policy).Replace('{HANDLERS}',$handlers).Replace('{INITIAL_READ}',$initialRead)
 [IO.File]::WriteAllText((Join-Path $directory 'modes.iss'),$fixture,[Text.UTF8Encoding]::new($true))
 try{
  & $Compiler '/Q' (Join-Path $directory 'modes.iss')
