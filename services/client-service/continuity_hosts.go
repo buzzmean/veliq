@@ -119,6 +119,11 @@ func continuityHosts(data []byte, names []string) ([]byte, error) {
 var errContinuityNoRelay = errors.New("continuity waiting for relay")
 
 type continuityPilot struct {
+	manual       bool
+	closed       bool
+	generation   uint64
+	expiry       *time.Timer
+	deadline     time.Time
 	waitingRelay bool
 	startFailed  bool
 	mu           sync.Mutex
@@ -187,6 +192,9 @@ func (p *continuityPilot) set(ctx context.Context, on bool) (result error) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if on && p.manual {
+		return nil
+	}
 	return p.setLocked(ctx, on)
 }
 
@@ -215,7 +223,18 @@ func (c *Controller) retryContinuityRelay() {
 
 func (p *continuityPilot) setLocked(ctx context.Context, on bool) (result error) {
 	p.waitingRelay = false
-	defer func() { p.startFailed = on && result != nil }()
+	if !on {
+		p.cancelTrialLocked()
+	}
+	if on && p.manual && (p.expiry == nil || !time.Now().Before(p.deadline)) {
+		return errContinuityScope
+	}
+	defer func() {
+		p.startFailed = on && result != nil
+		if p.startFailed && !p.waitingRelay {
+			p.cancelTrialLocked()
+		}
+	}()
 	if !on {
 		return p.stopLocked(ctx)
 	}
@@ -260,6 +279,7 @@ func (p *continuityPilot) setLocked(ctx context.Context, on bool) (result error)
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		if p.session == s {
+			p.cancelTrialLocked()
 			_ = p.stopLocked(ctx)
 		}
 	}()

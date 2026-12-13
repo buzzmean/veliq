@@ -124,6 +124,7 @@ func runService(ctx context.Context, manifest clientservice.Manifest, ready func
 		}
 		if initCtx.Err()!=nil {return}
 		controller.Start()
+		controller.StartTrialControl()
 		if !managedActivation && controller.Snapshot().Settings.Automatic {
 			if _, e := controller.Handle(ctx, "optimize", []byte(`{"enabled":true}`)); e != nil {
 				slog.Warn("automatic capture unavailable; networking remains DIRECT", "error", e)
@@ -149,7 +150,16 @@ func main() {
 	cleanup := flag.Bool("cleanup-browser-policy", false, "remove only journal-owned browser policies; no capture/enrollment/network")
 	console := flag.Bool("console", false, "run as an interactive service host for diagnostics")
 	releaseUpdate := flag.Bool("release-update-proxy", false, "release the stopped candidate's proxy lease before restoring a previous service")
+	trial := flag.String("https-trial", "", "temporary machine-wide chat HTTPS trial (admin only): start or stop")
 	flag.Parse()
+	if *trial != "" {
+		if flag.NFlag() != 1 || flag.NArg() != 0 || clientservice.SendTrialCommand(*trial) != nil {
+			slog.Error("HTTPS trial command not confirmed")
+			os.Exit(1)
+		}
+		slog.Info("HTTPS trial command accepted; verify browser.native.status")
+		return
+	}
 	if *releaseUpdate {
 		if flag.NFlag() != 2 || flag.NArg() != 0 || *path == "" || requireEndpointAdministrator() != nil {
 			os.Exit(1)

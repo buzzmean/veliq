@@ -39,8 +39,9 @@ type slotView struct {
 	Recent        []slotFlowView `json:"recent"`
 }
 type pilotView struct {
-	State string     `json:"state"`
-	Slots []slotView `json:"slots,omitempty"`
+	TrialUntil int64      `json:"trial_until_unix,omitempty"`
+	State      string     `json:"state"`
+	Slots      []slotView `json:"slots,omitempty"`
 }
 
 func newSlotObservation() *slotObservation { return &slotObservation{started: time.Now().UnixNano()} }
@@ -72,11 +73,15 @@ func (p *continuityPilot) evidence() *pilotView {
 		return &pilotView{State: "BUSY"}
 	}
 	defer p.mu.Unlock()
+	var until int64
+	if p.expiry != nil {
+		until = p.deadline.Unix()
+	}
 	switch {
 	case p.dirty && p.session == nil:
 		return &pilotView{State: "CLEANUP_PENDING"}
 	case p.waitingRelay:
-		return &pilotView{State: "WAITING_FOR_RELAY"}
+		return &pilotView{State: "WAITING_FOR_RELAY", TrialUntil: until}
 	case p.startFailed:
 		return &pilotView{State: "CONTINUITY_START_FAILED"}
 	case p.session == nil:
@@ -85,7 +90,7 @@ func (p *continuityPilot) evidence() *pilotView {
 		return &pilotView{State: "STOPPING"}
 	}
 	// Publish returned success, not proof of resolver use or application health.
-	v := &pilotView{State: "PUBLISH_SUCCEEDED"}
+	v := &pilotView{State: "PUBLISH_SUCCEEDED", TrialUntil: until}
 	for i, o := range p.session.observations {
 		v.Slots = append(v.Slots, o.view(i+1))
 	}
