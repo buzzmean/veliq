@@ -17,6 +17,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"sync/atomic"
@@ -71,6 +72,7 @@ const (
 	explicitProxy
 	childProxy
 	nativeTLS
+	nativeTLSReuse
 )
 
 func TestNativeTLSPause(t *testing.T) {
@@ -79,8 +81,16 @@ func TestNativeTLSPause(t *testing.T) {
 	}
 }
 
+func TestNativeTLSReuseAfter403(t *testing.T) {
+	for _, host := range []string{"chatgpt.com", "discord.com", "gemini.google.com"} {
+		t.Run(host, func(t *testing.T) { testContinuityWebSocketPause(t, "generic.exe", host, true, nativeTLSReuse) })
+	}
+}
+
 func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool, mode pauseClientMode) {
 	standard := mode != rawConnect
+	reuse := mode == nativeTLSReuse
+	native := mode == nativeTLS || reuse
 	c, b, _ := safeFixture(t, true)
 	accept := func(key string) string {
 		h := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
@@ -92,6 +102,11 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool,
 			return
 		}
 		if r.URL.Path == "/reject" {
+			// A rejected upgrade is still HTTP. Make the socket lifetime explicit,
+			// independent of whether the Go transport drains an unread error body.
+			if !reuse {
+				w.Header().Set("Connection", "close")
+			}
 			http.Error(w, "fixture", 403)
 			return
 		}
@@ -181,7 +196,7 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool,
 		return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, network, addr)
 	}
 	var recovered atomic.Int32
-	if mode == nativeTLS {
+	if native {
 		// Stand in for per-origin discovery. No system hosts or DNS changes.
 		a, err := c.continuityEndpoint(host)
 		must(err)
@@ -232,11 +247,12 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool,
 		if addr != p.Address() {
 			t.Fatal("wrong listener")
 		}
-		if mode != nativeTLS {
+		if !native {
 			transport.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: addr})
 		}
 		defer transport.CloseIdleConnections()
 	}
+	var rejected net.Conn
 	open := func(path string, want int) func(byte) {
 		var nonce [16]byte
 		_, e := rand.Read(nonce[:])
@@ -254,9 +270,25 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool,
 			req.Header.Set("Upgrade", "websocket")
 			req.Header.Set("Sec-WebSocket-Version", "13")
 			req.Header.Set("Sec-WebSocket-Key", key)
+			var got httptrace.GotConnInfo
+			req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+				GotConn: func(info httptrace.GotConnInfo) { got = info },
+			}))
 			reply, err = transport.RoundTrip(req)
 			must(err)
 			t.Cleanup(func() { reply.Body.Close() })
+			if got.Conn == nil {
+				t.Fatal("missing connection trace")
+			}
+			switch path {
+			case "/reject":
+				rejected = got.Conn
+			case "/retry-during-pause":
+				if rejected == nil || got.Reused != reuse || (got.Conn == rejected) != reuse {
+					t.Fatalf("retry reused=%t same=%t want reuse=%t", got.Reused, got.Conn == rejected, reuse)
+				}
+				t.Logf("retry after 403: reused=%t same=%t", got.Reused, got.Conn == rejected)
+			}
 			if reply.StatusCode == 101 {
 				var ok bool
 				s, ok = reply.Body.(io.ReadWriteCloser)
@@ -291,7 +323,11 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool,
 			t.Fatal(reply.StatusCode)
 		}
 		if want == 403 {
-			reply.Body.Close()
+			if reuse {
+				_, err := io.Copy(io.Discard, reply.Body)
+				must(err)
+			}
+			must(reply.Body.Close())
 			if s != nil {
 				s.Close()
 			}
@@ -323,7 +359,7 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool,
 	if b.ready.Load() {
 		t.Fatal("no pause")
 	}
-	if standard && mode != nativeTLS {
+	if standard && !native {
 		plain := &http.Transport{DialContext: dial}
 		req, err := http.NewRequest("GET", "https://"+host+"/control", nil)
 		must(err)
@@ -370,11 +406,15 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool,
 	retry(8)
 	role := wp.ContinuityRole(exe)
 
-	if relay.opens.Load() != 4 {
+	wantOpens := int32(4)
+	if reuse {
+		wantOpens = 3
+	}
+	if relay.opens.Load() != wantOpens {
 		t.Fatal("relay opens", relay.opens.Load())
 	}
-	if mode == nativeTLS {
-		if recovered.Load() != 4 {
+	if native {
+		if recovered.Load() != wantOpens {
 			t.Fatal("origin lookups", recovered.Load())
 		}
 		if len(p.Snapshot().Records) != 0 {
