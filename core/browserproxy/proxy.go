@@ -17,6 +17,7 @@ import (
 	"github.com/buzzmean/veliq/core/flowpolicy"
 	"golang.org/x/net/idna"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -131,6 +132,7 @@ type Record struct {
 	StallRetried bool `json:"stall_retried_via_relay,omitempty"`
 }
 type Snapshot struct {
+	Connect            ConnectCounts     `json:"connect_counts"`
 	ListenerStarted    time.Time         `json:"listener_started"`
 	OwnerSIDDomains    map[string]uint64 `json:"owner_sid_domains,omitempty"`
 	ProcessRole        string            `json:"process_role"`
@@ -155,6 +157,8 @@ type Snapshot struct {
 	Records            []Record          `json:"records"`
 }
 type Config struct {
+	// Diagnostic label only, after owner authorization. No policy effect.
+	ContinuityRole func(string) string
 	// OnDiagnostic must be nonblocking. Called outside the record lock.
 	OnDiagnostic   func(Record)
 	TransportCheck func() (target, token string)
@@ -186,6 +190,7 @@ type Config struct {
 	Open         func(context.Context, Request, Plan) (net.Conn, error)
 }
 type Server struct {
+	connect            ConnectCounts
 	ownerSIDDomains    map[string]uint64
 	firstBytes         firstByteLedger
 	started            time.Time
@@ -273,6 +278,8 @@ func (s *Server) Snapshot() Snapshot {
 		ready = append(ready, profile)
 	}
 	out := Snapshot{ListenerStarted: s.started, ProcessRole: "LOCAL_BROWSER_PROXY", ProcessID: os.Getpid(), LastActivity: s.lastActivity, ActiveConnections: len(s.conns), Path: "PAC_CONNECT", PathMetrics: []PathMetrics{}, FailureDetails: []FailureSummary{}, MetricsLost: s.metricsLost, FailureDetailsLost: s.failureDetailsLost, ReadyProfiles: ready, Failures: failures, Listening: !s.closed && s.ctx.Err() == nil, Address: s.Address(), Lost: s.lost, Records: make([]Record, 0, len(s.records))}
+	out.Connect = s.connect
+	out.Connect.Established = maps.Clone(s.connect.Established)
 	out.OwnerSIDDomains = make(map[string]uint64, len(s.ownerSIDDomains))
 	for k, v := range s.ownerSIDDomains {
 		out.OwnerSIDDomains[k] = v
@@ -459,7 +466,7 @@ func (s *Server) handle(c net.Conn, acceptedAt time.Time) {
 	}
 	source, e := netip.ParseAddrPort(c.RemoteAddr().String())
 	if e != nil || !source.Addr().IsLoopback() {
-		writeError(c, 403)
+		s.forbid(c, secure)
 		return
 	}
 	local, e := netip.ParseAddrPort(c.LocalAddr().String())
@@ -472,7 +479,7 @@ func (s *Server) handle(c net.Conn, acceptedAt time.Time) {
 	if !secure && host == "neexitlag-recovery-status.invalid" && request.Method == "GET" && request.URL.Path == "/status" {
 		expected := "Bearer " + s.cfg.MetadataToken
 		if s.cfg.MetadataToken == "" || s.cfg.AuthorizeMetadata == nil || s.cfg.Metadata == nil || subtle.ConstantTimeCompare([]byte(request.Header.Get("Authorization")), []byte(expected)) != 1 || s.cfg.AuthorizeMetadata(ctx, source, local) != nil {
-			writeError(c, 403)
+			s.forbid(c, secure)
 			return
 		}
 		snapshot := s.cfg.Metadata()
@@ -509,7 +516,7 @@ func (s *Server) handle(c net.Conn, acceptedAt time.Time) {
 		listener, le := netip.ParseAddrPort(request.Header.Get("Neexitlag-Listener"))
 		if !secure || s.cfg.AuthorizeForwarded == nil || se != nil || le != nil || !original.Addr().IsLoopback() || !listener.Addr().IsLoopback() || original.Port() == 0 || listener.Port() == 0 {
 			s.reject("FORWARDED_OWNER_REJECTED")
-			writeError(c, 403)
+			s.forbid(c, secure)
 			return
 		}
 		owner, e = s.cfg.AuthorizeForwarded(ctx, source, local, original, listener)
@@ -533,7 +540,7 @@ func (s *Server) handle(c net.Conn, acceptedAt time.Time) {
 		if reason == ErrOwnerSID.Error() {
 			s.observeOwnerSIDDomain(host)
 		}
-		writeError(c, 403)
+		s.forbid(c, secure)
 		return
 	}
 	if !secure && host == "neexitlag-health.invalid" {
@@ -781,8 +788,13 @@ func (s *Server) handle(c net.Conn, acceptedAt time.Time) {
 		finish("CLIENT_CLOSED", 0, 0)
 		return
 	}
+	role := "unknown"
+	if s.cfg.ContinuityRole != nil {
+		role = s.cfg.ContinuityRole(owner.Exe)
+	}
 	s.mu.Lock()
 	r := s.records[id]
+	s.connect.established(role, r.RelayBound)
 	r.Result = "TCP_ESTABLISHED_HTTP_RESULT_UNKNOWN"
 	s.records[id] = r
 	s.mu.Unlock()

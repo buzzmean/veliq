@@ -193,6 +193,9 @@ func TestUnauthorizedOwnerCannotOpenOrigin(t *testing.T) {
 	if e != nil || r.StatusCode != 403 || opened.Load() != 0 {
 		t.Fatal(r, e, opened.Load())
 	}
+	if v := s.Snapshot().Connect; v.Forbidden != 1 || v.LastForbiddenMS == 0 || len(v.Established) != 0 {
+		t.Fatal(v)
+	}
 }
 
 func TestFailedOriginPlanRetainsBoundedEvidence(t *testing.T) {
@@ -376,5 +379,15 @@ func TestSeparateRecoveryPACNeverLeaksProtectedOrigins(t *testing.T) {
 				t.Fatal("ordinary recovery broken", routes)
 			}
 		}
+	}
+}
+
+func TestConnectCountsBoundedRoleLabels(t *testing.T) {
+	v := ConnectCounts{}
+	v.established("private-path", false)
+	v.established("codex", true)
+	v.established("codex", false)
+	if len(v.Established) != 2 || v.Established["unknown"].Written != 1 || v.Established["codex"].Written != 2 || v.Established["codex"].Bound != 1 {
+		t.Fatal(v)
 	}
 }

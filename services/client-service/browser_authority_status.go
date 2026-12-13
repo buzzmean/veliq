@@ -36,7 +36,8 @@ type continuityCounts struct {
 	Exchanged int `json:"bound_bidirectional"`
 }
 type authorityListenerView struct {
-	ListenerStarted time.Time `json:"listener_started"`
+	Connect         browserproxy.ConnectCounts `json:"connect_counts"`
+	ListenerStarted time.Time                  `json:"listener_started"`
 	// Retained records before the four-row display limit, not cumulative totals.
 	Retained          map[string]continuityCounts `json:"retained_by_role,omitempty"`
 	OwnerSIDDomains   map[string]uint64           `json:"owner_sid_domains,omitempty"`
@@ -74,6 +75,7 @@ func authorityListenerSnapshot(p authorityListenerPublished) (authorityListenerV
 	}
 	s := p.Server.Snapshot()
 	v.Listening, v.ActiveConnections, v.Failures, v.Lost, v.Truncated = s.Listening, s.ActiveConnections, s.Failures, s.Lost, s.Truncated
+	v.Connect = s.Connect
 	v.OwnerSIDDomains = s.OwnerSIDDomains
 	v.ListenerStarted = s.ListenerStarted
 	v.Retained = retainedContinuity(s.Records)

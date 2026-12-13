@@ -83,6 +83,7 @@ func TestContinuityWebSocketPause(t *testing.T) {
 	}
 	id := wp.ProcessIdentity{PID: 7, CreationTime: 9, Path: profile.Executables[0]}
 	p, err := browserproxy.Listen(c.ctx, browserproxy.Config{
+		ContinuityRole: wp.ContinuityRole,
 		Authorize: func(context.Context, netip.AddrPort, netip.AddrPort) (browserproxy.Owner, error) {
 			return browserproxy.Owner{PID: id.PID, Birth: id.CreationTime, Exe: id.Path, Profile: profile.ID}, nil
 		},
@@ -186,7 +187,11 @@ func TestContinuityWebSocketPause(t *testing.T) {
 	if relay.opens.Load() != 3 {
 		t.Fatal("relay opens", relay.opens.Load())
 	}
-	retained := retainedContinuity(p.Snapshot().Records)
+	view, records := authorityListenerSnapshot(authorityListenerPublished{Server: p})
+	if counts := view.Connect.Established["other"]; counts.Written != 3 || counts.Bound != 3 || counts.LastMS == 0 || view.Connect.Forbidden != 0 {
+		t.Fatalf("origin 403 inside TLS must not count as a local CONNECT refusal: %+v", view.Connect)
+	}
+	retained := retainedContinuity(records)
 	if retained["other"].Bound != 3 {
 		t.Fatalf("missing transport evidence: %v", retained)
 	}
