@@ -131,7 +131,7 @@ func (c *Controller) ConnectRemote(ctx context.Context, m Manifest) error {
 	var workers sync.WaitGroup
 	workers.Add(7)
 	c.wg.Add(1)
-	go func() { defer c.wg.Done(); defer workers.Done(); c.runDeviceMetadata(remoteCtx, cp) }()
+	go func() { defer c.wg.Done(); defer workers.Done(); c.runDeviceMetadata(remoteCtx, cp, m.StateDirectory) }()
 	c.wg.Add(1)
 	go func() { defer c.wg.Done(); defer workers.Done(); c.catalog.run(remoteCtx, cp, keys, m.StateDirectory) }()
 	c.wg.Add(1)

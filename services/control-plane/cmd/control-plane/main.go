@@ -263,11 +263,14 @@ func main() {
 			fail(fmt.Errorf("complete configuration publication failed"))
 		}
 	}
-	server := &http.Server{Addr: *addr, Handler: api.Handler(), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 * 1024, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13}}
 	// Ограничение времени начальной загрузки не должно останавливать постоянный worker.
 	retentionContext, stopRetention := context.WithCancel(context.Background())
 	defer stopRetention()
 	go store.RunPersistentDiagnosticsRetention(retentionContext)
+	if os.Getenv("VELIQ_OBSERVABILITY") == "1" && !api.StartContactObservability(retentionContext) {
+		slog.Warn("contact observability unavailable; API is unchanged")
+	}
+	server := &http.Server{Addr: *addr, Handler: api.Handler(), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 * 1024, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13}}
 	done := make(chan os.Signal, 1)
 	signal.Notify(done, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
