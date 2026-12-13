@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/buzzmean/veliq/core/browserproxy"
 	"github.com/buzzmean/veliq/core/originpolicy"
@@ -116,15 +117,52 @@ func continuityHosts(data []byte, names []string) ([]byte, error) {
 }
 
 type continuityPilot struct {
-	mu      sync.Mutex
-	names   []string
-	start   func(context.Context, []string) (*continuitySession, error)
-	publish func([]string) error
-	session *continuitySession
-	dirty   bool
+	mu          sync.Mutex
+	names       []string
+	start       func(context.Context, []string) (*continuitySession, error)
+	publish     func([]string) error
+	session     *continuitySession
+	dirty       bool
+	repair      *time.Timer
+	repairDelay time.Duration
 }
 
-func (p *continuityPilot) stopLocked() error {
+// Even after the last listener has exited a temporary sharing violation
+// can leave a stale mapping. Do not wait for another GUI action. A newer
+// session supersedes any queued cleanup. Never edit a malformed block.
+func (p *continuityPilot) scheduleLocked(ctx context.Context, attempt int) {
+	if !p.dirty || p.session != nil || attempt >= 3 || ctx.Err() != nil {
+		return
+	}
+	delay := p.repairDelay
+	if delay <= 0 {
+		delay = time.Second
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(delay<<attempt, func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.repair != timer {
+			return
+		}
+		p.repair = nil
+		if ctx.Err() != nil || p.session != nil || !p.dirty {
+			return
+		}
+		err := p.publish(nil)
+		p.dirty = err != nil
+		if err != nil && !errors.Is(err, errContinuityHosts) {
+			p.scheduleLocked(ctx, attempt+1)
+		}
+	})
+	p.repair = timer
+}
+
+func (p *continuityPilot) stopLocked(ctx context.Context) error {
+	if p.repair != nil {
+		p.repair.Stop()
+		p.repair = nil
+	}
 	var err error
 	if p.dirty {
 		err = p.publish(nil)
@@ -133,6 +171,9 @@ func (p *continuityPilot) stopLocked() error {
 	if p.session != nil {
 		p.session.close()
 		p.session = nil
+	}
+	if err != nil && !errors.Is(err, errContinuityHosts) {
+		p.scheduleLocked(ctx, 0)
 	}
 	return err
 }
@@ -143,7 +184,7 @@ func (p *continuityPilot) set(ctx context.Context, on bool) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !on {
-		return p.stopLocked()
+		return p.stopLocked(ctx)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -151,7 +192,7 @@ func (p *continuityPilot) set(ctx context.Context, on bool) error {
 	if p.session != nil && p.session.ctx.Err() == nil {
 		return nil
 	}
-	if err := p.stopLocked(); err != nil {
+	if err := p.stopLocked(ctx); err != nil {
 		return err
 	}
 	if len(p.names) == 0 {
@@ -175,18 +216,32 @@ func (p *continuityPilot) set(ctx context.Context, on bool) error {
 	// The file may already have been replaced when flushing DNS fails.
 	p.dirty = true
 	if err = p.publish(p.names); err != nil {
-		return errors.Join(err, p.stopLocked())
+		return errors.Join(err, p.stopLocked(ctx))
 	}
 	if err = s.ctx.Err(); err != nil {
-		return errors.Join(err, p.stopLocked())
+		return errors.Join(err, p.stopLocked(ctx))
 	}
 	go func() {
 		<-s.ctx.Done()
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		if p.session == s {
-			_ = p.stopLocked()
+			_ = p.stopLocked(ctx)
 		}
 	}()
 	return nil
+}
+
+// An asynchronous cleanup belongs to one configuration. A valid block for
+// another configuration may have been published while the file was locked.
+func removeContinuitySession(data []byte, expected []string) ([]byte, error) {
+	next, err := continuityHosts(data, nil)
+	if err != nil || bytes.Equal(data, next) {
+		return next, err
+	}
+	block, err := continuityBlock(expected)
+	if err != nil || len(block) == 0 || !bytes.Contains(data, block) {
+		return nil, errContinuityHosts
+	}
+	return next, nil
 }

@@ -27,6 +27,7 @@ func warzoneHostsPath() (string, error) {
 }
 
 var warzoneHostsMu sync.Mutex
+var pendingHostsFlush = hostsFlushState{} // guarded by warzoneHostsMu
 
 func updateWarzoneHosts(path string, on bool, flush func() error) error {
 	return updateManagedHosts(path, func(data []byte) ([]byte, error) { return warzoneHosts(data, on) }, flush)
@@ -54,7 +55,7 @@ func replaceManagedHosts(path string, edit func([]byte) ([]byte, error), flush f
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Size() > 4<<20 {
+	if !info.Mode().IsRegular() || info.Size() > maxManagedHostsSize {
 		return errors.New("unsafe hosts file")
 	}
 	original, err := os.ReadFile(path)
@@ -62,9 +63,12 @@ func replaceManagedHosts(path string, edit func([]byte) ([]byte, error), flush f
 		return err
 	}
 	next, err := edit(original)
-	if err != nil || bytes.Equal(original, next) {
+	if err != nil {
 		return err
 	}
+	return pendingHostsFlush.commit(path, original, next, func() error { return replaceHostsBytes(path, original, next) }, flush)
+}
+func replaceHostsBytes(path string, original, next []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".veliq-warzone-*")
 	if err != nil {
 		return err
@@ -99,7 +103,7 @@ func replaceManagedHosts(path string, edit func([]byte) ([]byte, error), flush f
 	if ok == 0 {
 		return err
 	}
-	return flush()
+	return nil
 }
 
 func systemWarzoneHosts(on bool) error {
@@ -134,7 +138,18 @@ func (c *Controller) ConfigureContinuity(names []string) {
 	if len(names) == 0 || c.BrowserOwnerSID == "" {
 		return
 	}
-	c.continuity = &continuityPilot{names: slices.Clone(names), publish: systemContinuityHosts, start: func(ctx context.Context, names []string) (*continuitySession, error) {
+	names = slices.Clone(names)
+	publish := func(active []string) error {
+		if active != nil {
+			return systemContinuityHosts(active)
+		}
+		path, err := warzoneHostsPath()
+		if err != nil {
+			return err
+		}
+		return updateManagedHosts(path, func(data []byte) ([]byte, error) { return removeContinuitySession(data, names) }, flushManagedDNS)
+	}
+	c.continuity = &continuityPilot{names: names, publish: publish, start: func(ctx context.Context, names []string) (*continuitySession, error) {
 		if !c.activationNetworkAllowed() || len(c.relayCandidates(c.gameMeasurementNetwork())) == 0 {
 			return nil, errContinuityScope
 		}

@@ -155,3 +155,80 @@ func TestContinuityPilotServiceControls(t *testing.T) {
 		t.Fatal("disable left mapping", err)
 	}
 }
+
+func TestContinuityCleanupWithoutGUI(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var attempts int
+	busy := errors.New("temporary lock")
+	p := continuityPilotFixture([]string{"discord.com"}, func(names []string) error {
+		if names == nil {
+			attempts++
+			if attempts < 3 {
+				return busy
+			}
+		}
+		return nil
+	})
+	p.repairDelay = 5 * time.Millisecond
+	if p.set(ctx, true) != nil || !errors.Is(p.set(ctx, false), busy) {
+		t.Fatal("expected blocked cleanup")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		p.mu.Lock()
+		done := attempts == 3 && !p.dirty && p.repair == nil && p.session == nil
+		p.mu.Unlock()
+		if done {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no autonomous cleanup")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+func TestContinuityOldCleanupCannotRemoveNewSession(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var attempts int
+	busy := errors.New("temporary lock")
+	p := continuityPilotFixture([]string{"discord.com"}, func(names []string) error {
+		if names == nil {
+			attempts++
+			if attempts == 1 {
+				return busy
+			}
+		}
+		return nil
+	})
+	p.repairDelay = 20 * time.Millisecond
+	if p.set(ctx, true) != nil || !errors.Is(p.set(ctx, false), busy) || p.set(ctx, true) != nil {
+		t.Fatal("could not restart")
+	}
+	time.Sleep(50 * time.Millisecond)
+	p.mu.Lock()
+	ok := attempts == 2 && p.session != nil && p.repair == nil
+	p.mu.Unlock()
+	if !ok {
+		t.Fatal("late cleanup")
+	}
+	if p.set(ctx, false) != nil {
+		t.Fatal("shutdown")
+	}
+}
+
+func TestContinuityCleanupOwnership(t *testing.T) {
+	base := []byte("# original")
+	names := []string{"discord.com"}
+	file, e := continuityHosts(base, names)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if next, err := removeContinuitySession(file, []string{"gemini.google.com"}); next != nil || !errors.Is(err, errContinuityHosts) {
+		t.Fatal("foreign mapping removed")
+	}
+	if next, err := removeContinuitySession(file, names); err != nil || !bytes.Equal(next, base) {
+		t.Fatal("owned cleanup")
+	}
+}

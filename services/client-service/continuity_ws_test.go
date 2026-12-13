@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"github.com/buzzmean/veliq/core/browserproxy"
 	"github.com/buzzmean/veliq/core/flowpolicy"
+	"github.com/buzzmean/veliq/core/optimizer"
 	"github.com/buzzmean/veliq/core/profiles"
 	"github.com/buzzmean/veliq/core/routing"
 	wp "github.com/buzzmean/veliq/platform/windows"
@@ -73,7 +74,12 @@ const (
 	childProxy
 	nativeTLS
 	nativeTLSReuse
+	nativeTLSFailover
 )
+
+func TestContinuityRelayFailover(t *testing.T) {
+	testContinuityWebSocketPause(t, "generic.exe", "discord.com", true, nativeTLSFailover)
+}
 
 func TestNativeTLSPause(t *testing.T) {
 	for _, host := range []string{"chatgpt.com", "discord.com", "gemini.google.com"} {
@@ -90,7 +96,7 @@ func TestNativeTLSReuseAfter403(t *testing.T) {
 func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool, mode pauseClientMode) {
 	standard := mode != rawConnect
 	reuse := mode == nativeTLSReuse
-	native := mode == nativeTLS || reuse
+	native := mode == nativeTLS || reuse || mode == nativeTLSFailover
 	c, b, _ := safeFixture(t, true)
 	accept := func(key string) string {
 		h := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
@@ -141,6 +147,8 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool,
 	} else {
 		c.Engine.SetRelay("VPS-01", relay)
 	}
+	var failedPrimary unwantedGameRelay
+	backup := &loopbackWSRelay{endpoint: origin.Listener.Addr().String()}
 	profile := profiles.Profile{ID: "custom-voice", Name: "Voice", Mode: profiles.Auto, Custom: true, AppPreset: "discord", Executables: []string{"C:/Apps/voice.exe"}, Rules: []flowpolicy.Rule{{ID: "deny", Domains: []string{"deny.example.org"}, Protocol: "tcp", Action: flowpolicy.Block}}}
 	if priority {
 		profile.ID = "owner-system-passthrough"
@@ -214,7 +222,11 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool,
 			return browserproxy.DNSAnswer{Addresses: []netip.Addr{netip.MustParseAddr("93.184.216.34")}}, nil
 		}
 		a.plan = func(ctx context.Context, q browserproxy.Request) (browserproxy.Plan, error) {
-			return c.authorityPlanForOwner(ctx, id, q)
+			plan, err := c.authorityPlanForOwner(ctx, id, q)
+			if mode == nativeTLSFailover {
+				plan.Network = "test"
+			}
+			return plan, err
 		}
 		a.open = c.openPriorityProxy
 		ln, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -404,6 +416,15 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool,
 		}
 		return
 	}
+	if mode == nativeTLSFailover {
+		// Stop accepting new connections at the primary. Keep its original
+		// stream alive and demand a verified reply on the backup during pause.
+		c.Engine.SetExactRelay(primaryRelayID, c.relayPrimary.primary, &failedPrimary)
+		c.Engine.SetExactRelay("FI", "fixture-fi", backup)
+		for i := 1; i <= 4; i++ {
+			c.Selector.Observe(optimizer.RouteMeasurement{RouteID: "FI", RouteAddress: "fixture-fi", Network: "test", Available: true, ObservedAt: now.Add(time.Duration(i-5) * time.Second), RTT: 25 * time.Millisecond, Samples: 5, Stability: 1})
+		}
+	}
 	first(2)
 	second := open("/second", 101)
 	second(3)
@@ -425,7 +446,12 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool,
 	if reuse {
 		wantOpens = 3
 	}
-	if relay.opens.Load() != wantOpens {
+	if mode == nativeTLSFailover {
+		if relay.opens.Load() != 1 || failedPrimary.calls.Load() != 1 || backup.opens.Load() != 3 {
+			t.Fatalf("primary=%d failures=%d backup=%d", relay.opens.Load(), failedPrimary.calls.Load(), backup.opens.Load())
+		}
+	}
+	if relay.opens.Load()+backup.opens.Load() != wantOpens {
 		t.Fatal("relay opens", relay.opens.Load())
 	}
 	if native {
