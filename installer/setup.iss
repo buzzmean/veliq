@@ -305,9 +305,18 @@ begin
 end;
 
 procedure RefreshCompactAction;
-var Summary: String;
+var Summary: String; RequiredWidth, RightEdge: Integer;
 begin
  WizardForm.NextButton.Caption := VeliqOperationCaption(SelectedOperation);
+ { Inno's default width does not include our Russian action captions. }
+ RequiredWidth := WizardForm.CalculateButtonWidth([VeliqOperationCaption('INSTALL'),
+   VeliqOperationCaption('UPDATE'), VeliqOperationCaption('REINSTALL')]) + ScaleX(12);
+ if RequiredWidth>WizardForm.NextButton.Width then begin
+   RightEdge := WizardForm.NextButton.Left + WizardForm.NextButton.Width;
+   WizardForm.NextButton.SetBounds(RightEdge-RequiredWidth, WizardForm.NextButton.Top,
+     RequiredWidth, WizardForm.NextButton.Height);
+   WizardForm.BackButton.Left := WizardForm.NextButton.Left - WizardForm.BackButton.Width;
+ end;
  if SelectedOperation='REINSTALL' then Summary := 'Переустановка VELIQ'
  else if SelectedOperation='UPDATE' then Summary := 'Обновление VELIQ'
  else Summary := 'Будут установлены приложение и фоновая служба VELIQ.';

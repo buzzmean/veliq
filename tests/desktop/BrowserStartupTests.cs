@@ -157,6 +157,39 @@ public sealed class BrowserStartupTests
         throw new TimeoutException($"{browser} ready-marker-missing");
     }
 
+    static async Task DeleteOwnedProfileAsync(Action remove, Func<int, Task> delay)
+    {
+        // Only retry removal of the per-test directory. Never terminate unrelated
+        // processes holding a file, and never turn a permanent lock into success.
+        const int timeoutMs = 20000;
+        int waited = 0;
+        for (int backoff = 100; ; backoff = Math.Min(1000, backoff * 2))
+        {
+            try { remove(); return; }
+            catch (DirectoryNotFoundException) { return; }
+            catch (IOException) when (waited < timeoutMs) { }
+            catch (UnauthorizedAccessException) when (waited < timeoutMs) { }
+            int pause = Math.Min(backoff, timeoutMs - waited);
+            await delay(pause);
+            waited += pause;
+        }
+    }
+
+    [Fact]
+    public async Task ProfileCleanupSurvivesLateUnlockAndReportsPermanentLock()
+    {
+        int elapsed = 0;
+        Task Delay(int ms) { elapsed += ms; return Task.CompletedTask; }
+        await DeleteOwnedProfileAsync(() => {
+            if (elapsed < 6000) throw new IOException("transient lock");
+        }, Delay);
+        Assert.InRange(elapsed, 6000, 7000);
+        elapsed = 0;
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            DeleteOwnedProfileAsync(() => throw new UnauthorizedAccessException(), Delay));
+        Assert.Equal(20000, elapsed);
+    }
+
     [Fact]
     public async Task WindowsAlreadyRunningChromeAndEdgeKeepPidAndCreationTimeDuringRegistration()
     {
@@ -167,13 +200,14 @@ public sealed class BrowserStartupTests
         var directory = Path.Combine(Path.GetTempPath(), "veliq-existing-browsers-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         var processes = new List<(System.Diagnostics.Process Process, string Browser, int Pid, DateTime Created)>();
+        var failures = new List<Exception>();
         try
         {
             foreach (var browser in installed)
             {
                 var profile = Directory.CreateDirectory(Path.Combine(directory, browser.Id)).FullName;
                 var start = new System.Diagnostics.ProcessStartInfo(browser.ExePath) { UseShellExecute = false };
-                foreach (var argument in new[] { "--headless", "--no-first-run", "--disable-sync", "--disable-component-update", "--no-default-browser-check", "--disable-background-networking", "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank" }) start.ArgumentList.Add(argument);
+                foreach (var argument in new[] { "--headless", "--no-first-run", "--disable-sync", "--disable-background-mode", "--disable-component-update", "--no-default-browser-check", "--disable-background-networking", "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank" }) start.ArgumentList.Add(argument);
                 var process = System.Diagnostics.Process.Start(start)!;
                 processes.Add((process, browser.Id, process.Id, default));
                 await WaitForBrowser(process, browser.Id, profile);
@@ -185,17 +219,23 @@ public sealed class BrowserStartupTests
             Assert.All(processes, p => { CheckBrowser(p.Process, p.Browser, "after-registration"); Assert.Equal(p.Pid, p.Process.Id); Assert.Equal(p.Created, p.Process.StartTime); });
             Assert.Equal(2, service.Inner.State.Profiles.Length);
         }
+        catch (Exception failure) { failures.Add(failure); }
         finally
         {
-            foreach (var p in processes) { if (!p.Process.HasExited) p.Process.Kill(true); await p.Process.WaitForExitAsync(); p.Process.Dispose(); }
-            // Chromium descendants/antivirus can hold this owned temporary profile
-            // after parent exit. Bounded cleanup does not weaken PID/birth assertions.
-            for (var attempt = 0; attempt < 50; attempt++)
+            foreach (var p in processes)
             {
-                try { Directory.Delete(directory, true); break; }
-                catch (IOException) when (attempt < 49) { await Task.Delay(100); }
-                catch (UnauthorizedAccessException) when (attempt < 49) { await Task.Delay(100); }
+                try
+                {
+                    if (!p.Process.HasExited) p.Process.Kill(entireProcessTree: true);
+                    await p.Process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                }
+                catch (Exception failure) { failures.Add(new InvalidOperationException(p.Browser + " teardown", failure)); }
+                finally { p.Process.Dispose(); }
             }
+            try { await DeleteOwnedProfileAsync(() => Directory.Delete(directory, true), Task.Delay); }
+            catch (Exception failure) { failures.Add(new IOException("Temporary browser profile cleanup", failure)); }
         }
+        // Keep registration and teardown failures together, in original order.
+        if (failures.Count != 0) throw new AggregateException(failures);
     }
 }

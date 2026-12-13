@@ -20,6 +20,14 @@ func compatConnectFixture(t *testing.T) (*Controller, wp.ProcessIdentity, browse
 	t.Helper()
 	c, b, _ := safeFixture(t, true)
 	c.BrowserResolver = proxyAddressResolver(t, [4]byte{192, 0, 2, 43})
+	// net.Resolver may read Windows hosts before its custom Dial. Supply
+	// the offline DNS fallback as well, only for the fixture's relay names.
+	c.BrowserAlternativeDNS = func(_ context.Context, host string, _ browserproxy.DNSOpen) (browserproxy.DNSAnswer, error) {
+		if host != "chatgpt.com" && host != "chat.com" {
+			return browserproxy.DNSAnswer{}, browserproxy.ErrOriginDNS
+		}
+		return browserproxy.DNSAnswer{Addresses: []netip.Addr{netip.MustParseAddr("93.184.216.34")}}, nil
+	}
 	c.antiCheat.observe(c, time.Now(), []string{"bootstrapper.exe"}, nil)
 	waitAntiCheatStop(t, c.antiCheat)
 	if b.ready.Load() || !c.antiCheat.view.Load().Active {
@@ -148,5 +156,23 @@ func TestOwnerConnectCompatibilityLoopback(t *testing.T) {
 		if _, err = io.ReadFull(r, got[:]); err != nil || string(got[:]) != "echo" {
 			t.Fatal(err, got)
 		}
+	}
+}
+
+// An installed continuity listener may already own the protected name in
+// Windows hosts. Exercise the same plan without consulting a live relay.
+func TestOwnerConnectCompatibilityProtectedLocalAnswer(t *testing.T) {
+	c, id, q := compatConnectFixture(t)
+	c.BrowserResolver = proxyAddressResolver(t, [4]byte{127, 0, 88, 1})
+	q.Host = "chatgpt.com"
+	p, err := c.authorityPlanForOwner(c.ctx, id, q)
+	if err != nil || p.Probe != "FORCE_RELAY_DNS_RECOVERED" || p.Policy.Action != flowpolicy.RelayRequired || p.Policy.Fallback != flowpolicy.Required || !browserproxy.PublicDNSAddress(p.Destination.Addr()) {
+		t.Fatalf("protected plan: %s %s %v", p.Policy.Action, p.Probe, err)
+	}
+	c.BrowserAlternativeDNS = func(context.Context, string, browserproxy.DNSOpen) (browserproxy.DNSAnswer, error) {
+		return browserproxy.DNSAnswer{}, browserproxy.ErrOriginDNS
+	}
+	if _, err = c.authorityPlanForOwner(c.ctx, id, q); err == nil {
+		t.Fatal("failed protected resolution was accepted")
 	}
 }

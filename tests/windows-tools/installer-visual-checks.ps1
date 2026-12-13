@@ -29,7 +29,7 @@ $fixture=@'
 #define AppVersion "{BUILD}"
 [Setup]
 AppName=VELIQ
-AppVersion=1
+AppVersion={#AppVersion}
 DefaultDirName={tmp}\veliq-inert-visual
 CreateAppDir=no
 CreateUninstallRegKey=no
@@ -100,17 +100,28 @@ begin
  DiagnosticPath := 'Визуальный стенд: продукт не устанавливается';
  InitializeVeliqOperation; LockNoRestartChoice;
 end;
+procedure CheckActionWidth;
+begin
+ if (WizardForm.NextButton.Width < WizardForm.CalculateButtonWidth([WizardForm.NextButton.Caption]) + ScaleX(8))
+   or (WizardForm.NextButton.Left < 0)
+   or (WizardForm.NextButton.Left + WizardForm.NextButton.Width >= WizardForm.CancelButton.Left)
+   or (WizardForm.BackButton.Visible and (WizardForm.BackButton.Left < 0)) then
+   RaiseException('VISUAL_ACTION_CLIPPED');
+end;
 procedure CurPageChanged(CurPageID: Integer);
 begin
  CurrentPage := CurPageID; ActualPageChanged(CurPageID);
  if CurPageID=wpReady then begin
+   CheckActionWidth;
    CompactPath.Text := 'C:\Program Files\VELIQ';
    if not CompactPath.ReadOnly or (ReadyGauge.Top+ReadyGauge.Height>WizardForm.ReadyPage.Height)
       or (WizardForm.ReadyMemo.Height<ScaleY(64)) then RaiseException('VISUAL_LAYOUT_INVALID');
    if RepairChoice.Visible then begin
      RepairChoice.Checked := True;
+     CheckActionWidth;
      if SelectedOperation<>'REINSTALL' then RaiseException('VISUAL_REPAIR_FAILED');
      RepairChoice.Checked := False;
+     CheckActionWidth;
      if SelectedOperation<>'UPDATE' then RaiseException('VISUAL_UPDATE_FAILED');
    end;
    if ShortcutChoice.Visible then begin
