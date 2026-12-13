@@ -176,7 +176,11 @@ func (a *antiCheat) beginStop(c *Controller, state *AntiCheatStatus) <-chan erro
 			trigger = state.Trigger
 		}
 		result := make(chan error, 1)
-		go func() { result <- stopForAntiCheat(c.Backend.Stop) }()
+		stop := c.Backend.Stop
+		if backend, ok := c.Backend.(interface{ StopForCompatibility() error }); ok && state != nil {
+			stop = backend.StopForCompatibility
+		}
+		go func() { result <- stopForAntiCheat(stop) }()
 		timer := time.NewTimer(a.stopTimeout)
 		defer timer.Stop()
 		select {

@@ -29,17 +29,26 @@ type authorityListenerPublished struct {
 	Role, Address, Error string
 	Server               *browserproxy.Server
 }
+type continuityCounts struct {
+	Records   int `json:"records"`
+	Active    int `json:"active"`
+	Bound     int `json:"relay_bound_at_open"`
+	Exchanged int `json:"bound_bidirectional"`
+}
 type authorityListenerView struct {
-	OwnerSIDDomains   map[string]uint64      `json:"owner_sid_domains,omitempty"`
-	Role              string                 `json:"role"`
-	Address           string                 `json:"address"`
-	Listening         bool                   `json:"listening"`
-	Error             string                 `json:"error,omitempty"`
-	ActiveConnections int                    `json:"active_connections"`
-	Failures          map[string]uint64      `json:"failures"`
-	Lost              uint64                 `json:"lost"`
-	Truncated         bool                   `json:"truncated"`
-	Requests          []authorityRequestView `json:"requests"`
+	ListenerStarted time.Time `json:"listener_started"`
+	// Retained records before the four-row display limit, not cumulative totals.
+	Retained          map[string]continuityCounts `json:"retained_by_role,omitempty"`
+	OwnerSIDDomains   map[string]uint64           `json:"owner_sid_domains,omitempty"`
+	Role              string                      `json:"role"`
+	Address           string                      `json:"address"`
+	Listening         bool                        `json:"listening"`
+	Error             string                      `json:"error,omitempty"`
+	ActiveConnections int                         `json:"active_connections"`
+	Failures          map[string]uint64           `json:"failures"`
+	Lost              uint64                      `json:"lost"`
+	Truncated         bool                        `json:"truncated"`
+	Requests          []authorityRequestView      `json:"requests"`
 }
 type authorityRequestView struct {
 	Action       string    `json:"action,omitempty"`
@@ -66,6 +75,8 @@ func authorityListenerSnapshot(p authorityListenerPublished) (authorityListenerV
 	s := p.Server.Snapshot()
 	v.Listening, v.ActiveConnections, v.Failures, v.Lost, v.Truncated = s.Listening, s.ActiveConnections, s.Failures, s.Lost, s.Truncated
 	v.OwnerSIDDomains = s.OwnerSIDDomains
+	v.ListenerStarted = s.ListenerStarted
+	v.Retained = retainedContinuity(s.Records)
 	records := append([]browserproxy.Record(nil), s.Records...)
 	sort.Slice(records, func(i, j int) bool { return records[i].Started.After(records[j].Started) })
 	if len(records) > 4 {
@@ -77,6 +88,26 @@ func authorityListenerSnapshot(p authorityListenerPublished) (authorityListenerV
 		v.Requests = append(v.Requests, authorityRequestView{Action: string(r.Plan.Policy.Action), PolicySource: r.Plan.Policy.Source, Destination: r.Plan.Destination.String(), PID: r.Owner.PID, Birth: r.Owner.Birth, Exe: exe, Profile: r.Owner.Profile, Domain: r.Domain, Port: r.Port, Started: r.Started, Active: r.Active, Result: r.Result, Sent: r.Sent, Received: r.Received})
 	}
 	return v, s.Records
+}
+
+func retainedContinuity(records []browserproxy.Record) map[string]continuityCounts {
+	out := map[string]continuityCounts{}
+	for _, r := range records {
+		k := wp.ContinuityRole(r.Owner.Exe)
+		v := out[k]
+		v.Records++
+		if r.Active {
+			v.Active++
+		}
+		if r.RelayBound {
+			v.Bound++
+			if r.Sent > 0 && r.Received > 0 {
+				v.Exchanged++
+			}
+		}
+		out[k] = v
+	}
+	return out
 }
 
 type authorityProfileProof struct {

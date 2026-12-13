@@ -630,6 +630,7 @@
   <data name="SetNetwork" xml:space="preserve"><value>Сеть</value></data>
   <data name="SetUpdates" xml:space="preserve"><value>Обновления</value></data>
   <data name="AboutVersion" xml:space="preserve"><value>Версия</value></data>
+  <data name="AboutAutoUpdate" xml:space="preserve"><value>Автообновление</value></data>
   <data name="AboutFont" xml:space="preserve"><value>Шрифт Onest распространяется по лицензии SIL Open Font License 1.1.</value></data>
   <data name="ActivationLead" xml:space="preserve"><value>Код выдаётся после заявки для клуба или отдельно для игрока.</value></data>
   <data name="TrayDiagnostics" xml:space="preserve"><value>Диагностика</value></data>

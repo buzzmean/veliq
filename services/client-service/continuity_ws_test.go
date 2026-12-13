@@ -1,0 +1,193 @@
+package clientservice
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"crypto/sha1"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"fmt"
+	"github.com/buzzmean/veliq/core/browserproxy"
+	"github.com/buzzmean/veliq/core/flowpolicy"
+	"github.com/buzzmean/veliq/core/profiles"
+	"github.com/buzzmean/veliq/core/routing"
+	wp "github.com/buzzmean/veliq/platform/windows"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type loopbackWSRelay struct {
+	routing.Relay
+	endpoint string
+	opens    atomic.Int32
+}
+
+func (r *loopbackWSRelay) OpenTCP(ctx context.Context, _ netip.AddrPort) (net.Conn, error) {
+	r.opens.Add(1)
+	return (&net.Dialer{}).DialContext(ctx, "tcp", r.endpoint)
+}
+
+// Real CONNECT, policy resolution, engine pinning, TLS and WebSocket frames.
+// Only process discovery, capture and the external relay are simulated.
+func TestContinuityWebSocketPause(t *testing.T) {
+	c, b, _ := safeFixture(t, true)
+	accept := func(key string) string {
+		h := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+		return base64.StdEncoding.EncodeToString(h[:])
+	}
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/reject" {
+			http.Error(w, "fixture", 403)
+			return
+		}
+		s, rw, e := w.(http.Hijacker).Hijack()
+		if e != nil {
+			t.Error(e)
+			return
+		}
+		defer s.Close()
+		s.SetDeadline(time.Now().Add(6 * time.Second))
+		fmt.Fprintf(s, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: %s\r\n\r\n", accept(r.Header.Get("Sec-WebSocket-Key")))
+		for {
+			var f [7]byte
+			if _, e = io.ReadFull(rw, f[:]); e != nil {
+				return
+			}
+			if f[0] != 137 || f[1] != 129 {
+				t.Error("expected masked ping")
+				return
+			}
+			if _, e = s.Write([]byte{138, 1, f[6] ^ f[2]}); e != nil {
+				return
+			}
+		}
+	}))
+	defer origin.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(origin.Certificate())
+	c.settings.Automatic = true
+	c.BrowserResolver = proxyAddressResolver(t, [4]byte{192, 0, 2, 43})
+	relay := &loopbackWSRelay{endpoint: origin.Listener.Addr().String()}
+	c.Engine.SetRelay("VPS-01", relay)
+	profile := profiles.Profile{ID: "custom-voice", Name: "Voice", Mode: profiles.Auto, Custom: true, AppPreset: "discord", Executables: []string{"C:/Apps/voice.exe"}, Rules: []flowpolicy.Rule{{ID: "deny", Domains: []string{"deny.example.org"}, Protocol: "tcp", Action: flowpolicy.Block}}}
+	if err := c.Profiles.Upsert(profile); err != nil {
+		t.Fatal(err)
+	}
+	id := wp.ProcessIdentity{PID: 7, CreationTime: 9, Path: profile.Executables[0]}
+	p, err := browserproxy.Listen(c.ctx, browserproxy.Config{
+		Authorize: func(context.Context, netip.AddrPort, netip.AddrPort) (browserproxy.Owner, error) {
+			return browserproxy.Owner{PID: id.PID, Birth: id.CreationTime, Exe: id.Path, Profile: profile.ID}, nil
+		},
+		Plan: func(ctx context.Context, q browserproxy.Request) (browserproxy.Plan, error) {
+			return c.authorityPlanForOwner(ctx, id, q)
+		},
+		Open: func(ctx context.Context, q browserproxy.Request, plan browserproxy.Plan) (net.Conn, error) {
+			if plan.Policy.Action != flowpolicy.RelayRequired || plan.Policy.Fallback != flowpolicy.Required || plan.Policy.RelayID != "VPS-01" {
+				return nil, fmt.Errorf("unexpected plan %v", plan.Policy)
+			}
+			d := applyFlowResult(profile, wp.Decision{}, plan.Policy, plan.Network, c.Local)
+			d.Flow.Protocol = "tcp"
+			d.Flow.PID, d.Flow.ProcessPath = id.PID, id.Path
+			d.Flow.Source = q.Source
+			d.Flow.Destination = plan.Destination
+			d.Flow.ApplicationID = profile.ID
+			return c.Engine.OpenTCP(ctx, d.Flow)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.browser.mu.Lock()
+	c.browser.server = p
+	c.browser.mu.Unlock()
+	must := func(err error) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := func(path string, want int) func(byte) {
+		raw, e := net.DialTimeout("tcp", p.Address(), 2*time.Second)
+		must(e)
+		t.Cleanup(func() { raw.Close() })
+		must(raw.SetDeadline(time.Now().Add(5 * time.Second)))
+		_, e = fmt.Fprint(raw, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+		must(e)
+		resp, e := http.ReadResponse(bufio.NewReader(raw), &http.Request{Method: "CONNECT"})
+		must(e)
+		if resp.StatusCode != 200 {
+			t.Fatal(path, resp.StatusCode, p.Snapshot().Failures)
+		}
+		s := tls.Client(raw, &tls.Config{RootCAs: roots, ServerName: "example.com", MinVersion: tls.VersionTLS12})
+		must(s.Handshake())
+		var nonce [16]byte
+		_, e = rand.Read(nonce[:])
+		must(e)
+		key := base64.StdEncoding.EncodeToString(nonce[:])
+		_, e = fmt.Fprintf(s, "GET %s HTTP/1.1\r\nHost: example.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\n\r\n", path, key)
+		must(e)
+		reader := bufio.NewReader(s)
+		reply, e := http.ReadResponse(reader, &http.Request{Method: "GET"})
+		must(e)
+		if reply.StatusCode != want {
+			t.Fatal(reply.StatusCode)
+		}
+		if want == 403 {
+			reply.Body.Close()
+			s.Close()
+			return nil
+		}
+		if reply.Header.Get("Sec-WebSocket-Accept") != accept(key) {
+			t.Fatal("handshake")
+		}
+		return func(n byte) {
+			f := []byte{137, 129, 0, 0, 0, 0, 0}
+			_, e := rand.Read(f[2:6])
+			must(e)
+			f[6] = n ^ f[2]
+			_, e = s.Write(f)
+			must(e)
+			var pong [3]byte
+			_, e = io.ReadFull(reader, pong[:])
+			must(e)
+			if pong != [3]byte{138, 1, n} {
+				t.Fatal("pong")
+			}
+		}
+	}
+	first := open("/first", 101)
+	first(1)
+	now := time.Now()
+	c.antiCheat.observe(c, now, []string{"bootstrapper.exe"}, nil)
+	waitAntiCheatStop(t, c.antiCheat)
+	if b.ready.Load() {
+		t.Fatal("no pause")
+	}
+	first(2)
+	second := open("/second", 101)
+	second(3)
+	open("/reject", 403)
+	first(4)
+	c.antiCheat.observe(c, now.Add(time.Second), nil, nil)
+	c.antiCheat.observe(c, now.Add(7*time.Second), nil, nil)
+	if !b.ready.Load() {
+		t.Fatal("no resume")
+	}
+	first(5)
+	second(6)
+
+	if relay.opens.Load() != 3 {
+		t.Fatal("relay opens", relay.opens.Load())
+	}
+	retained := retainedContinuity(p.Snapshot().Records)
+	if retained["other"].Bound != 3 {
+		t.Fatalf("missing transport evidence: %v", retained)
+	}
+}

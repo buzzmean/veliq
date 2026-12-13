@@ -33,12 +33,16 @@ type Capabilities struct {
 // ShutdownInventory counts entries at two distinct shutdown boundaries.
 // These are neither user-visible failures nor packet loss. No per-flow data.
 type ShutdownInventory struct {
-	Sequence    uint64 `json:"sequence"`
-	UDPTracked  int    `json:"udp_tracked"`
-	TCPTracked  int    `json:"tcp_tracked"`
-	TCPBothLegs int    `json:"tcp_both_legs"`
-	TCPOneLeg   int    `json:"tcp_one_leg"`
-	TCPNoLegs   int    `json:"tcp_no_legs"`
+	StartedMS   int64     `json:"started_unix_ms,omitempty"`
+	CompletedMS int64     `json:"completed_unix_ms,omitempty"`
+	Reason      string    `json:"reason,omitempty"`
+	BothByRole  StopRoles `json:"both_by_role"`
+	Sequence    uint64    `json:"sequence"`
+	UDPTracked  int       `json:"udp_tracked"`
+	TCPTracked  int       `json:"tcp_tracked"`
+	TCPBothLegs int       `json:"tcp_both_legs"`
+	TCPOneLeg   int       `json:"tcp_one_leg"`
+	TCPNoLegs   int       `json:"tcp_no_legs"`
 }
 
 func (s *ShutdownInventory) countTCP(local, upstream bool) {

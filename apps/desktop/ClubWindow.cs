@@ -35,7 +35,15 @@ public sealed class ClubWindow : Window
         tray.MouseClick+=(_,args)=>{if(args.Button==System.Windows.Forms.MouseButtons.Left)Dispatcher.Invoke(ShowFromTray);};
         Closing+=(_,e)=>{if(!exiting){e.Cancel=true;Hide();}};
         var wake = new WindowPolling(timer.Start, timer.Stop, () => { if (polling) refreshOnReturn=true; else _=Poll(); });
-        void SyncPolling() => wake.SetVisible(!exiting && IsVisible && WindowState != WindowState.Minimized);
+        var hiddenTray = new HiddenTray(service, true, reading => { if (!exiting) SetTray(reading.Icon); });
+        Closed += (_, _) => hiddenTray.SetHidden(false);
+        void SyncPolling()
+        {
+            bool visible = IsVisible && WindowState != WindowState.Minimized;
+            hiddenTray.SetHidden(!exiting && !visible);
+            wake.SetVisible(!exiting && visible);
+        }
+        SyncPolling();
         IsVisibleChanged += (_,_) => SyncPolling();
         StateChanged += (_,_) => SyncPolling();
         timer.Tick+=async(_,_)=>await Poll();

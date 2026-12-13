@@ -104,6 +104,7 @@ type Controller struct {
 	optimizeMu sync.Mutex
 	gameAuto          *gameAutopilot
 	silentHistory     *silentUpdateManager
+	silentInitial     UpdateStatus
 	lastSilentGame    atomic.Int64
 	silentEnabled     bool
 	antiCheat         *antiCheat
@@ -229,6 +230,7 @@ func NewForManifest(ctx context.Context, manifest Manifest) *Controller {
 	c.silentEnabled = manifest.SilentAutoUpdaterV1
 	if c.silentEnabled && filepath.IsAbs(manifest.StateDirectory) {
 		c.silentHistory = &silentUpdateManager{dir: filepath.Dir(manifest.StateDirectory), safe: c.silentWindow}
+		c.silentInitial = newUpdater(nil, c.silentHistory.dir, nil).initialSilentStatus()
 	}
 	c.antiCheat = newAntiCheat(manifest)
 	c.voiceProtected = manifest.VoiceAntiRobotingV1
@@ -801,12 +803,12 @@ func (c *Controller) Snapshot() Snapshot {
 		tx += btx
 	}
 	snapshot := Snapshot{CaptureActive: backend.Ready, CapturePermitted: c.activationNetworkAllowed(), HotAttach: c.hotAttachStatus(), Version: currentReleaseVersion(), Build: buildStamp(), Connected: (c.Demo || backend.Ready) && (controlPlaneURL == "" || c.relayConnected()), Optimizing: enabled && (c.Demo || backend.Ready), Demo: c.Demo, Backend: backend, Primary: selection.Primary, Secondary: selection.Secondary, Tertiary: selection.Tertiary, Routes: views, Profiles: c.Profiles.List(), RXBytes: rx, TXBytes: tx, History: history, Flows: flows, Settings: settings, ControlPlane: controlPlaneURL, ActiveApps: apps}
-	snapshot.AutoUpdater = silentUpdateStatus{Enabled: c.silentEnabled, State: "idle", CurrentVersion: currentReleaseVersion()}
+	snapshot.AutoUpdater = silentUpdateStatus{State: "not_started", CurrentVersion: currentReleaseVersion()}
 	snapshot.Warzone = c.warzone.status()
 	if u := c.updater.Load(); u != nil && u.silent != nil {
 		snapshot.AutoUpdater = u.silentStatus()
 	} else if c.silentHistory != nil {
-		snapshot.AutoUpdater = c.silentHistory.status(UpdateStatus{Current: BuildSequence})
+		snapshot.AutoUpdater = c.silentHistory.status(c.silentInitial)
 	}
 	if c.antiCheat != nil {
 		snapshot.AntiCheat = c.antiCheat.view.Load()
@@ -907,6 +909,9 @@ func (c *Controller) handleRequest(ctx context.Context, method string, raw json.
 			return c.Snapshot(), nil
 		}
 		return nil, errors.New("EMERGENCY_STOP_IN_PROGRESS")
+	}
+	if method == "tray.status" {
+		return c.trayStatus(), nil
 	}
 	if method == "club.status" {
 		return c.clubStatus(), nil
@@ -1021,6 +1026,9 @@ func (c *Controller) handleRequest(ctx context.Context, method string, raw json.
 	case "update.status":
 		if u := c.updater.Load(); u != nil {
 			return u.snapshot(), nil
+		}
+		if c.silentHistory != nil {
+			return c.silentInitial, nil
 		}
 		return UpdateStatus{State: "NOT_STARTED", Current: BuildSequence}, nil
 	case "traffic.status":

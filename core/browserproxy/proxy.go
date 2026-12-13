@@ -94,6 +94,8 @@ type Plan struct {
 	HTTPStatus          int                `json:"http_status,omitempty"`
 }
 type Record struct {
+	// Transport evidence at OPEN, independent of the requested route.
+	RelayBound         bool   `json:"relay_bound_at_open,omitempty"`
 	ErrorOperation     string `json:"error_operation,omitempty"`
 	ErrorCode          string `json:"error_code,omitempty"`
 	NativeCode         uint32 `json:"native_code,omitempty"`
@@ -129,6 +131,7 @@ type Record struct {
 	StallRetried bool `json:"stall_retried_via_relay,omitempty"`
 }
 type Snapshot struct {
+	ListenerStarted    time.Time         `json:"listener_started"`
 	OwnerSIDDomains    map[string]uint64 `json:"owner_sid_domains,omitempty"`
 	ProcessRole        string            `json:"process_role"`
 	ProcessID          int               `json:"process_id"`
@@ -269,7 +272,7 @@ func (s *Server) Snapshot() Snapshot {
 	for profile := range s.confirmed {
 		ready = append(ready, profile)
 	}
-	out := Snapshot{ProcessRole: "LOCAL_BROWSER_PROXY", ProcessID: os.Getpid(), LastActivity: s.lastActivity, ActiveConnections: len(s.conns), Path: "PAC_CONNECT", PathMetrics: []PathMetrics{}, FailureDetails: []FailureSummary{}, MetricsLost: s.metricsLost, FailureDetailsLost: s.failureDetailsLost, ReadyProfiles: ready, Failures: failures, Listening: !s.closed && s.ctx.Err() == nil, Address: s.Address(), Lost: s.lost, Records: make([]Record, 0, len(s.records))}
+	out := Snapshot{ListenerStarted: s.started, ProcessRole: "LOCAL_BROWSER_PROXY", ProcessID: os.Getpid(), LastActivity: s.lastActivity, ActiveConnections: len(s.conns), Path: "PAC_CONNECT", PathMetrics: []PathMetrics{}, FailureDetails: []FailureSummary{}, MetricsLost: s.metricsLost, FailureDetailsLost: s.failureDetailsLost, ReadyProfiles: ready, Failures: failures, Listening: !s.closed && s.ctx.Err() == nil, Address: s.Address(), Lost: s.lost, Records: make([]Record, 0, len(s.records))}
 	out.OwnerSIDDomains = make(map[string]uint64, len(s.ownerSIDDomains))
 	for k, v := range s.ownerSIDDomains {
 		out.OwnerSIDDomains[k] = v
@@ -676,8 +679,12 @@ func (s *Server) handle(c net.Conn, acceptedAt time.Time) {
 	}
 	s.mu.Lock()
 	openedRecord := s.records[id]
-	if actual, ok := upstream.(interface{ BoundRelayID() string }); ok && plan.Policy.Source == "force_relay" && e == nil {
-		openedRecord.Plan.Policy.RelayID = actual.BoundRelayID()
+	if actual, ok := upstream.(interface{ BoundRelayID() string }); ok && e == nil {
+		relay := actual.BoundRelayID()
+		openedRecord.RelayBound = relay != ""
+		if plan.Policy.Source == "force_relay" {
+			openedRecord.Plan.Policy.RelayID = relay
+		}
 	}
 	openedRecord.OpenDurationMS = time.Since(openStarted).Milliseconds()
 	openedRecord.FirstByteMode = firstByteMode(plan)

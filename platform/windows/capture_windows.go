@@ -249,20 +249,29 @@ func (b *WinDivertBackend) Start(parent context.Context, classify Classifier) (r
 		b.life.Lock()
 		defer b.life.Unlock()
 		if b.ctx == watch {
-			b.stopLocked()
+			b.stopLocked("context")
 		}
 	}()
 	return nil
 }
-func (b *WinDivertBackend) Stop() error { b.life.Lock(); defer b.life.Unlock(); return b.stopLocked() }
-func (b *WinDivertBackend) stopLocked() error {
+func (b *WinDivertBackend) Stop() error {
+	b.life.Lock()
+	defer b.life.Unlock()
+	return b.stopLocked("stop")
+}
+func (b *WinDivertBackend) StopForCompatibility() error {
+	b.life.Lock()
+	defer b.life.Unlock()
+	return b.stopLocked("compatibility")
+}
+func (b *WinDivertBackend) stopLocked(reason string) error {
 	b.mu.Lock()
 	if b.dll == nil {
 		b.mu.Unlock()
 		return nil
 	}
 	d := b.dll
-	inventory := ShutdownInventory{Sequence: b.status.LastStop.Sequence + 1, UDPTracked: len(b.flows)}
+	inventory := ShutdownInventory{Reason: reason, StartedMS: time.Now().UnixMilli(), Sequence: b.status.LastStop.Sequence + 1, UDPTracked: len(b.flows)}
 	b.cancel()
 	b.status.Ready = false
 	b.dll = nil
@@ -295,6 +304,7 @@ func (b *WinDivertBackend) stopLocked() error {
 	}
 	d.dll.Release()
 	b.mu.Lock()
+	inventory.CompletedMS = time.Now().UnixMilli()
 	b.status.LastStop = inventory
 	b.flows = make(map[Tuple]*captureFlow)
 	b.associations = NewAssociations(8192)

@@ -70,8 +70,12 @@ public partial class MainWindow : Window
             if (refreshingWindow) refreshOnReturn = true;
             else _ = Refresh();
         });
+        var hiddenTray = new HiddenTray(service, false, reading => {
+            if (!exiting && !model.Busy) RenderTray(reading.Icon, reading.Label);
+        });
         void SyncPolling() {
             bool visible = IsLoaded && IsVisible && WindowState != WindowState.Minimized && !exiting;
+            hiddenTray.SetHidden(background && !visible && !exiting);
             polling.SetVisible(background && visible);
             if (!visible) { activePoll?.Cancel(); toast.Stop(); model.ExpireProfileNotice(); }
         }
@@ -84,6 +88,7 @@ public partial class MainWindow : Window
             }
         };
         toast.Tick += (_, _) => { toast.Stop(); model.ExpireProfileNotice(); };
+        if (background) hiddenTray.SetHidden(true);
         Loaded += (_, _) => { ApplyStartupState(); SyncPolling(); };
         IsVisibleChanged += (_, _) => SyncPolling();
         timer.Tick += async (_, _) => await Refresh();
@@ -92,7 +97,7 @@ public partial class MainWindow : Window
             if (WindowState == WindowState.Minimized && preferences.MinimizeToTray) Hide();
             SyncPolling();
         };
-        Closed += (_, _) => { timer.Stop(); toast.Stop(); lifetime.Cancel(); chromeRecovery.Dispose(); tray.Visible = false; tray.ContextMenuStrip?.Dispose(); tray.Dispose(); trayImage.Dispose(); stateIcon?.Dispose(); if (shutdownOnClose) System.Windows.Application.Current.Shutdown(); };
+        Closed += (_, _) => { hiddenTray.SetHidden(false); timer.Stop(); toast.Stop(); lifetime.Cancel(); chromeRecovery.Dispose(); tray.Visible = false; tray.ContextMenuStrip?.Dispose(); tray.Dispose(); trayImage.Dispose(); stateIcon?.Dispose(); if (shutdownOnClose) System.Windows.Application.Current.Shutdown(); };
     }
     internal bool TrayVisible => tray.Visible;
     internal void Start(bool quiet, bool minimized = false)
@@ -104,8 +109,11 @@ public partial class MainWindow : Window
     System.Drawing.Icon? stateIcon; string trayState = "";
     void UpdateTrayState()
     {
-        tray.Text = TrayIcons.Tooltip(model.OptimizationStatus);
-        var state = TrayIcons.State(model);
+        RenderTray(TrayIcons.State(model), model.OptimizationStatus);
+    }
+    void RenderTray(string state, string label)
+    {
+        tray.Text = TrayIcons.Tooltip(label);
         if (state == trayState) return;
         try
         {

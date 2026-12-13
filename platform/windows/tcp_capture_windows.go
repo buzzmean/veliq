@@ -73,7 +73,7 @@ func (t *tcpRedirect) stop(inventory *ShutdownInventory) {
 	t.b.proc().shutdown.Call(t.handle, 1)
 	t.state.mu.Lock()
 	for _, e := range t.state.entries {
-		inventory.countTCP(e.local != nil, e.upstream != nil)
+		inventory.countEntry(e)
 		if err := e.localBuffer.Flush(e.decision, &e.localState, e.identity, e.tuple, time.Now(), "NO_TRANSFORM", t.b.evidence); err != nil {
 			t.b.fail(err)
 		}

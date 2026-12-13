@@ -315,6 +315,7 @@
         <StackPanel>
          <DockPanel><TextBlock Text="{ui:Tr AboutVersion}" Style="{StaticResource Small}" Width="140"/><TextBlock x:Name="AboutVersion" FontWeight="Medium"/></DockPanel>
          <DockPanel Margin="0,8,0,0"><TextBlock Text="{ui:Tr AboutService}" Style="{StaticResource Small}" Width="140"/><TextBlock Text="{Binding Connection}" TextWrapping="Wrap"/></DockPanel>
+         <DockPanel Margin="0,8,0,0"><TextBlock Text="{ui:Tr AboutAutoUpdate}" Style="{StaticResource Small}" Width="140"/><TextBlock Text="{Binding AutoUpdateStatus}" TextWrapping="Wrap"/></DockPanel>
         </StackPanel>
        </Border>
        <TextBlock Text="{ui:Tr AboutFont}" Style="{StaticResource Caption}" TextWrapping="Wrap"/>

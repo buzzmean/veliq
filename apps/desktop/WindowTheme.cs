@@ -27,7 +27,11 @@ static class WindowTheme
 // Tray glyphs from brand/icons: off / connecting / on / error, "dark" for a dark taskbar, "light" for a light one.
 static class TrayIcons
 {
-    public static string State(DesktopViewModel model) => model.Busy ? "connecting" : model.Optimizing ? "on" : !model.Available && model.Error.Length > 0 ? "error" : "off";
+    public static string State(DesktopViewModel model) => model.Busy ? "connecting"
+        : !model.Available ? (model.Error.Length > 0 ? "error" : "connecting")
+        : !model.Optimizing ? "off"
+        : model.Snapshot?.AnticheatSafeMode is { Active: true, CaptureSuspended: true } ? "connecting"
+        : model.Snapshot?.Connected == true ? "on" : "error";
     public static System.Drawing.Icon Load(string state)
     {
         var theme = LightTaskbar() ? "light" : "dark";

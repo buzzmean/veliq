@@ -47,6 +47,19 @@ func (c *Controller) configureSilentUpdater(u *updater, m Manifest) {
 	u.launchManaged = func(path string) error { return launchSilentSetup(path, u.silentExited) }
 }
 
+// Read machine permission before the first delayed check. No network or
+// launch here. The check and the installer both revalidate permission.
+func (u *updater) initialSilentStatus() UpdateStatus {
+	v := UpdateStatus{State: "IDLE", Current: u.status.Current}
+	v.Managed, v.Error = u.updateMode()
+	if !v.Managed {
+		v.State = "DISABLED"
+		if v.Error == "" {
+			v.Error = "UPDATE_POLICY_REQUIRED"
+		}
+	}
+	return v
+}
 func silentInterval() time.Duration { return time.Hour + rand.N(time.Hour) }
 func (s *silentUpdateManager) checked() {
 	s.mu.Lock()
@@ -167,7 +180,7 @@ func (s *silentUpdateManager) status(v UpdateStatus) silentUpdateStatus {
 		s.readRollbacks(filepath.Join(s.dir, "updates"))
 		s.readAt = time.Now()
 	}
-	out := silentUpdateStatus{Enabled: true, State: "idle", CurrentVersion: "0.3." + v.Current, LastCheck: s.lastCheck, LastError: v.Error, RollbackCount: s.rollbackCount}
+	out := silentUpdateStatus{Enabled: v.Managed, State: "idle", CurrentVersion: "0.3." + v.Current, LastCheck: s.lastCheck, LastError: v.Error, RollbackCount: s.rollbackCount}
 	if ReleaseVersion != "" {
 		out.CurrentVersion = ReleaseVersion
 	}
@@ -175,6 +188,9 @@ func (s *silentUpdateManager) status(v UpdateStatus) silentUpdateStatus {
 		out.PendingVersion = v.Version
 	}
 	switch v.State {
+	case "DISABLED":
+		out.Enabled = false
+		out.State = "disabled"
 	case "DOWNLOADING":
 		out.State = "downloading"
 	case "READY":
@@ -184,6 +200,16 @@ func (s *silentUpdateManager) status(v UpdateStatus) silentUpdateStatus {
 	case "INSTALLING":
 		out.State = "applying"
 	default:
+		switch v.State {
+		case "CHECK_FAILED", "DOWNLOAD_FAILED", "INSTALL_FAILED":
+			if v.Error != "UPDATE_AUTO_ATTEMPT_RECORDED" {
+				out.State = "failed"
+			}
+		case "IDLE", "NOT_STARTED":
+			if v.Checked.IsZero() {
+				out.State = "pending_check"
+			}
+		}
 		if s.rollbackBuild > current && s.rollbackBuild >= v.Available {
 			out.State = "rolled_back"
 			out.PendingVersion = fmt.Sprintf("0.3.%d", s.rollbackBuild)

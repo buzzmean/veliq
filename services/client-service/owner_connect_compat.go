@@ -62,6 +62,25 @@ func (c *Controller) compatibleOwnerConnect(id wp.ProcessIdentity, t wp.Tuple, q
 		}
 		return wp.Decision{Policy: r, Network: final.Network, Route: final.Route, BlockOnFailure: final.BlockOnFailure}
 	}
+	// Even an unrelated domain rule defers an otherwise mandatory relay.
+	// Resolve it for this verified CONNECT only. Never transfer capture
+	// callbacks, promote DIRECT, or change a blocked domain to a relay.
+	if d.Deferred && d.BlockOnFailure && d.ResolveDomain != nil &&
+		d.OpenDeferred == nil && d.Policy.Action == flowpolicy.RelayRequired &&
+		d.Policy.Fallback == flowpolicy.Required && d.Route.RelayID != "" &&
+		d.Policy.RelayID == d.Route.RelayID && c.antiCheat.view.Load().Suspended &&
+		q.Owner.Profile == p.ID && q.Owner.PID != 0 && q.Owner.Birth != 0 && q.Owner.Exe != "" &&
+		!gameudp.IsKnownExecutable(name) && !directOnlyFlow(t) && t.Source == q.Source && t.Destination.Port() == q.Port &&
+		!browserAuto(p) && !riotAuto(p) && p.Trial == nil {
+		final := d.ResolveDomain(host)
+		r := final.Policy
+		if !final.Block && final.BlockOnFailure && r.Action == flowpolicy.RelayRequired && r.Fallback == flowpolicy.Required &&
+			r.RelayID != "" && final.Route.RelayID == r.RelayID && !final.ProbeDirect && final.Local == nil &&
+			final.LocalStrategyID == "" && final.GameUDP == nil && final.DNSExchange == nil && !final.Deferred && final.OpenDeferred == nil && final.ResolveDomain == nil {
+			return wp.Decision{Policy: r, Network: final.Network, Route: final.Route, BlockOnFailure: true}
+		}
+		return safe
+	}
 	if !d.Deferred || !d.BlockOnFailure || d.ResolveDomain == nil || d.OpenDeferred == nil || !automaticApplication(p) {
 		return safe
 	}

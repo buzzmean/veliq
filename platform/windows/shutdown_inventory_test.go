@@ -2,6 +2,8 @@ package windowsplatform
 
 import (
 	"encoding/json"
+	"net"
+	"strings"
 	"testing"
 )
 
@@ -32,5 +34,25 @@ func TestShutdownInventory(t *testing.T) {
 		if prev.LastStop.TCPTracked != 4 || current.LastStop.TCPTracked != 0 {
 			t.Fatal("snapshot lifetime")
 		}
+	}
+}
+
+func TestStopInventoryRoleIsolation(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	var inv ShutdownInventory
+	for _, name := range []string{"ChatGPT.exe", "CODEX.EXE", "Discord.exe", "firefox.exe", "other-private.exe"} {
+		e := &tcpEntry{identity: ProcessIdentity{Path: "C:/private/" + name}, local: a, upstream: b}
+		inv.countEntry(e)
+		e.local = nil
+		inv.countEntry(e)
+	}
+	if inv.BothByRole != (StopRoles{1, 1, 1, 1, 1}) || inv.TCPBothLegs != 5 || inv.TCPOneLeg != 5 {
+		t.Fatal(inv)
+	}
+	data, err := json.Marshal(inv)
+	if err != nil || strings.Contains(string(data), "private") {
+		t.Fatal(err)
 	}
 }

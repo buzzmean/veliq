@@ -229,3 +229,43 @@ func TestSilentUpdaterApplyAndRollback(t *testing.T) {
 		})
 	}
 }
+
+func TestSilentStartupPermissionWithoutNetwork(t *testing.T) {
+	u, requests := silentReleaseFixture(t, release.SilentDomain, false)
+	for _, tc := range []struct {
+		allowed, club, untrusted bool
+		reason                   string
+	}{
+		{true, false, false, ""},
+		{false, false, false, "UPDATE_POLICY_REQUIRED"},
+		{false, true, false, "CLUB_IMAGE_MANAGED"},
+		{false, false, true, "UPDATE_POLICY_UNTRUSTED"},
+	} {
+		u.isClub = func() bool { return tc.club }
+		u.managedPolicy = func() (bool, error) {
+			if tc.untrusted {
+				return false, os.ErrPermission
+			}
+			return tc.allowed, nil
+		}
+		u.status = u.initialSilentStatus()
+		got := u.silentStatus()
+		if requests.Load() != 0 || got.Enabled != tc.allowed || got.LastError != tc.reason || !got.LastCheck.IsZero() || !u.status.Checked.IsZero() {
+			t.Fatal(tc, got)
+		}
+		if !tc.allowed && (got.State != "disabled" || u.snapshot().State != "DISABLED") {
+			t.Fatal(got)
+		}
+		if tc.allowed && got.State != "pending_check" {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestSilentFailedAttemptKeepsRollbackState(t *testing.T) {
+	s := silentUpdateManager{readAt: time.Now(), rollbackBuild: 120, rollbackReason: "UPDATE_READINESS_TIMEOUT", rollbackCount: 1}
+	got := s.status(UpdateStatus{Managed: true, Current: "100", Available: 120, State: "INSTALL_FAILED", Error: "UPDATE_AUTO_ATTEMPT_RECORDED"})
+	if got.State != "rolled_back" || got.LastError != "UPDATE_READINESS_TIMEOUT" || !got.Enabled {
+		t.Fatal(got)
+	}
+}
