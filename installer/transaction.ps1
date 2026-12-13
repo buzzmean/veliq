@@ -459,7 +459,12 @@ try{
   try{
    & (Join-Path $app 'tools\windows\Set-ClubUpdatePolicy.ps1') -Enabled $true -OnlyIfMissing
   }catch{
-   Write-VeliqInstallDiagnostic 'AUTO_UPDATE_POLICY_INIT_FAILED' @{result='FAILED'}
+   # Record only bounded location and type, never paths or exception text.
+   $failure=$_
+   $source='other'
+   if($failure.InvocationInfo.ScriptName -like '*\Set-ClubUpdatePolicy.ps1'){$source='policy'}
+   elseif($failure.InvocationInfo.ScriptName -like '*\transaction.ps1'){$source='transaction'}
+   Write-VeliqInstallDiagnostic 'AUTO_UPDATE_POLICY_INIT_FAILED' @{result='FAILED';source=$source;line=$failure.InvocationInfo.ScriptLineNumber;host64=[Environment]::Is64BitProcess;category=[string]$failure.CategoryInfo.Category;hresult=$failure.Exception.HResult;exception_type=$failure.Exception.GetType().Name}
   }
  }
  exit 0

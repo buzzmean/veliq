@@ -162,3 +162,16 @@ func TestReleaseDefaultsAndIndividualKillSwitches(t *testing.T) {
 		delete(fields, current)
 	}
 }
+
+func TestContinuityManualOverrideRoundTrip(t *testing.T) {
+	for _, names := range [][]string{nil, {}, {"discord.com"}} {
+		data, err := json.Marshal(Manifest{ContinuityHTTPSNames: names})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got Manifest
+		if err := json.Unmarshal(data, &got); err != nil || !reflect.DeepEqual(got.ContinuityHTTPSNames, names) {
+			t.Fatal("continuity selection changed during round trip", err)
+		}
+	}
+}

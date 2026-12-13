@@ -11,7 +11,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 	"unsafe"
@@ -193,11 +192,7 @@ func (c *Controller) ConfigureContinuity(names []string) {
 	if c.BrowserOwnerSID == "" {
 		return
 	}
-	manual := len(names) == 0
-	if manual {
-		names = trialNames()
-	}
-	names = slices.Clone(names)
+	names, manual := continuityConfiguration(names)
 	publish := func(active []string) error {
 		if active != nil {
 			return systemContinuityHosts(active)

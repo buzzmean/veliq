@@ -643,7 +643,13 @@ func (s *Server) handle(c net.Conn, acceptedAt time.Time) {
 	if planErr != nil || plan.Policy.Action == flowpolicy.Block {
 		s.reject(plan.Probe)
 		finish("ORIGIN_PLAN_FAILED", 0, 0)
-		writeError(c, 502)
+		stage := "plan"
+		if errors.Is(planErr, ErrOriginDNS) {
+			stage = "dns"
+		} else if planErr == nil {
+			stage = "policy"
+		}
+		writeGatewayError(c, stage)
 		return
 	}
 	openBudget := 3 * time.Second
@@ -708,7 +714,7 @@ func (s *Server) handle(c net.Conn, acceptedAt time.Time) {
 		s.mu.Unlock()
 		s.reject(openFailure(e))
 		finish("UPSTREAM_OPEN_FAILED", 0, 0)
-		writeError(c, 502)
+		writeGatewayError(c, "open")
 		return
 	}
 	s.mu.Lock()
@@ -826,6 +832,13 @@ func (s *Server) handle(c net.Conn, acceptedAt time.Time) {
 	setCloseCause()
 	finish(result, uint64(tx.n), uint64(rx))
 }
+// Only fixed local stage names cross the loopback boundary. Never relay
+// an origin address, policy details or the underlying error text.
+func writeGatewayError(c net.Conn, stage string) {
+	c.SetWriteDeadline(time.Now().Add(time.Second))
+	fmt.Fprintf(c, "HTTP/1.1 502 Bad Gateway\r\nVeliq-Proxy-Stage: %s\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", stage)
+}
+
 func writeError(c net.Conn, code int) {
 	c.SetWriteDeadline(time.Now().Add(time.Second))
 	fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", code, http.StatusText(code))

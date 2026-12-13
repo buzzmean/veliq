@@ -101,3 +101,16 @@ func (p *continuityPilot) shutdown(ctx context.Context) error {
 	p.closed = true
 	return p.setLocked(ctx, false)
 }
+
+// An omitted list uses the two R2 trial targets automatically.
+// An explicitly empty list keeps the previous manual-only behavior.
+// An administrator-supplied list replaces the defaults without widening it.
+func continuityConfiguration(names []string) ([]string, bool) {
+	if names == nil {
+		return trialNames(), false
+	}
+	if len(names) == 0 {
+		return trialNames(), true
+	}
+	return append([]string(nil), names...), false
+}

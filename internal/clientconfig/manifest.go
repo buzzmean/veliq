@@ -23,7 +23,7 @@ type Manifest struct {
 	GameAutopilotMaxRTTMS    int                         `json:"game_autopilot_max_rtt_ms,omitempty"`
 	GameAutopilotMaxLoss     *float64                    `json:"game_autopilot_max_loss,omitempty"`
 	AntiCheatSafeModeV1      bool                        `json:"enable_anticheat_safe_mode_v1"`
-	ContinuityHTTPSNames     []string                    `json:"continuity_https_names,omitempty"`
+	ContinuityHTTPSNames     []string                    `json:"continuity_https_names,omitzero"`
 	AntiCheatUnloadProcesses []string                    `json:"anticheat_unload_processes,omitempty"`
 	AntiCheatStrictProcesses []string                    `json:"anticheat_strict_processes,omitempty"`
 	UDPSessionResumptionV1   bool                        `json:"enable_relay_udp_session_resumption_v1"`

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"testing"
 	"time"
 )
@@ -121,6 +122,55 @@ func TestTrialRefusal(t *testing.T) {
 			}
 			if c.setTrial(true, duration) == nil || p.evidence().TrialUntil != 0 || p.session != nil {
 				t.Fatal("unsafe start")
+			}
+		})
+	}
+}
+
+func TestContinuityConfigurationLifecycle(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config []string
+		manual bool
+		want   []string
+	}{
+		{"default", nil, false, trialNames()},
+		{"explicit-empty", []string{}, true, trialNames()},
+		{"configured", []string{"discord.com"}, false, []string{"discord.com"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			names, manual := continuityConfiguration(tc.config)
+			if manual != tc.manual || !slices.Equal(names, tc.want) {
+				t.Fatal(names, manual)
+			}
+			if len(tc.config) > 0 {
+				tc.config[0] = "changed.invalid"
+			}
+			c, b, _ := safeFixture(t, true)
+			c.settings.Automatic = false
+			var edits int
+			p := continuityPilotFixture(names, func(active []string) error {
+				edits++
+				if active != nil && !slices.Equal(active, tc.want) {
+					t.Fatal(active)
+				}
+				return nil
+			})
+			p.manual = manual
+			c.continuity = p
+			if _, err := c.handleOptimize(c.ctx, []byte(`{"enabled":true}`)); err != nil {
+				t.Fatal(err)
+			}
+			c.antiCheat.observe(c, time.Now(), []string{"bootstrapper.exe"}, nil)
+			waitAntiCheatStop(t, c.antiCheat)
+			if b.ready.Load() || p.evidence().TrialUntil != 0 || (!manual && (p.evidence().State != "PUBLISH_SUCCEEDED" || edits != 1)) || (manual && edits != 0) {
+				t.Fatal(edits, p.evidence())
+			}
+			if _, err := c.handleOptimize(c.ctx, []byte(`{"enabled":false}`)); err != nil {
+				t.Fatal(err)
+			}
+			if (!manual && edits != 2) || (manual && edits != 0) {
+				t.Fatal(edits)
 			}
 		})
 	}
