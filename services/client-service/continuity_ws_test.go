@@ -38,7 +38,7 @@ func (r *loopbackWSRelay) OpenTCP(ctx context.Context, _ netip.AddrPort) (net.Co
 // Real CONNECT, policy resolution, engine pinning, TLS and WebSocket frames.
 // Only process discovery, capture and the external relay are simulated.
 func TestContinuityWebSocketPause(t *testing.T) {
-	testContinuityWebSocketPause(t, "voice.exe", "example.com", false, false)
+	testContinuityWebSocketPause(t, "voice.exe", "example.com", false, rawConnect)
 }
 
 // Exercise the priority CONNECT path too. The default fixture uses a custom
@@ -48,7 +48,7 @@ func TestPriorityWebSocketPause(t *testing.T) {
 		{"codex.exe", "chatgpt.com"}, {"ChatGPT.exe", "api.openai.com"},
 		{"Discord.exe", "discord.com"}, {"chrome.exe", "gemini.google.com"},
 	} {
-		t.Run(tc.exe, func(t *testing.T) { testContinuityWebSocketPause(t, tc.exe, tc.host, true, false) })
+		t.Run(tc.exe, func(t *testing.T) { testContinuityWebSocketPause(t, tc.exe, tc.host, true, rawConnect) })
 	}
 }
 
@@ -58,16 +58,32 @@ func TestClientScopedProxyPause(t *testing.T) {
 	for _, tc := range []struct{ exe, host string }{
 		{"desktop.exe", "example.com"}, {"voice.exe", "discord.com"}, {"browser.exe", "gemini.google.com"}, {"helper.exe", "chatgpt.com"},
 	} {
-		t.Run(tc.host, func(t *testing.T) { testContinuityWebSocketPause(t, tc.exe, tc.host, tc.host != "example.com", true) })
+		t.Run(tc.host, func(t *testing.T) {
+			testContinuityWebSocketPause(t, tc.exe, tc.host, tc.host != "example.com", explicitProxy)
+		})
 	}
 }
-func testContinuityWebSocketPause(t *testing.T, exe, host string, priority, standard bool) {
+
+type pauseClientMode int
+
+const (
+	rawConnect pauseClientMode = iota
+	explicitProxy
+	childProxy
+)
+
+func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool, mode pauseClientMode) {
+	standard := mode != rawConnect
 	c, b, _ := safeFixture(t, true)
 	accept := func(key string) string {
 		h := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
 		return base64.StdEncoding.EncodeToString(h[:])
 	}
 	origin, roots := youtubeTLSHTTPFixture(t, host, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/child" {
+			w.Write([]byte("fixture-reply"))
+			return
+		}
 		if r.URL.Path == "/reject" {
 			http.Error(w, "fixture", 403)
 			return
@@ -260,6 +276,27 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority, stan
 			t.Fatal("unexpected socket path", err)
 		}
 		plain.CloseIdleConnections()
+	}
+	if mode == childProxy {
+		addr := authorityServerAddress(authorityFixedState(p.Address()).Server)
+		for _, mode := range []string{"unset", "excluded", "proxy"} {
+			runPauseChild(t, mode, addr, host, origin.Certificate().Raw)
+			want := int32(1)
+			if mode == "proxy" {
+				want++
+			}
+			if relay.opens.Load() != want {
+				t.Fatal(mode, "relay opens", relay.opens.Load())
+			}
+		}
+		first(2)
+		c.antiCheat.observe(c, now.Add(time.Second), nil, nil)
+		c.antiCheat.observe(c, now.Add(7*time.Second), nil, nil)
+		if !b.ready.Load() {
+			t.Fatal("no resume")
+		}
+		first(3)
+		return
 	}
 	first(2)
 	second := open("/second", 101)
