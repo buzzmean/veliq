@@ -150,8 +150,11 @@ func (c *Controller) ConfigureContinuity(names []string) {
 		return updateManagedHosts(path, func(data []byte) ([]byte, error) { return removeContinuitySession(data, names) }, flushManagedDNS)
 	}
 	c.continuity = &continuityPilot{names: names, publish: publish, start: func(ctx context.Context, names []string) (*continuitySession, error) {
-		if !c.activationNetworkAllowed() || len(c.relayCandidates(c.gameMeasurementNetwork())) == 0 {
+		if !c.activationNetworkAllowed() {
 			return nil, errContinuityScope
+		}
+		if len(c.relayCandidates(c.gameMeasurementNetwork())) == 0 {
+			return nil, errContinuityNoRelay
 		}
 		return startContinuityListeners(ctx, names, c.continuityEndpoint, continuityTLSBindings())
 	}}

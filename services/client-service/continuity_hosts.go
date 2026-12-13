@@ -116,16 +116,19 @@ func continuityHosts(data []byte, names []string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+var errContinuityNoRelay = errors.New("continuity waiting for relay")
+
 type continuityPilot struct {
-	startFailed bool
-	mu          sync.Mutex
-	names       []string
-	start       func(context.Context, []string) (*continuitySession, error)
-	publish     func([]string) error
-	session     *continuitySession
-	dirty       bool
-	repair      *time.Timer
-	repairDelay time.Duration
+	waitingRelay bool
+	startFailed  bool
+	mu           sync.Mutex
+	names        []string
+	start        func(context.Context, []string) (*continuitySession, error)
+	publish      func([]string) error
+	session      *continuitySession
+	dirty        bool
+	repair       *time.Timer
+	repairDelay  time.Duration
 }
 
 // Even after the last listener has exited a temporary sharing violation
@@ -184,6 +187,34 @@ func (p *continuityPilot) set(ctx context.Context, on bool) (result error) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.setLocked(ctx, on)
+}
+
+// Called by the existing one-second maintenance loop. Only resume a requested
+// start that had no relay. Never retry ownership, hosts or listener failures.
+func (c *Controller) retryContinuityRelay() {
+	p := c.continuity
+	if p == nil || !p.mu.TryLock() {
+		return
+	}
+	defer p.mu.Unlock()
+	if !p.waitingRelay || p.session != nil || p.dirty || c.ctx.Err() != nil ||
+		c.activation.stopAutomatic.Load() || !c.activationNetworkAllowed() {
+		return
+	}
+	c.mu.Lock()
+	enabled := c.enabled
+	c.mu.Unlock()
+	if !enabled {
+		return
+	}
+	if err := p.setLocked(c.ctx, true); err != nil && !errors.Is(err, errContinuityNoRelay) {
+		c.ObserveDiagnosticError("CONTINUITY_START", err)
+	}
+}
+
+func (p *continuityPilot) setLocked(ctx context.Context, on bool) (result error) {
+	p.waitingRelay = false
 	defer func() { p.startFailed = on && result != nil }()
 	if !on {
 		return p.stopLocked(ctx)
@@ -205,6 +236,7 @@ func (p *continuityPilot) set(ctx context.Context, on bool) (result error) {
 	}
 	s, err := p.start(ctx, p.names)
 	if err != nil {
+		p.waitingRelay = errors.Is(err, errContinuityNoRelay)
 		return err
 	}
 	for i, host := range p.names {

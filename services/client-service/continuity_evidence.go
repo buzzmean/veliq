@@ -75,6 +75,8 @@ func (p *continuityPilot) evidence() *pilotView {
 	switch {
 	case p.dirty && p.session == nil:
 		return &pilotView{State: "CLEANUP_PENDING"}
+	case p.waitingRelay:
+		return &pilotView{State: "WAITING_FOR_RELAY"}
 	case p.startFailed:
 		return &pilotView{State: "CONTINUITY_START_FAILED"}
 	case p.session == nil:

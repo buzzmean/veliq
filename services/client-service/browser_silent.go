@@ -269,6 +269,7 @@ func (c *Controller) reapplySilentLocked(edge bool) (err error) {
 func (c *Controller) RetrySilentBrowserPolicies() {
 	if c.emergencyStopped.Load() {return}
 	c.RetryBrowserAuthority()
+	c.retryContinuityRelay()
 	c.retireDisabledBrowserListeners(time.Now(), 3*time.Minute)
 	if !c.browser.readiness.enforced.Load() && !c.activationNetworkAllowed() {
 		_ = c.CleanupPreactivationBrowserPolicies()

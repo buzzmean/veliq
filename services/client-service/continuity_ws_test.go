@@ -21,6 +21,7 @@ import (
 	"net/http/httptrace"
 	"net/netip"
 	"net/url"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -75,7 +76,19 @@ const (
 	nativeTLS
 	nativeTLSReuse
 	nativeTLSFailover
+	nativeTLSLateRelay
 )
+
+// The exact loopback port is only used on an isolated test host. The name
+// publication is private to the fixture and never changes the machine resolver.
+func TestContinuityWebSocketLateRelay(t *testing.T) {
+	if os.Getenv("VELIQ_TEST_PRIVATE_CHILD") != "1" {
+		t.Skip("requires isolated loopback port 443")
+	}
+	for _, tc := range []struct{ exe, host string }{{"codex.exe", "chatgpt.com"}, {"codex.exe", "api.openai.com"}, {"Discord.exe", "discord.com"}} {
+		t.Run(tc.host, func(t *testing.T) { testContinuityWebSocketPause(t, tc.exe, tc.host, true, nativeTLSLateRelay) })
+	}
+}
 
 func TestContinuityRelayFailover(t *testing.T) {
 	testContinuityWebSocketPause(t, "generic.exe", "discord.com", true, nativeTLSFailover)
@@ -96,7 +109,7 @@ func TestNativeTLSReuseAfter403(t *testing.T) {
 func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool, mode pauseClientMode) {
 	standard := mode != rawConnect
 	reuse := mode == nativeTLSReuse
-	native := mode == nativeTLS || reuse || mode == nativeTLSFailover
+	native := mode == nativeTLS || reuse || mode == nativeTLSFailover || mode == nativeTLSLateRelay
 	c, b, _ := safeFixture(t, true)
 	accept := func(key string) string {
 		h := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
@@ -231,28 +244,65 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool,
 			return plan, err
 		}
 		a.open = c.openPriorityProxy
-		ln, err := net.Listen("tcp4", "127.0.0.1:0")
-		must(err)
-		life, closeLife := context.WithCancel(c.ctx)
-		done := make(chan error, 1)
-		go func() { done <- a.serve(life, ln) }()
-		t.Cleanup(func() {
-			closeLife()
-			if err := <-done; err != nil {
-				t.Error(err)
+		if mode == nativeTLSLateRelay {
+			var published atomic.Bool
+			ready := false
+			pilot := &continuityPilot{names: []string{host}, publish: func(names []string) error {
+				published.Store(len(names) == 1 && names[0] == host)
+				return nil
+			}, start: func(ctx context.Context, names []string) (*continuitySession, error) {
+				if !ready {
+					return nil, errContinuityNoRelay
+				}
+				return startContinuityListeners(ctx, names, func(string) (*continuityTLS, error) { return a, nil }, continuityTLSBindings())
+			}}
+			c.continuity = pilot
+			if err := pilot.set(c.ctx, true); !errors.Is(err, errContinuityNoRelay) || published.Load() {
+				t.Fatal("premature publication")
 			}
-		})
-		dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if addr != host+":443" {
-				return nil, bypass
+			ready = true
+			c.RetrySilentBrowserPolicies()
+			if !published.Load() || pilot.evidence().State != "PUBLISH_SUCCEEDED" {
+				t.Fatal("not published after relay became ready")
 			}
-			ips, err := c.BrowserResolver.LookupNetIP(ctx, "ip4", host)
-			if err != nil || len(ips) != 1 || !ips[0].IsLoopback() {
-				return nil, bypass
+			observation = pilot.session.observations[0]
+			loop := continuityAddress(0)
+			c.BrowserResolver = proxyAddressResolver(t, loop.As4())
+			dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if !published.Load() || addr != host+":443" {
+					return nil, bypass
+				}
+				return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "tcp4", netip.AddrPortFrom(loop, 443).String())
 			}
-			// Only the port differs from production so tests need no privileged bind.
-			dest := netip.AddrPortFrom(ips[0].Unmap(), ln.Addr().(*net.TCPAddr).AddrPort().Port())
-			return (&net.Dialer{}).DialContext(ctx, network, dest.String())
+			t.Cleanup(func() {
+				if pilot.set(c.ctx, false) != nil || published.Load() {
+					t.Error("name cleanup failed")
+				}
+			})
+		} else {
+			ln, err := net.Listen("tcp4", "127.0.0.1:0")
+			must(err)
+			life, closeLife := context.WithCancel(c.ctx)
+			done := make(chan error, 1)
+			go func() { done <- a.serve(life, ln) }()
+			t.Cleanup(func() {
+				closeLife()
+				if err := <-done; err != nil {
+					t.Error(err)
+				}
+			})
+			dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if addr != host+":443" {
+					return nil, bypass
+				}
+				ips, err := c.BrowserResolver.LookupNetIP(ctx, "ip4", host)
+				if err != nil || len(ips) != 1 || !ips[0].IsLoopback() {
+					return nil, bypass
+				}
+				// Only the port differs from production so tests need no privileged bind.
+				dest := netip.AddrPortFrom(ips[0].Unmap(), ln.Addr().(*net.TCPAddr).AddrPort().Port())
+				return (&net.Dialer{}).DialContext(ctx, network, dest.String())
+			}
 		}
 	}
 	transport := &http.Transport{DialContext: dial, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
