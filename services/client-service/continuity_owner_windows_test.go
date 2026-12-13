@@ -83,3 +83,14 @@ func TestContinuityWindowsChildOwner(t *testing.T) {
 		})
 	}
 }
+
+func fixtureIdentity(t *testing.T, c *Controller, _ *continuityTLS, _ uint32) {
+	self, err := wp.NewDiscovery().Lookup(uint32(os.Getpid()))
+	if err != nil {
+		t.Fatal("fixture identity unavailable")
+	}
+	c.BrowserOwnerSID, err = wp.ProcessUserSID(self)
+	if err != nil {
+		t.Fatal("fixture owner unavailable")
+	}
+}

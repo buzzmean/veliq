@@ -67,6 +67,9 @@ func runPauseChild(t *testing.T, mode string, listener *browserproxy.Server, hos
 func persistentChild(t *testing.T, listener *browserproxy.Server, host string, cert []byte) (func(string), uint32) {
 	t.Helper()
 	cmd := childCommand(t, "persistent", listener, host, cert)
+	return startPhaseChild(t, cmd)
+}
+func startPhaseChild(t *testing.T, cmd *exec.Cmd) (func(string), uint32) {
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -128,35 +131,35 @@ func TestPauseChildHelper(t *testing.T) {
 		}}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 3 * time.Second}
-	if mode == "persistent" {
-		input := bufio.NewScanner(os.Stdin)
-		var previous net.Conn
-		for _, phase := range []string{"before", "during", "reconnect", "after"} {
-			if !input.Scan() || input.Text() != phase {
-				t.Fatal("phase mismatch")
+	if mode == "private-dns" {
+		tr.Proxy = nil
+		if os.Getenv("HTTPS_PROXY") != "" {
+			t.Fatal("unexpected proxy")
+		}
+		tr.DialContext = privateClientDial(addr, host)
+		in := bufio.NewScanner(os.Stdin)
+		checkMiss := func(phase string) {
+			if !in.Scan() || in.Text() != phase {
+				t.Fatal("missing boundary")
 			}
-			if phase == "reconnect" {
-				tr.CloseIdleConnections()
+			tr.CloseIdleConnections()
+			res, e := client.Get("https://" + host + "/child")
+			if res != nil {
+				res.Body.Close()
 			}
-			var got httptrace.GotConnInfo
-			ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { got = info }})
-			req, err := http.NewRequestWithContext(ctx, "GET", "https://"+host+"/child", nil)
-			if err != nil {
-				t.Fatal(err)
+			if !errors.Is(e, errNoPrivateAnswer) {
+				t.Fatal("expected unavailable address")
 			}
-			res, err := client.Do(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			data, err := io.ReadAll(io.LimitReader(res.Body, 64))
-			res.Body.Close()
-			reuse := phase == "during" || phase == "after"
-			if err != nil || res.StatusCode != 200 || string(data) != "fixture-reply" || got.Conn == nil || got.Reused != reuse || (got.Conn == previous) != reuse {
-				t.Fatal("unexpected response or connection", phase)
-			}
-			previous = got.Conn
 			fmt.Println("ok", phase)
 		}
+		checkMiss("unpublished")
+		exchangePhases(t, client, tr, host, in)
+		checkMiss("withdrawn")
+		return
+	}
+	if mode == "persistent" {
+		input := bufio.NewScanner(os.Stdin)
+		exchangePhases(t, client, tr, host, input)
 		return
 	}
 	res, err := client.Get("https://" + host + "/child")
@@ -175,5 +178,35 @@ func TestPauseChildHelper(t *testing.T) {
 	data, err := io.ReadAll(io.LimitReader(res.Body, 64))
 	if err != nil || res.StatusCode != 200 || string(data) != "fixture-reply" {
 		t.Fatal("missing end-to-end response", err)
+	}
+}
+
+func exchangePhases(t *testing.T, client *http.Client, tr *http.Transport, host string, input *bufio.Scanner) {
+	var previous net.Conn
+	for _, phase := range []string{"before", "during", "reconnect", "after"} {
+		if !input.Scan() || input.Text() != phase {
+			t.Fatal("phase mismatch")
+		}
+		if phase == "reconnect" {
+			tr.CloseIdleConnections()
+		}
+		var got httptrace.GotConnInfo
+		ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { got = info }})
+		req, err := http.NewRequestWithContext(ctx, "GET", "https://"+host+"/child", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(io.LimitReader(res.Body, 64))
+		res.Body.Close()
+		reuse := phase == "during" || phase == "after"
+		if err != nil || res.StatusCode != 200 || string(data) != "fixture-reply" || got.Conn == nil || got.Reused != reuse || (got.Conn == previous) != reuse {
+			t.Fatal("unexpected response or connection", phase)
+		}
+		previous = got.Conn
+		fmt.Println("ok", phase)
 	}
 }
