@@ -133,6 +133,30 @@ public sealed class BrowserStartupTests
         Assert.All(vm.BrowserStartup!.Browsers, r => Assert.Equal("NOT_INSTALLED", r.State));
     }
 
+    static void CheckBrowser(System.Diagnostics.Process process, string browser, string stage)
+    {
+        process.Refresh();
+        if (process.HasExited)
+            throw new InvalidOperationException($"{browser} {stage} exit=0x{process.ExitCode:X8}");
+    }
+
+    static async Task WaitForBrowser(System.Diagnostics.Process process, string browser, string directory)
+    {
+        // Chromium writes this file only after binding the requested ephemeral port.
+        // Never open the endpoint or read the debugging URL.
+        var marker = new FileInfo(Path.Combine(directory, "DevToolsActivePort"));
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        while (elapsed.Elapsed < TimeSpan.FromSeconds(15))
+        {
+            CheckBrowser(process, browser, "before-ready");
+            marker.Refresh();
+            if (marker.Exists && marker.Length > 0) return;
+            await Task.Delay(100);
+        }
+        CheckBrowser(process, browser, "ready-timeout");
+        throw new TimeoutException($"{browser} ready-marker-missing");
+    }
+
     [Fact]
     public async Task WindowsAlreadyRunningChromeAndEdgeKeepPidAndCreationTimeDuringRegistration()
     {
@@ -142,21 +166,23 @@ public sealed class BrowserStartupTests
         Assert.Equal(2, installed.Length);
         var directory = Path.Combine(Path.GetTempPath(), "veliq-existing-browsers-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
-        var processes = new List<(System.Diagnostics.Process Process, int Pid, DateTime Created)>();
+        var processes = new List<(System.Diagnostics.Process Process, string Browser, int Pid, DateTime Created)>();
         try
         {
             foreach (var browser in installed)
             {
+                var profile = Directory.CreateDirectory(Path.Combine(directory, browser.Id)).FullName;
                 var start = new System.Diagnostics.ProcessStartInfo(browser.ExePath) { UseShellExecute = false };
-                foreach (var argument in new[] { "--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--remote-debugging-port=0", "--user-data-dir=" + Path.Combine(directory, browser.Id), "about:blank" }) start.ArgumentList.Add(argument);
+                foreach (var argument in new[] { "--headless", "--no-first-run", "--disable-sync", "--disable-component-update", "--no-default-browser-check", "--disable-background-networking", "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank" }) start.ArgumentList.Add(argument);
                 var process = System.Diagnostics.Process.Start(start)!;
-                processes.Add((process, process.Id, process.StartTime));
+                processes.Add((process, browser.Id, process.Id, default));
+                await WaitForBrowser(process, browser.Id, profile);
+                processes[^1] = (process, browser.Id, process.Id, process.StartTime);
             }
-            await Task.Delay(1500);
-            Assert.All(processes, p => Assert.False(p.Process.HasExited));
+            Assert.All(processes, p => CheckBrowser(p.Process, p.Browser, "before-registration"));
             var service = new Service(); var vm = new DesktopViewModel(service);
             await vm.RefreshAsync(); await vm.EnsureStartupBrowserProfilesAsync(installed);
-            Assert.All(processes, p => { p.Process.Refresh(); Assert.False(p.Process.HasExited); Assert.Equal(p.Pid, p.Process.Id); Assert.Equal(p.Created, p.Process.StartTime); });
+            Assert.All(processes, p => { CheckBrowser(p.Process, p.Browser, "after-registration"); Assert.Equal(p.Pid, p.Process.Id); Assert.Equal(p.Created, p.Process.StartTime); });
             Assert.Equal(2, service.Inner.State.Profiles.Length);
         }
         finally
