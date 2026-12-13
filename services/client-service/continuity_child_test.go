@@ -1,14 +1,18 @@
 package clientservice
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"github.com/buzzmean/veliq/core/browserproxy"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"os/exec"
 	"testing"
@@ -28,25 +32,70 @@ func TestPauseChildProcess(t *testing.T) {
 	}
 }
 
-func runPauseChild(t *testing.T, mode, addr, host string, cert []byte) {
+func childCommand(t *testing.T, mode string, listener *browserproxy.Server, host string, cert []byte) *exec.Cmd {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestPauseChildHelper$")
+	addr := listener.Address()
 	cmd.Env = []string{"VELIQ_TEST_MODE=" + mode, "VELIQ_TEST_ADDR=" + addr, "VELIQ_TEST_HOST=" + host, "VELIQ_TEST_CERT=" + base64.StdEncoding.EncodeToString(cert), "GORACE=atexit_sleep_ms=0"}
 	if mode != "unset" {
-		cmd.Env = append(cmd.Env, "HTTPS_PROXY=http://"+addr)
+		cmd.Env, err = continuityEnvironment(listener, cmd.Env)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	if mode == "excluded" {
 		cmd.Env = append(cmd.Env, "NO_PROXY="+host)
 	}
+	return cmd
+}
+
+func runPauseChild(t *testing.T, mode string, listener *browserproxy.Server, host string, cert []byte) {
+	cmd := childCommand(t, mode, listener, host, cert)
 	if out, e := cmd.CombinedOutput(); e != nil {
 		t.Fatalf("%s: %v %s", mode, e, out)
 	}
+}
+
+// The parent controls only the phase. The child sees one environment at
+// startup and has no access to the capture state or service internals.
+func persistentChild(t *testing.T, listener *browserproxy.Server, host string, cert []byte) (func(string), uint32) {
+	t.Helper()
+	cmd := childCommand(t, "persistent", listener, host, cert)
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewScanner(output)
+	t.Cleanup(func() {
+		input.Close()
+		for reader.Scan() {
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Error("persistent child", err)
+		}
+	})
+	return func(phase string) {
+		t.Helper()
+		if _, err := fmt.Fprintln(input, phase); err != nil {
+			t.Fatal(err)
+		}
+		if !reader.Scan() || reader.Text() != "ok "+phase {
+			t.Fatalf("missing child response at %s", phase)
+		}
+	}, uint32(cmd.Process.Pid)
 }
 
 func TestPauseChildHelper(t *testing.T) {
@@ -79,6 +128,37 @@ func TestPauseChildHelper(t *testing.T) {
 		}}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 3 * time.Second}
+	if mode == "persistent" {
+		input := bufio.NewScanner(os.Stdin)
+		var previous net.Conn
+		for _, phase := range []string{"before", "during", "reconnect", "after"} {
+			if !input.Scan() || input.Text() != phase {
+				t.Fatal("phase mismatch")
+			}
+			if phase == "reconnect" {
+				tr.CloseIdleConnections()
+			}
+			var got httptrace.GotConnInfo
+			ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { got = info }})
+			req, err := http.NewRequestWithContext(ctx, "GET", "https://"+host+"/child", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(io.LimitReader(res.Body, 64))
+			res.Body.Close()
+			reuse := phase == "during" || phase == "after"
+			if err != nil || res.StatusCode != 200 || string(data) != "fixture-reply" || got.Conn == nil || got.Reused != reuse || (got.Conn == previous) != reuse {
+				t.Fatal("unexpected response or connection", phase)
+			}
+			previous = got.Conn
+			fmt.Println("ok", phase)
+		}
+		return
+	}
 	res, err := client.Get("https://" + host + "/child")
 	if res != nil {
 		defer res.Body.Close()

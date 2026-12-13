@@ -353,6 +353,11 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool,
 	}
 	first := open("/first", 101)
 	first(1)
+	var phase func(string)
+	if mode == childProxy {
+		phase, _ = persistentChild(t, p, host, origin.Certificate().Raw)
+		phase("before")
+	}
 	now := time.Now()
 	c.antiCheat.observe(c, now, []string{"bootstrapper.exe"}, nil)
 	waitAntiCheatStop(t, c.antiCheat)
@@ -369,10 +374,16 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool,
 		plain.CloseIdleConnections()
 	}
 	if mode == childProxy {
-		addr := authorityServerAddress(authorityFixedState(p.Address()).Server)
+		phase("during")
+		phase("reconnect")
+		for _, entry := range []string{"http_proxy=existing", "HTTPS_PROXY=", "All_Proxy=existing", "no_proxy=example.com"} {
+			if out, err := continuityEnvironment(p, []string{entry}); !errors.Is(err, errChildProxyConflict) || out != nil {
+				t.Fatal("proxy conflict not rejected")
+			}
+		}
 		for _, mode := range []string{"unset", "excluded", "proxy"} {
-			runPauseChild(t, mode, addr, host, origin.Certificate().Raw)
-			want := int32(1)
+			runPauseChild(t, mode, p, host, origin.Certificate().Raw)
+			want := int32(3)
 			if mode == "proxy" {
 				want++
 			}
@@ -387,6 +398,10 @@ func testContinuityWebSocketPause(t *testing.T, exe, host string, priority bool,
 			t.Fatal("no resume")
 		}
 		first(3)
+		phase("after")
+		if relay.opens.Load() != 4 {
+			t.Fatal("unexpected reconnect after resume")
+		}
 		return
 	}
 	first(2)
