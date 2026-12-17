@@ -21,8 +21,8 @@ public sealed partial class DesktopViewModel
                     "PROCESS_LIST_UNAVAILABLE" => "Не удалось проверить запущенные приложения",
                     _ when !string.IsNullOrEmpty(ac.Error) => "Ошибка режима совместимости",
                     _ when ac.Active && ac.CaptureSuspended && !ac.DriverUnloaded => "Остановка захвата пока не подтверждена",
-                    _ when ac.Active && ac.CaptureSuspended && s.OwnerProxyReady => "Захват трафика приостановлен. Прокси доступен",
-                    _ when ac.Active && ac.CaptureSuspended => "Захват трафика приостановлен. Готовность прокси не подтверждена",
+                    _ when ac.Active && ac.CaptureSuspended && s.ContinuityReady => "Захват трафика приостановлен. Для части сервисов доступен отдельный канал",
+                    _ when ac.Active && ac.CaptureSuspended => "Захват трафика приостановлен. Доступность сервисов пока не подтверждена",
                     _ when ac.Active => "Совместимость с античитом",
                     _ => null
                 };

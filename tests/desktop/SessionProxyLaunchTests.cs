@@ -26,7 +26,12 @@ public sealed class SessionProxyLaunchTests
         authority.Reason = "";
         authority.SystemProxyApplied = false;
         Assert.Equal(0, SessionProxyLaunch.PrimaryPort(native));
-        authority.SystemProxyApplied = true;
+        authority.LocalListenerReady = true;
+        authority.State = "LOCAL_LISTENER_UPTAKE_PENDING";
+        Assert.Equal(12345, SessionProxyLaunch.PrimaryPort(native));
+        authority.Reason = "UNVERIFIED";
+        Assert.Equal(0, SessionProxyLaunch.PrimaryPort(native));
+        authority.Reason = "";
         authority.Listeners = [..authority.Listeners, ..authority.Listeners];
         Assert.Equal(0, SessionProxyLaunch.PrimaryPort(native));
         authority.Listeners = [];

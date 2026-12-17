@@ -68,7 +68,7 @@ type Snapshot struct {
 	VoicePacketsRecovered *uint64                          `json:"voice_packets_recovered,omitempty"`
 	UDPSessionsResumed    *uint64                          `json:"udp_sessions_resumed,omitempty"`
 	LocalQoS              *routing.QoSStatus               `json:"local_qos,omitempty"`
-	OwnerProxyReady       bool                             `json:"owner_proxy_ready,omitempty"`
+	ContinuityReady       bool                             `json:"continuity_ready,omitempty"`
 	CaptureActive         bool                             `json:"capture_active"`
 	CapturePermitted      bool                             `json:"capture_permitted"`
 	CaptureBlockedReason  string                           `json:"capture_blocked_reason,omitempty"`
@@ -849,7 +849,8 @@ func (c *Controller) Snapshot() Snapshot {
 		rx += brx
 		tx += btx
 	}
-	snapshot := Snapshot{CaptureActive: backend.Ready, CapturePermitted: c.activationNetworkAllowed(), HotAttach: c.hotAttachStatus(), Version: currentReleaseVersion(), Build: buildStamp(), Connected: (c.Demo || backend.Ready) && (controlPlaneURL == "" || c.relayConnected()), Optimizing: enabled && (c.Demo || backend.Ready), Demo: c.Demo, Backend: backend, Primary: selection.Primary, Secondary: selection.Secondary, Tertiary: selection.Tertiary, Routes: views, Profiles: c.Profiles.List(), RXBytes: rx, TXBytes: tx, History: history, Flows: flows, Settings: settings, ControlPlane: controlPlaneURL, ActiveApps: apps}
+	relayReady := c.relayConnected()
+	snapshot := Snapshot{CaptureActive: backend.Ready, CapturePermitted: c.activationNetworkAllowed(), HotAttach: c.hotAttachStatus(), Version: currentReleaseVersion(), Build: buildStamp(), Connected: (c.Demo || backend.Ready) && (controlPlaneURL == "" || relayReady), Optimizing: enabled && (c.Demo || backend.Ready), Demo: c.Demo, Backend: backend, Primary: selection.Primary, Secondary: selection.Secondary, Tertiary: selection.Tertiary, Routes: views, Profiles: c.Profiles.List(), RXBytes: rx, TXBytes: tx, History: history, Flows: flows, Settings: settings, ControlPlane: controlPlaneURL, ActiveApps: apps}
 	snapshot.AutoUpdater = silentUpdateStatus{State: "not_started", CurrentVersion: currentReleaseVersion()}
 	snapshot.Warzone = c.warzone.status()
 	if u := c.updater.Load(); u != nil && u.silent != nil {
@@ -861,8 +862,8 @@ func (c *Controller) Snapshot() Snapshot {
 		snapshot.AntiCheat = c.antiCheat.view.Load()
 		if snapshot.AntiCheat.Suspended && snapshot.CapturePermitted {
 			snapshot.Optimizing = enabled
-			snapshot.OwnerProxyReady = enabled && c.localListenerReady(time.Now())
-			snapshot.Connected = controlPlaneURL == "" || c.relayConnected()
+			snapshot.ContinuityReady = enabled && relayReady && c.continuity.routingReady()
+			snapshot.Connected = controlPlaneURL == "" || relayReady
 			snapshot.CaptureBlockedReason = "SUSPENDED_BY_ANTICHEAT"
 		}
 	}
@@ -891,7 +892,7 @@ func (c *Controller) Snapshot() Snapshot {
 	}
 	snapshot.ServicePID = uint32(os.Getpid())
 	snapshot.ActiveAppExecutables = executables
-	snapshot.RelayConnected = c.relayConnected()
+	snapshot.RelayConnected = relayReady
 	snapshot.ConnectionReason = c.connectionReason(snapshot)
 	snapshot.BrowserPolicy = c.browserPolicyHealth()
 	// Keep mandatory profile/quality fields; shorten display history to the IPC frame.

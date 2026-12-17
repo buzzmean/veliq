@@ -146,3 +146,12 @@ func (w slotWriter) Write(b []byte) (int, error) {
 	w.total.Add(uint64(n))
 	return n, err
 }
+
+// An open loopback socket alone cannot sustain a paused application.
+func (p *continuityPilot) routingReady() bool {
+	if p == nil || !p.mu.TryLock() {
+		return false
+	}
+	defer p.mu.Unlock()
+	return !p.closed && !p.waitingRelay && !p.startFailed && p.session != nil && p.session.ctx != nil && p.session.ctx.Err() == nil && p.dirty
+}

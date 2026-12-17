@@ -29,7 +29,10 @@ public sealed class BrowserAuthorityStatus
     public string Reason { get; set; } = "";
     public BrowserListenerStatus[] Listeners { get; set; } = [];
     public string State { get; set; } = "";
-    public bool SystemProxyApplied { get; set; }
+    public bool SystemProxyApplied { get; set; } // pre-migration service
+    public bool LocalListenerReady { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool EndpointAvailable => LocalListenerReady || SystemProxyApplied;
     public int SafeFallbackRequests { get; set; }
     public BrowserAuthorityProof[] Profiles { get; set; } = [];
 }

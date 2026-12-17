@@ -1,7 +1,5 @@
 package clientservice
 
-import "time"
-
 // Hidden windows need neither the flow table nor a browser preparation pass.
 func (c *Controller) trayStatus() string {
 	c.mu.Lock()
@@ -11,7 +9,7 @@ func (c *Controller) trayStatus() string {
 		return "off"
 	}
 	if c.antiCheat != nil && c.antiCheat.view.Load().Suspended {
-		if c.activationNetworkAllowed() && c.localListenerReady(time.Now()) {
+		if c.activationNetworkAllowed() && c.continuity.routingReady() && c.relayConnected() {
 			return "partial"
 		}
 		return "paused"

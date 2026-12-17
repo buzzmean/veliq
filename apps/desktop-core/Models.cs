@@ -124,7 +124,7 @@ public sealed class Snapshot
     public ulong? FailoverCount { get; set; }
     public ulong? UdpSessionsResumed { get; set; }
     public LocalQosView? LocalQos { get; set; }
-    public bool OwnerProxyReady {get;set;}
+    public bool ContinuityReady {get;set;}
     public AntiCheatView? AnticheatSafeMode { get; set; }
  public BrowserPolicyView BrowserPolicy {get;set;}=new();
  public uint ServicePid {get;set;}

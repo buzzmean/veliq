@@ -194,3 +194,33 @@ func TestContinuityRetainedCounts(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestTrayStatusPauseNeedsBothChannelAndRelay(t *testing.T) {
+	c, b, _ := safeFixture(t, true)
+	b.ready.Store(false)
+	c.antiCheat.publish(AntiCheatStatus{Active: true, Suspended: true})
+	relay := true
+	c.browser.readiness.relay = func() bool { return relay }
+	check := func(want string) {
+		t.Helper()
+		if got := c.trayStatus(); got != want || c.Snapshot().ContinuityReady != (want == "partial") {
+			t.Fatal("tray and snapshot disagree", got, want)
+		}
+	}
+	check("paused")
+	ctx, cancel := context.WithCancel(c.ctx)
+	defer cancel()
+	c.continuity = &continuityPilot{session: &continuitySession{ctx: ctx, cancel: cancel}}
+	defer func() { c.continuity = nil }()
+	check("paused")
+	c.continuity.dirty = true
+	check("partial")
+	relay = false
+	check("paused")
+	relay = true
+	c.continuity.waitingRelay = true
+	check("paused")
+	c.continuity.waitingRelay = false
+	cancel()
+	check("paused")
+}

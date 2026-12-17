@@ -15,8 +15,8 @@ public static class SessionProxyLaunch
 
     public static int PrimaryPort(NativeBrowserStatus? native)
     {
-        if (native is not { Optimizing: true, AuthorityTransport: { SystemProxyApplied: true,
-            Reason: "", State: "AUTHORITY_PROXY_APPLIED_UPTAKE_PENDING" or "AUTHORITY_REQUEST_OBSERVED",
+        if (native is not { Optimizing: true, AuthorityTransport: { EndpointAvailable: true,
+            Reason: "", State: "LOCAL_LISTENER_UPTAKE_PENDING" or "AUTHORITY_PROXY_APPLIED_UPTAKE_PENDING" or "AUTHORITY_REQUEST_OBSERVED",
             Listeners: { } listeners } }) return 0;
         var primary = listeners.Where(x => x?.Role == "primary").Take(2).ToArray();
         if (primary is not [{ Listening: true, Error: "", Address: { } address }] ||

@@ -22,11 +22,11 @@ public sealed class HealthSummaryTests {
  }
 
  [Theory]
- [InlineData(true,"Частично работает","прокси доступен")]
+ [InlineData(true,"Частично работает","доступен отдельный канал")]
  [InlineData(false,"Захват на паузе","не подтверждена")]
- public void CapturePauseIsNotAServiceFailure(bool proxy,string label,string detail){
+ public void CapturePauseIsNotAServiceFailure(bool channel,string label,string detail){
   var vm=new DesktopViewModel(new Down());
-  var s=new Snapshot{Optimizing=true,Connected=true,OwnerProxyReady=proxy,AnticheatSafeMode=new(true,"fixture",true,null,true)};
+  var s=new Snapshot{Optimizing=true,Connected=true,ContinuityReady=channel,AnticheatSafeMode=new(true,"fixture",true,null,true)};
   vm.Apply(s);
   Assert.Equal(label,vm.OptimizationStatus);
   Assert.Equal(HealthLevel.Warning,vm.Health[1].Level);

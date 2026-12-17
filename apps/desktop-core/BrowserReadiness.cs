@@ -37,7 +37,7 @@ public sealed partial class DesktopViewModel
             var closed = installed.Length > 0 && installed.All(a => a.ProcessStatus == Text.Get("NotRunning"));
             var authority = native?.AuthorityTransport;
             var observed = native is { CaptureReady: true, Optimizing: true, State: "AUTHORITY_REQUEST_OBSERVED" }
-                && authority?.SystemProxyApplied == true && (authority.Profiles ?? []).Any(proof => proof.Requests > 0 && proof.Exchanges > 0
+                && authority is { EndpointAvailable: true, Reason: "" } && (authority.Profiles ?? []).Any(proof => proof.Requests > 0 && proof.Exchanges > 0
                     && apps.Any(app => app.Profile.Id == proof.ProfileId && NativeBrowser(app.Profile)));
 
             if (closed)
