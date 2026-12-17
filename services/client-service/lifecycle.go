@@ -35,8 +35,7 @@ func CleanupInactive(m Manifest) error {
 	return errors.Join(
 		recoveryError(recoveryPolicy, c.CleanupOwnedBrowserPolicies()),
 		recoveryError(recoveryProxy, c.RestoreOwnerBrowserProxy()),
-		recoveryError(recoveryHosts, ResetWarzoneHosts()),
-		recoveryError(recoveryHosts, ResetContinuityHosts()),
+		recoveryError(recoveryHosts, cleanupManagedHosts(m)),
 	)
 }
 

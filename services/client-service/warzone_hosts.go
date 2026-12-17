@@ -9,6 +9,16 @@ import (
 const warzoneBegin = "# BEGIN VELIQ WARZONE"
 const warzoneEnd = "# END VELIQ WARZONE"
 
+func warzoneBlock(nl string) []byte {
+	var block bytes.Buffer
+	block.WriteString(warzoneBegin + nl)
+	for _, host := range warzoneDomains {
+		block.WriteString("127.0.0.2 " + host + nl)
+	}
+	block.WriteString(warzoneEnd + nl)
+	return block.Bytes()
+}
+
 // Keep every byte outside our block, including BOM, mixed newlines and a
 // missing final newline. Prepending the block makes removal reversible.
 func warzoneHosts(data []byte, on bool) ([]byte, error) {
@@ -20,6 +30,7 @@ func warzoneHosts(data []byte, on bool) ([]byte, error) {
 	pending := body
 	var kept bytes.Buffer
 	inside, found := false, false
+	var block []byte
 	for len(pending) > 0 {
 		n := bytes.IndexByte(pending, '\n') + 1
 		if n == 0 {
@@ -34,23 +45,18 @@ func warzoneHosts(data []byte, on bool) ([]byte, error) {
 				return nil, errors.New("ambiguous Warzone hosts markers")
 			}
 			inside, found = true, true
+			block = body[len(body)-len(pending)-len(line):]
 		case warzoneEnd:
 			if !inside {
 				return nil, errors.New("unmatched Warzone hosts marker")
 			}
+			current := block[:len(block)-len(pending)]
+			if !bytes.Equal(current, warzoneBlock("\r\n")) && !bytes.Equal(current, warzoneBlock("\n")) {
+				return nil, errors.New("unconfirmed Warzone hosts block")
+			}
 			inside = false
 		default:
 			if inside {
-				allowed := false
-				for _, host := range warzoneDomains {
-					if value == "127.0.0.2 "+host {
-						allowed = true
-						break
-					}
-				}
-				if !allowed {
-					return nil, errors.New("unrecognized line in Warzone hosts block")
-				}
 				continue
 			}
 			if on {
@@ -76,11 +82,7 @@ func warzoneHosts(data []byte, on bool) ([]byte, error) {
 		if bytes.Contains(body, []byte("\n")) && !bytes.Contains(body, []byte("\r\n")) {
 			nl = "\n"
 		}
-		result.WriteString(warzoneBegin + nl)
-		for _, host := range warzoneDomains {
-			result.WriteString("127.0.0.2 " + host + nl)
-		}
-		result.WriteString(warzoneEnd + nl)
+		result.Write(warzoneBlock(nl))
 	}
 	result.Write(kept.Bytes())
 	return result.Bytes(), nil

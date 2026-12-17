@@ -3,7 +3,6 @@
 package clientservice
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -34,10 +33,21 @@ func updateWarzoneHosts(path string, on bool, flush func() error) error {
 	return updateManagedHosts(path, func(data []byte) ([]byte, error) { return warzoneHosts(data, on) }, flush)
 }
 func updateManagedHosts(path string, edit func([]byte) ([]byte, error), flush func() error) error {
+	return updateManagedHostsFor("", path, edit, flush)
+}
+
+func updateManagedHostsFor(dir, path string, edit func([]byte) ([]byte, error), flush func() error) error {
 	warzoneHostsMu.Lock()
 	defer warzoneHostsMu.Unlock()
+	if dir != "" {
+		unlock, err := lockMaintenance(`Global\VELIQ.ManagedHosts.v1`)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
 	for attempt := 0; ; attempt++ {
-		err := replaceManagedHosts(path, edit, flush)
+		err := replaceManagedHosts(dir, path, edit, flush)
 		if err == nil {
 			return nil
 		}
@@ -51,7 +61,7 @@ func updateManagedHosts(path string, edit func([]byte) ([]byte, error), flush fu
 }
 
 // Каждая попытка заново читает файл и закрывает все дескрипторы до повтора.
-func replaceManagedHosts(path string, edit func([]byte) ([]byte, error), flush func() error) error {
+func replaceManagedHosts(dir, path string, edit func([]byte) ([]byte, error), flush func() error) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
@@ -90,7 +100,11 @@ func replaceManagedHosts(path string, edit func([]byte) ([]byte, error), flush f
 	if err != nil {
 		return err
 	}
-	return pendingHostsFlush.commit(path, original, next, func() error {
+	var journal hostsFlushJournal
+	if dir != "" {
+		journal = newHostsFlushJournal(dir, path, security.text)
+	}
+	err = pendingHostsFlush.publish(journal, path, original, next, func() error {
 		if err := replaceHostsBytes(path, info, security, original, next); err != nil {
 			return err
 		}
@@ -100,19 +114,36 @@ func replaceManagedHosts(path string, edit func([]byte) ([]byte, error), flush f
 		if err := security.verify(path); err != nil {
 			return err
 		}
-		if err := flush(); err != nil {
-			return err
-		}
+		return verifyHostsBytes(path, nil, next)
+	}, flush)
+	if err == nil {
 		delete(pendingHostsSecurity, path)
-		return nil
-	})
+	}
+	return err
 }
-func replaceHostsBytes(path string, info os.FileInfo, security managedSecurity, original, next []byte) error {
+func replaceHostsBytes(path string, info os.FileInfo, security managedSecurity, original, next []byte) (result error) {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".veliq-warzone-*")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
+	staged, err := tmp.Stat()
+	if err != nil {
+		return errors.Join(err, tmp.Close())
+	}
+	defer func() {
+		if result == nil {
+			return
+		} // successful ReplaceFileW consumed the staging file
+		now, e := os.Lstat(tmp.Name())
+		if os.IsNotExist(e) {
+			return
+		}
+		if e != nil || !now.Mode().IsRegular() || !os.SameFile(staged, now) {
+			result = errors.Join(result, errors.New("hosts staging file changed"), e)
+			return
+		}
+		result = errors.Join(result, os.Remove(tmp.Name()))
+	}()
 	if err := security.prepare(tmp.Name()); err != nil {
 		return errors.Join(err, tmp.Close())
 	}
@@ -126,22 +157,14 @@ func replaceHostsBytes(path string, info os.FileInfo, security managedSecurity, 
 	if err := security.verify(tmp.Name()); err != nil {
 		return err
 	}
-	current, err := os.Lstat(path)
-	if err != nil {
+	if err := verifyHostsBytes(tmp.Name(), staged, next); err != nil {
 		return err
-	}
-	if !current.Mode().IsRegular() || !os.SameFile(info, current) {
-		return errors.New("hosts identity changed")
 	}
 	if err := security.verify(path); err != nil {
 		return err
 	}
-	before, err := os.ReadFile(path)
-	if err != nil {
+	if err := verifyHostsBytes(path, info, original); err != nil {
 		return err
-	}
-	if !bytes.Equal(before, original) {
-		return errors.New("hosts changed during Warzone update")
 	}
 	dst, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -160,12 +183,23 @@ func replaceHostsBytes(path string, info os.FileInfo, security managedSecurity, 
 	return nil
 }
 
-func systemWarzoneHosts(on bool) error {
+func editSystemHosts(dir string, edit func([]byte) ([]byte, error)) error {
+	if !filepath.IsAbs(dir) {
+		return errHostsJournal
+	}
 	path, err := warzoneHostsPath()
 	if err != nil {
 		return err
 	}
-	return updateWarzoneHosts(path, on, flushManagedDNS)
+	return updateManagedHostsFor(dir, path, edit, flushManagedDNS)
+}
+func cleanupManagedHosts(m Manifest) error {
+	names, _ := continuityConfiguration(m.ContinuityHTTPSNames)
+	// Each independent block gets its own attempt, even if the other one is disputed.
+	return errors.Join(
+		editSystemHosts(m.StateDirectory, func(data []byte) ([]byte, error) { return warzoneHosts(data, false) }),
+		editSystemHosts(m.StateDirectory, func(data []byte) ([]byte, error) { return removeContinuitySession(data, names) }),
+	)
 }
 func flushManagedDNS() error {
 	ok, _, err := windows.NewLazySystemDLL("dnsapi.dll").NewProc("DnsFlushResolverCache").Call()
@@ -175,33 +209,20 @@ func flushManagedDNS() error {
 	return nil
 }
 
-func ResetWarzoneHosts() error { return systemWarzoneHosts(false) }
 func (c *Controller) ConfigureWarzone() {
-	c.warzone = &warzoneForwarder{hosts: systemWarzoneHosts, open: c.openWarzone, listen: func() (net.Listener, error) { return net.Listen("tcp4", "127.0.0.2:443") }}
+	hosts := func(on bool) error {
+		return editSystemHosts(filepath.Dir(c.customPath), func(data []byte) ([]byte, error) { return warzoneHosts(data, on) })
+	}
+	c.warzone = &warzoneForwarder{hosts: hosts, open: c.openWarzone, listen: func() (net.Listener, error) { return net.Listen("tcp4", "127.0.0.2:443") }}
 }
 
-func ResetContinuityHosts() error { return systemContinuityHosts(nil) }
-func systemContinuityHosts(names []string) error {
-	path, err := warzoneHostsPath()
-	if err != nil {
-		return err
-	}
-	return updateManagedHosts(path, func(data []byte) ([]byte, error) { return continuityHosts(data, names) }, flushManagedDNS)
-}
 func (c *Controller) ConfigureContinuity(names []string) {
 	if c.BrowserOwnerSID == "" {
 		return
 	}
 	names, manual := continuityConfiguration(names)
 	publish := func(active []string) error {
-		if active != nil {
-			return systemContinuityHosts(active)
-		}
-		path, err := warzoneHostsPath()
-		if err != nil {
-			return err
-		}
-		return updateManagedHosts(path, func(data []byte) ([]byte, error) { return removeContinuitySession(data, names) }, flushManagedDNS)
+		return editSystemHosts(filepath.Dir(c.customPath), func(data []byte) ([]byte, error) { return editContinuitySession(data, names, active) })
 	}
 	c.continuity = &continuityPilot{manual: manual, names: names, publish: publish, start: func(ctx context.Context, names []string) (*continuitySession, error) {
 		if !c.activationNetworkAllowed() {

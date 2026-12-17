@@ -46,6 +46,16 @@ func continuityBlock(names []string) ([]byte, error) {
 	return []byte(b.String()), nil
 }
 
+// Only this manifest may retire an existing continuity block. Even a
+// syntactically valid block can belong to another configuration.
+func editContinuitySession(data []byte, expected, active []string) ([]byte, error) {
+	clean, err := removeContinuitySession(data, expected)
+	if err != nil || len(active) == 0 {
+		return clean, err
+	}
+	return continuityHosts(clean, active)
+}
+
 // Only remove a byte-exact block that could have been generated above.
 // Retain BOM, unrelated entries, comments and all original newlines.
 func continuityHosts(data []byte, names []string) ([]byte, error) {

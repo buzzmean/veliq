@@ -45,9 +45,13 @@ func validLoopbackSID(s string) bool {
 }
 
 func (nativeLoopback) Lock() (func(), error) {
+	return lockMaintenance(`Global\VELIQ.UWPLoopback.v1`)
+}
+
+func lockMaintenance(id string) (func(), error) {
 	// Mutex ownership is thread-affine on Windows.
 	runtime.LockOSThread()
-	name, _ := windows.UTF16PtrFromString(`Global\VELIQ.UWPLoopback.v1`)
+	name, _ := windows.UTF16PtrFromString(id)
 	sd, err := windows.SecurityDescriptorFromString("D:P(A;;GA;;;SY)(A;;GA;;;BA)")
 	if err != nil {
 		runtime.UnlockOSThread()
@@ -64,7 +68,7 @@ func (nativeLoopback) Lock() (func(), error) {
 	if err != nil || result != windows.WAIT_OBJECT_0 && result != windows.WAIT_ABANDONED {
 		windows.CloseHandle(h)
 		runtime.UnlockOSThread()
-		return nil, errors.New("UWP_LOOPBACK_LOCK_UNAVAILABLE")
+		return nil, errors.New("MAINTENANCE_LOCK_UNAVAILABLE")
 	}
 	return func() { windows.ReleaseMutex(h); windows.CloseHandle(h); runtime.UnlockOSThread() }, nil
 }
