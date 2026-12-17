@@ -701,4 +701,7 @@
   <data name="ExitHint" xml:space="preserve"><value>Остановить обработку соединений до следующего ручного включения VELIQ</value></data>
   <data name="ExitToTray" xml:space="preserve"><value>Свернуть в трей</value></data>
   <data name="ResumeHeading" xml:space="preserve"><value>Проверяем состояние VELIQ</value></data>
+  <data name="UpdateFollow" xml:space="preserve"><value>Следить за установкой</value></data>
+  <data name="UpdateRetryCheck" xml:space="preserve"><value>Повторить проверку</value></data>
+  <data name="UpdateFollowing" xml:space="preserve"><value>Покажем ход установки</value></data>
 </root>

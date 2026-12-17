@@ -21,11 +21,13 @@ import (
 var ErrClosed = errors.New("flow or session closed")
 var ErrRelayRejected = errors.New("relay rejected flow")
 
-type sessionEnd struct{ reason string }
+type sessionEnd struct{ reason, pathFailure string }
 
 type Client struct {
 	pathQueries        chan struct{}
 	peerIP             atomic.Pointer[netip.Addr]
+	pathClock          time.Time
+	pathReplyElapsed   atomic.Int64
 	observesPath       bool
 	handshakeMS        float64
 	endReason          atomic.Pointer[sessionEnd]
@@ -83,6 +85,9 @@ func Dial(ctx context.Context, addr string, t *tls.Config) (*Client, error) {
 
 func newClient(conn *quic.Conn, handshakeMS float64) *Client {
 	c := &Client{observesPath: protocol.FailoverNegotiated(conn.ConnectionState().TLS.NegotiatedProtocol), handshakeMS: handshakeMS, conn: conn, localAddr: conn.LocalAddr(), relayAddr: conn.RemoteAddr(), flows: make(map[uint32]*UDPFlow), done: make(chan struct{})}
+	if c.observesPath {
+		c.pathClock = time.Now()
+	}
 	if c.observesPath && c.resumeCapable() {
 		c.pathQueries = make(chan struct{}, 1)
 		go func() {
@@ -327,13 +332,16 @@ func (c *Client) receive() {
 			if reason := AuthorizationEndReason(e); reason != "" {
 				c.rememberEndReason(reason)
 			} else {
-				c.rememberEndReason("session_transport_closed")
+				// The datagram reader can finish before context.Cause is
+				// visible. Publish only a fixed category, never the error text.
+				c.endReason.CompareAndSwap(nil, &sessionEnd{reason: "session_transport_closed", pathFailure: pathFailureCategory(e)})
 			}
 			return
 		}
 		if c.observesPath && len(b) > 0 && b[0] == protocol.PathAddress {
 			if ip, ok := netip.AddrFromSlice(b[1:]); ok {
 				ip = ip.Unmap()
+				c.pathReplyElapsed.Store(int64(time.Since(c.pathClock)))
 				if prev := c.peerIP.Load(); prev == nil || candidate == ip && *prev != ip {
 					c.peerIP.Store(&ip)
 				}

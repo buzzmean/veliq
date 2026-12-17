@@ -24,6 +24,9 @@ func (p *Pool) SetFleetAdmission(reuse, allow bool, until time.Time, allCreates 
 	p.fleetCreation.until, p.fleetCreation.allCreates = until, allCreates
 	if changed {
 		p.fleetCreation.epoch++
+		if p.pathWaiter != nil && !p.fleetCreationAllowedLocked(p.cfg.FleetBudget.Enabled()) {
+			p.leavePathQueueLocked()
+		}
 		if p.creating && (p.creatingFleet || old.allCreates || allCreates) && p.createCancel != nil {
 			p.createCancel()
 		}

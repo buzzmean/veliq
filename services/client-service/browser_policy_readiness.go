@@ -103,6 +103,9 @@ func (c *Controller) relayConnected() bool {
 
 // No browser lock, no recursive Snapshot: safe before policy mutation.
 func (c *Controller) browserPolicyBaseReason() string {
+	return c.browserPolicyReason(c.relayConnected)
+}
+func (c *Controller) browserPolicyReason(relayReady func() bool) string {
 	if c.ctx.Err() != nil {
 		return "SERVICE_STOPPING"
 	}
@@ -127,15 +130,7 @@ func (c *Controller) browserPolicyBaseReason() string {
 	if c.Backend == nil || (!c.Backend.Status().Ready && !(c.antiCheat != nil && c.antiCheat.view.Load().Suspended)) {
 		return "CAPTURE_NOT_READY"
 	}
-	p := &c.browser.readiness
-	p.mu.Lock()
-	relay := p.relay
-	p.mu.Unlock()
-	connected := c.relayConnected()
-	if relay != nil {
-		connected = relay()
-	}
-	if !connected {
+	if !relayReady() {
 		return "RELAY_NOT_CONNECTED"
 	}
 	return ""
@@ -304,6 +299,9 @@ type BrowserPolicyHealth struct {
 }
 
 func (c *Controller) browserPolicyHealth() BrowserPolicyHealth {
+	return c.browserPolicyHealthFor(c.relayConnected)
+}
+func (c *Controller) browserPolicyHealthFor(relayReady func() bool) BrowserPolicyHealth {
 	p := &c.browser.readiness
 	p.mu.Lock()
 	v := BrowserPolicyHealth{StartedAt: p.started, ChromeFirstReadyAt: p.firstReady[0], EdgeFirstReadyAt: p.firstReady[1], ListenerAttempts: p.listenerAttempts, ChromeCheckedAt: p.lastOK[0], EdgeCheckedAt: p.lastOK[1], ChromeReason: p.reasons[0], EdgeReason: p.reasons[1], ChromeReady: p.laneReady(0), EdgeReady: p.laneReady(1), Reason: p.result, LastCheck: p.checked, FailOpen: true}
@@ -339,7 +337,7 @@ func (c *Controller) browserPolicyHealth() BrowserPolicyHealth {
 			v.ChromeReady, v.ChromeReason, v.ChromeCheckedAt = ready, reason, authority.verifiedAt
 		}
 	}
-	if reason := c.browserPolicyBaseReason(); reason != "" {
+	if reason := c.browserPolicyReason(relayReady); reason != "" {
 		v.Reason = reason
 		v.ChromeReady = false
 		v.EdgeReady = false

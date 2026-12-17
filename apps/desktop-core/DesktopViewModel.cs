@@ -316,7 +316,7 @@ public sealed partial class DesktopViewModel : Observable
         InvalidateBrowserPreparation();
         Notice = "";
         Available = false;
-        ApplyUpdate(new());
+        UpdateConnectionLost();
         Snapshot = null;
         Connection = Text.Failure(e);
         Error = Connection;

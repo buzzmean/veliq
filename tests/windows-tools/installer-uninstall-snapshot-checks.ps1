@@ -38,6 +38,25 @@ try{
  [IO.File]::WriteAllText($foreign,'foreign')
  $registered=Join-Path $app 'unins001.exe'
  $script:command='"'+$registered+'"'
+ # Both paths are recognized as the same VELIQ installation by the wizard.
+ # Preparation and recovery must agree, including a nonzero uninstaller slot.
+ $registration=@{DisplayName='VELIQ';InstallLocation=$app;UninstallString=$script:command}
+ foreach($location in @($app,($app+'\'),$app.ToUpperInvariant())){
+  $registration.InstallLocation=$location
+  if((Get-VeliqRegisteredUninstaller $app $registration) -ine 'unins001.exe'){throw 'REGISTERED_LOCATION_REFUSED'}
+ }
+ foreach($location in @('',($app+'\\'),($app+'\..'),($app+'2\'),$lab,($app+' '))){
+  $registration.InstallLocation=$location
+  Reject 'INSTALL_FOREIGN_UNINSTALL_KEY' {Get-VeliqRegisteredUninstaller $app $registration}
+ }
+ $registration.InstallLocation=$app
+ foreach($invalid in @('',($script:command+' /silent'),(Join-Path $lab 'unins001.exe'),(Join-Path $app 'other.exe'))){
+  $registration.UninstallString=$invalid
+  Reject 'INSTALL_FOREIGN_UNINSTALL_KEY' {Get-VeliqRegisteredUninstaller $app $registration}
+ }
+ $registration.UninstallString=$script:command
+ $registration.DisplayName='Other product'
+ Reject 'INSTALL_FOREIGN_UNINSTALL_KEY' {Get-VeliqRegisteredUninstaller $app $registration}
  function Read-VeliqRebootRegistry {return $script:command}
  function Get-VeliqTemporaryRoots {return $lab}
  function Read-VeliqFileVersion {return @{FileDescription='Setup/Uninstall';ProductName='VELIQ';CompanyName='VELIQ'}}

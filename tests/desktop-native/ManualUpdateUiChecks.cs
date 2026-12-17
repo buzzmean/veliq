@@ -9,27 +9,67 @@ internal static partial class Program
     sealed class UpdateUiService : IServiceClient
     {
         public int Installs;
+        public TaskCompletionSource<UpdateSnapshot> Waiting = new();
         public Task<T> Call<T>(string method, object? payload = null, CancellationToken cancellationToken = default)
         {
             if (method != "update.install") throw new ServiceException(ServiceFailure.NotInstalled);
             Installs++;
-            return Task.FromResult((T)(object)new UpdateSnapshot { State = "INSTALLING" });
+            return (Task<T>)(object)Waiting.Task;
         }
     }
     static void ManualUpdateButton()
     {
         var service = new UpdateUiService();
         var window = new MainWindow(new() { MinimizeToTray = false }, false, false, settings, service);
+        int observed = 0;
+        var id = new string('b',32);
+        window.StartUpdateViewer = (session, version) =>
+        {
+            Require(session==id && version=="0.3.713", "Unbound progress attempt");
+            observed++;
+            return Task.FromResult(true);
+        };
+        Require(UpdateViewer.Valid(id,"0.3.713") && !UpdateViewer.Valid(id+"x","0.3.713") &&
+            !UpdateViewer.Valid(id,"0.3.713 -File x") && !UpdateViewer.Valid(id,"1.7.999999"), "Invalid display protocol accepted");
         window.Show(); Pump();
         var model = (DesktopViewModel)window.DataContext;
         model.Apply(new Snapshot());
         var button = (Button)window.FindName("InstallUpdateButton");
+        void CheckProgress(bool running)
+        {
+            Require(window.UpdateProgressCard.IsVisible && window.TransferProgress.IsVisible &&
+                window.TransferProgress.IsIndeterminate == running && window.UpdateStage.Text.Length > 0 &&
+                window.UpdateExplanation.Text.Length > 0,"Update feedback absent");
+            var y=window.UpdateProgressCard.TransformToAncestor(window).Transform(new System.Windows.Point(0,0)).Y;
+            var navigation=window.NavTop.TransformToAncestor(window).Transform(new System.Windows.Point(0,window.NavTop.ActualHeight)).Y;
+            Require(y >= navigation - 1,"Progress overlaps navigation at minimum size");
+        }
+        void CheckUpdateCard()
+        {
+            var top = window.UpdateProgressCard.TranslatePoint(new System.Windows.Point(), window).Y;
+            var navigation = window.NavTop.TranslatePoint(new System.Windows.Point(0,window.NavTop.ActualHeight),window).Y;
+            Require(top >= navigation - 1 && window.UpdateProgressCard.ActualHeight + 1 >= window.UpdateProgressCard.DesiredSize.Height-16,
+                "Update card clipped or overlaps navigation " + window.UpdateStage.Text);
+        }
         {
             // Exercise the compiled BAML at the smallest supported client size.
             window.Width = 960; window.Height = 640;
-            model.ApplyUpdate(new() { State = "DOWNLOADING", CurrentBuild = "712", AvailableBuild = 713, DownloadedBytes = 50, TotalBytes = 100 }); Pump();
+            model.ApplyUpdate(new() { State = "DOWNLOADING", CurrentBuild = "712", AvailableBuild = 713, DownloadedBytes = 28568265, TotalBytes = 59120064 }); Pump();
             Require(button.IsVisible && !button.IsEnabled, "Download button state");
+            CheckProgress(false);
+            Require(window.UpdateStage.Text.Contains("48 %") && window.UpdateExplanation.Text.Contains("МБ"), "Byte counters");
             SaveImage(window, "manual-update-downloading");
+            model.ApplyUpdate(new() { State = "DOWNLOADING", CurrentBuild = "712", AvailableBuild = 713, DownloadedBytes = 1200 }); Pump();
+            CheckProgress(true);
+            Require(!window.UpdateStage.Text.Contains('%'), "Unknown size has a fictitious percentage");
+            model.ApplyUpdate(new() { State = "WAITING_SAFE_WINDOW", CurrentBuild = "712", AvailableBuild = 713, ManagedAutoInstall = true }); Pump();
+            Require(window.UpdateProgressCard.IsVisible && !button.IsEnabled && !window.UpdateAction.IsVisible, "Managed update invites manual install");
+            CheckUpdateCard();
+            SaveImage(window, "manual-update-waiting");
+            model.ApplyUpdate(new() { State = "INSTALL_FAILED", CurrentBuild = "712", AvailableBuild = 713 }); Pump();
+            Require(window.UpdateProgressCard.IsVisible && window.UpdateAction.IsVisible, "Retry unavailable");
+            CheckUpdateCard();
+            SaveImage(window, "manual-update-retry");
             model.ApplyUpdate(new() { State = "READY", CurrentBuild = "712", AvailableBuild = 713, AvailableVersion = "0.3.713" }); Pump();
             Require(button.IsVisible && button.IsEnabled, "Ready button state");
             Require(ReferenceEquals(button.Parent, window.FindName("SidebarFooterActions")), "Update action must share the footer with About");
@@ -44,6 +84,9 @@ internal static partial class Program
             Require(window.FindName("YouTubeLocalPanel") is null, "Experimental YouTube settings remain visible");
             Require(((FrameworkElement)window.FindName("ActivationCertificates")).Visibility == Visibility.Collapsed, "Certificate dates exposed in normal settings");
             Require(window.FindName("PlannedGameOptimization") is Border && window.FindName("PlannedSystemOptimization") is Border, "Planned features must be labelled non-interactive items");
+            CheckSidebarGeometry(window,button);
+            var position=window.UpdateProgressCard.TransformToAncestor(window).Transform(new System.Windows.Point(0,0)).Y;
+            Require(position >= window.NavTop.TransformToAncestor(window).Transform(new System.Windows.Point(0,window.NavTop.ActualHeight)).Y-1,"Ready card overlaps navigation");
             SaveImage(window, "manual-update-ready");
             SaveImage((FrameworkElement)window.FindName("SidebarRail"), "sidebar-minimum");
             window.Width = 1180; window.Height = 780; Pump();
@@ -63,12 +106,25 @@ internal static partial class Program
         Require(service.Installs == 0, "Opening the window triggered installation");
         button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Pump();
         Require(service.Installs == 1 && !button.IsEnabled, "Button did not reach the owner install request");
+        CheckProgress(true);
+        Require(observed == 0 && window.UpdateStage.Text.Contains("Проверяем"), "No immediate acknowledgement");
+        SaveImage(window, "manual-update-checking");
+        var installing = new UpdateSnapshot { State = "INSTALLING", CurrentBuild="712",AvailableBuild=713,AvailableVersion="0.3.713",Attempt=id };
+        service.Waiting.SetResult(installing);
+        Pump();
+        model.ApplyUpdate(installing with {DownloadedBytes=400});
+        CheckProgress(true);
+        Require(observed == 1 && window.UpdateStage.Text.Contains("Установка"), "Missing or duplicate display process");
+        SaveImage(window, "manual-update-installing");
+        model.SetUnavailable(new Exception()); Pump();
+        Require(window.UpdateProgressCard.IsVisible && !window.TransferProgress.IsVisible && !window.UpdateAction.IsVisible,"Restart erased progress");
+        SaveImage(window, "manual-update-interrupted");
         model.ApplyUpdate(new() { State = "DISABLED" }); Pump();
         Require(!button.IsVisible, "Managed image exposes update action");
         model.ApplyUpdate(new() { State = "INSTALL_FAILED", CurrentBuild = "713", AvailableBuild = 713 }); Pump();
         Require(!button.IsVisible, "Old failure advertises the already installed build");
         SaveImage(window, "manual-update-current");
-        window.ExitForSetup(); Pump(); Pass("Footer update circle, uncut planned labels and aligned badges at minimum/normal/150% content scale; current and club hiding");
+        window.Exit(); Pump(); Pass("Footer update circle, uncut planned labels and aligned badges at minimum/normal/150% content scale; current and club hiding");
     }
     static void CheckSidebarGeometry(MainWindow window, Button button)
     {

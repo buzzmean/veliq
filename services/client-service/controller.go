@@ -23,6 +23,7 @@ import (
 
 	"github.com/buzzmean/veliq/core/browserproxy"
 	"github.com/buzzmean/veliq/core/clubhealth"
+	"github.com/buzzmean/veliq/core/controlclient"
 	"github.com/buzzmean/veliq/core/flowpolicy"
 	"github.com/buzzmean/veliq/core/gameudp"
 	"github.com/buzzmean/veliq/core/localstrategy"
@@ -96,6 +97,7 @@ type Snapshot struct {
 	History              optimizer.RouteHistory        `json:"history"`
 	Flows                []routing.Flow                `json:"flows"`
 	Settings             Settings                      `json:"settings"`
+	ControlTLSPaths      *controlclient.TLSPathView    `json:"control_tls_paths,omitempty"`
 	ControlPlane         string                        `json:"control_plane"`
 	ActiveApps           []string                      `json:"active_apps"`
 	ActiveAppExecutables map[string]string             `json:"active_app_executables,omitempty"`
@@ -187,6 +189,7 @@ type Controller struct {
 	Demo                        bool
 	ConfigPath, ControlPlaneURL string
 	DiagnosticHTTPClient        *http.Client
+	controlTLSPaths             *controlclient.TLSPaths
 	TCPDiagnosticTarget         string
 	RX, TX                      atomic.Uint64
 	mu                          sync.Mutex
@@ -289,6 +292,7 @@ func NewForManifest(ctx context.Context, manifest Manifest) *Controller {
 		c.games.quality.Spread = c.fleet.spread
 	}
 	c.Engine.SetFleetRelay(c.fleet)
+	c.Engine.RecoveryTCP = c.recoveryTCP
 	c.Engine.SetAutoSelector(func(f routing.Flow) routing.Policy {
 		c.mu.Lock()
 		automatic := c.settings.Automatic
@@ -800,6 +804,7 @@ func (c *Controller) Snapshot() Snapshot {
 	enabled := c.enabled
 	settings := c.settings
 	controlPlaneURL := c.ControlPlaneURL
+	paths := c.controlTLSPaths
 	recent := make(map[string]time.Time, len(c.recentApps))
 	for id, t := range c.recentApps {
 		recent[id] = t
@@ -849,8 +854,10 @@ func (c *Controller) Snapshot() Snapshot {
 		rx += brx
 		tx += btx
 	}
+	// Подключение может измениться между чтениями одного ответа IPC.
 	relayReady := c.relayConnected()
 	snapshot := Snapshot{CaptureActive: backend.Ready, CapturePermitted: c.activationNetworkAllowed(), HotAttach: c.hotAttachStatus(), Version: currentReleaseVersion(), Build: buildStamp(), Connected: (c.Demo || backend.Ready) && (controlPlaneURL == "" || relayReady), Optimizing: enabled && (c.Demo || backend.Ready), Demo: c.Demo, Backend: backend, Primary: selection.Primary, Secondary: selection.Secondary, Tertiary: selection.Tertiary, Routes: views, Profiles: c.Profiles.List(), RXBytes: rx, TXBytes: tx, History: history, Flows: flows, Settings: settings, ControlPlane: controlPlaneURL, ActiveApps: apps}
+	snapshot.ControlTLSPaths = paths.Snapshot()
 	snapshot.AutoUpdater = silentUpdateStatus{State: "not_started", CurrentVersion: currentReleaseVersion()}
 	snapshot.Warzone = c.warzone.status()
 	if u := c.updater.Load(); u != nil && u.silent != nil {
@@ -894,7 +901,7 @@ func (c *Controller) Snapshot() Snapshot {
 	snapshot.ActiveAppExecutables = executables
 	snapshot.RelayConnected = relayReady
 	snapshot.ConnectionReason = c.connectionReason(snapshot)
-	snapshot.BrowserPolicy = c.browserPolicyHealth()
+	snapshot.BrowserPolicy = c.browserPolicyHealthFor(func() bool { return relayReady })
 	// Keep mandatory profile/quality fields; shorten display history to the IPC frame.
 	for {
 		raw, _ := json.Marshal(snapshot)
@@ -1069,8 +1076,7 @@ func (c *Controller) handleRequest(ctx context.Context, method string, raw json.
 		return nil, errors.New("UPDATE_NOT_STARTED")
 	case "update.retry":
 		if u := c.updater.Load(); u != nil {
-			go u.check(c.updateCtx)
-			return u.snapshot(), nil
+			return u.retry(c.updateCtx), nil
 		}
 		return nil, errors.New("UPDATE_NOT_STARTED")
 	case "update.safe_window":

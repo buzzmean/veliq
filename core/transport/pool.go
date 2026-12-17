@@ -98,10 +98,11 @@ type PoolOpenEvent struct {
 	Detail        string    `json:"detail,omitempty"`
 }
 type PoolSessionEnd struct {
-	At     time.Time     `json:"at"`
-	ID     uint64        `json:"session_id"`
-	Reason string        `json:"reason"`
-	Lease  LeaseSnapshot `json:"lease"`
+	At          time.Time     `json:"at"`
+	ID          uint64        `json:"session_id"`
+	Reason      string        `json:"reason"`
+	PathFailure string        `json:"path_failure,omitempty"`
+	Lease       LeaseSnapshot `json:"lease"`
 }
 type PoolSnapshot struct {
 	RecoveredPackets           uint64            `json:"recovered_packets,omitempty"`
@@ -132,6 +133,7 @@ type PoolSnapshot struct {
 	RecentOpens                []PoolOpenEvent   `json:"recent_opens"`
 }
 type poolSession struct {
+	quickReconnects              int
 	creationEpoch                uint64
 	path                         pathSample
 	failed                       bool
@@ -151,6 +153,7 @@ type poolSession struct {
 // established stream contents and sent application datagrams are never replayed.
 type Pool struct {
 	outage           pathOutage
+	pathWaiter       *pathWaiter
 	burstAllowed     atomic.Bool
 	mu               sync.Mutex
 	ctx              context.Context
@@ -189,6 +192,9 @@ func NewPool(ctx context.Context, cfg PoolConfig, factory SessionFactory) (*Pool
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	p := &Pool{ctx: ctx, cancel: cancel, cfg: cfg, factory: factory, changed: make(chan struct{}), done: make(chan struct{}), retiredDrops: map[string]telemetry.Metric{}}
+	if cfg.Failover != nil {
+		p.pathWaiter = new(pathWaiter)
+	}
 	p.stats.FailureReasons = map[string]uint64{}
 	p.wg.Add(1)
 	go p.maintain()
@@ -196,7 +202,23 @@ func NewPool(ctx context.Context, cfg PoolConfig, factory SessionFactory) (*Pool
 }
 func (p *Pool) signalLocked()         { close(p.changed); p.changed = make(chan struct{}) }
 func (p *Pool) Done() <-chan struct{} { return p.done }
-func (p *Pool) Healthy() bool         { return p.Snapshot().HealthySessions > 0 }
+
+// Healthy reports a usable authenticated path, not old streams still
+// draining on a retired endpoint. Temporary stream pressure is not an
+// outage. Avoid allocating the full diagnostics snapshot on every open.
+func (p *Pool) Healthy() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.draining || p.ctx.Err() != nil {
+		return false
+	}
+	for _, s := range p.sessions {
+		if !s.draining && alive(s.client) && s.client.conn.Context().Err() == nil && !p.fencedLocked(s) {
+			return true
+		}
+	}
+	return false
+}
 func (p *Pool) SetGameRelayLoad(load float64) {
 	allowed := load >= 0 && load <= .80
 	if p.burstAllowed.Swap(allowed) == allowed {
@@ -258,12 +280,15 @@ func mergeDrops(out, next map[string]telemetry.Metric) {
 func (p *Pool) reapLocked(now time.Time) {
 	keep := p.sessions[:0]
 	remaining := len(p.sessions)
+	var lost *poolSession
+	var authorizationEnded bool
 	for _, s := range p.sessions {
 		if s.fence != 0 && !p.fencedLocked(s) {
 			s.fence = 0
 		}
 		live := alive(s.client)
-		if !live || s.active == 0 && (s.draining || p.fencedLocked(s) || p.cfg.FleetBudget.overSessionLimit() || (remaining > 1 || p.cfg.FleetBudget.Enabled()) && now.Sub(s.lastUsed) > p.cfg.IdleTimeout) {
+		retire := s.active == 0 && (s.draining || p.fencedLocked(s) || p.cfg.FleetBudget.overSessionLimit() || (remaining > 1 || p.cfg.FleetBudget.Enabled()) && now.Sub(s.lastUsed) > p.cfg.IdleTimeout)
+		if !live || retire {
 			s.failed = !live
 			remaining--
 			mergeDrops(p.retiredDrops, s.client.LocalDrops.Snapshot())
@@ -273,12 +298,21 @@ func (p *Pool) reapLocked(now time.Time) {
 				if len(p.stats.RecentSessionEnds) == 16 {
 					p.stats.RecentSessionEnds = append([]PoolSessionEnd(nil), p.stats.RecentSessionEnds[1:]...)
 				}
-				p.stats.RecentSessionEnds = append(p.stats.RecentSessionEnds, PoolSessionEnd{now.UTC(), s.id, s.client.SessionEndReason(), s.client.Lease()})
-				if reason := s.client.SessionEndReason(); reason == "authorization_lease_expired" || reason == "device_revoked" {
+				reason, lease := s.client.SessionEndReason(), s.client.Lease()
+				end := PoolSessionEnd{At: now.UTC(), ID: s.id, Reason: reason, Lease: lease}
+				if reason == "authorization_lease_expired" || reason == "device_revoked" {
+					authorizationEnded = true
 					p.stats.FailureReasons[reason]++
 				} else {
 					p.stats.SessionFailures++
+					if e := s.client.endReason.Load(); e != nil && e.pathFailure != "" {
+						end.PathFailure = e.pathFailure
+						if !retire && !s.draining && s.fence == 0 && (!lease.Supported || now.Before(lease.ValidUntil)) {
+							lost = s
+						}
+					}
 				}
+				p.stats.RecentSessionEnds = append(p.stats.RecentSessionEnds, end)
 			}
 			continue
 		}
@@ -289,6 +323,9 @@ func (p *Pool) reapLocked(now time.Time) {
 	}
 	if len(keep) != len(p.sessions) {
 		p.sessions = keep
+		if lost != nil && !authorizationEnded {
+			p.lostPathLocked(lost, now)
+		}
 		p.signalLocked()
 	} else {
 		p.sessions = keep
@@ -334,8 +371,9 @@ func (p *Pool) create(reason string, factory SessionFactory, epoch, token, polic
 	p.createCancel = cancel
 	outage := p.outage
 	recovered := false
+	var timedOut *pathWaiter
 	if p.outage.port != 0 {
-		if !p.cfg.Failover.start(start) {
+		if p.closed || p.ctx.Err() != nil || !p.cfg.Failover.start(start, p.pathWaiter, outage) {
 			cancel()
 			p.createCancel = nil
 			p.creating = false
@@ -346,7 +384,7 @@ func (p *Pool) create(reason string, factory SessionFactory, epoch, token, polic
 			p.mu.Unlock()
 			return
 		}
-		defer func() { p.cfg.Failover.finish(recovered) }()
+		defer func() { p.cfg.Failover.finish(recovered, timedOut) }()
 	}
 	if p.cfg.Failover != nil {
 		ctx = context.WithValue(ctx, pathOptionsKey{}, pathOptions{oldPort: p.outage.port})
@@ -375,6 +413,9 @@ func (p *Pool) create(reason string, factory SessionFactory, epoch, token, polic
 	p.mu.Lock()
 	p.createCancel = nil
 	p.creating = false
+	if err == nil && c != nil && (!alive(c) || c.conn.Context().Err() != nil) {
+		err = ErrClosed
+	}
 	p.creation.finish(time.Now(), start, reason, c, err)
 	if p.closed || p.ctx.Err() != nil || p.draining || p.cfg.Failover != nil && p.cfg.Failover.Offline() || epoch != p.admissionEpoch || !permitted || !p.fleetCreationCurrentLocked(fleet, policyEpoch) || token != 0 && !p.cfg.FleetBudget.priorityValid(token) {
 		if c != nil {
@@ -397,6 +438,9 @@ func (p *Pool) create(reason string, factory SessionFactory, epoch, token, polic
 		p.createError = err
 		p.retryAfter = time.Now().Add(time.Second)
 		if p.outage.port != 0 {
+			if pathDialTimeout(err) {
+				timedOut = p.pathWaiter
+			}
 			p.outage.failures++
 			p.retryAfter = time.Now().Add(p.outage.delay())
 		}
@@ -410,11 +454,19 @@ func (p *Pool) create(reason string, factory SessionFactory, epoch, token, polic
 		return
 	}
 	recovered = true
+	// A normal creation already in flight can fill the gap before the
+	// recovery timer runs. Never open a duplicate session on the next tick.
+	if p.outage.lostSession {
+		outage = p.outage
+	}
 	if outage.port != 0 {
 		p.outage = pathOutage{}
 	}
 	p.nextID++
 	s := &poolSession{creationEpoch: epoch, client: c, id: p.nextID, born: time.Now(), lastUsed: time.Now(), reason: reason, releaseSlot: releaseSlot}
+	if outage.lostSession {
+		s.quickReconnects = min(outage.failures+1, 4)
+	}
 	p.sessions = append(p.sessions, s)
 	p.retryAfter = time.Time{}
 	p.createError = nil
@@ -784,6 +836,7 @@ func (p *Pool) SetDraining(draining bool) {
 	p.draining = draining
 	p.admissionEpoch++
 	if draining {
+		p.leavePathQueueLocked()
 		p.outage = pathOutage{}
 		for _, session := range p.sessions {
 			session.draining = true
@@ -850,6 +903,7 @@ func (p *Pool) Close() error {
 		return nil
 	}
 	p.closed = true
+	p.leavePathQueueLocked()
 	p.cancel()
 	p.signalLocked()
 	all := append([]*poolSession(nil), p.sessions...)
@@ -902,6 +956,7 @@ func (p *Pool) UpdateFactory(factory SessionFactory, drain bool) {
 	defer p.mu.Unlock()
 	p.factory = factory
 	if drain {
+		p.leavePathQueueLocked()
 		p.outage = pathOutage{}
 		p.admissionEpoch++
 		if p.createCancel != nil {

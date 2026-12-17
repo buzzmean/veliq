@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net"
@@ -47,6 +48,7 @@ func TestRelayAccountingMetadataLiveContinuityAndNoDirectCounts(t *testing.T) {
 		rx.Add(received)
 	})
 	flow := Flow{PID: 42, ProcessPath: "chrome.exe", ApplicationID: "chrome", Source: netip.MustParseAddrPort("127.0.0.1:12345"), Destination: netip.MustParseAddrPort(l.Addr().String()), OriginDomain: "video.googlevideo.com", OriginService: "youtube-media", OriginReason: "LOCAL_NOT_CONFIRMED"}
+	payload := bytes.Repeat([]byte("abcd"), 16384)
 	for _, direct := range []bool{false, true} {
 		if direct {
 			flow.PID = 0
@@ -56,7 +58,7 @@ func TestRelayAccountingMetadataLiveContinuityAndNoDirectCounts(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		c.SetDeadline(time.Now().Add(time.Second))
+		c.SetDeadline(time.Now().Add(5 * time.Second))
 		for n := 0; n < 2; n++ {
 			if _, e = c.Write([]byte("live")); e != nil {
 				t.Fatal(e)
@@ -66,9 +68,16 @@ func TestRelayAccountingMetadataLiveContinuityAndNoDirectCounts(t *testing.T) {
 				t.Fatal(e)
 			}
 		}
+		if _, err := c.Write(payload); err != nil {
+			t.Fatal(err)
+		}
+		echo := make([]byte, len(payload))
+		if _, err := io.ReadFull(c, echo); err != nil || !bytes.Equal(echo, payload) {
+			t.Fatalf("bad echo: %v", err)
+		}
 		c.Close()
 	}
-	if tx.Load() != 8 || rx.Load() != 8 {
+	if want := uint64(8 + len(payload)); tx.Load() != want || rx.Load() != want {
 		t.Fatal("DIRECT counted or relay lost bytes", tx.Load(), rx.Load())
 	}
 }

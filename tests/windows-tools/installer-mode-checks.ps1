@@ -48,11 +48,21 @@ begin
 end;
 {HANDLERS}
 procedure InitializeWizard;
-var Comparison, Count: Integer; Expected, Memo: String;
+var Comparison, Count: Integer; Expected, Memo, FailureStep, FailureCode: String;
 begin
  InstallScanDirectory := ExpandConstant('{tmp}\veliq-inert-mode');
  ReadRealVeliqInstallation;
  InitializeVeliqOperation;
+ if not VeliqPackageFailure('SERVICE_INSTALL|SERVICE_IPC_READINESS_TIMEOUT', FailureStep, FailureCode) or
+    (FailureStep<>'SERVICE_INSTALL') or (FailureCode<>'SERVICE_IPC_READINESS_TIMEOUT') or
+    (Pos(FailureCode, VeliqFailureSummary(FailureStep, FailureCode))=0) then Abort;
+ if not VeliqPackageFailure('SERVICE_INSTALL|INSTALL_SERVICE_FILE_BUSY', FailureStep, FailureCode) or
+    (Pos('Windows удерживает файл службы', VeliqFailureSummary(FailureStep, FailureCode))<>1) or
+    (Pos('Файл службы VELIQ изменился', VeliqFailureSummary('SERVICE_INSTALL', 'INSTALL_SERVICE_FILE_CHANGED'))<>1) or
+    (Pos('Не удалось проверить прежний файл', VeliqFailureSummary('SERVICE_INSTALL', 'INSTALL_SERVICE_RESTORE_UNVERIFIED'))<>1) then Abort;
+ if VeliqPackageFailure('SERVICE_INSTALL|INSTALL_STEP_FAILED; PRIVATE_PATH', FailureStep, FailureCode) or
+    (FailureStep<>'PACKAGE') or (FailureCode<>'INSTALL_PACKAGE_INCOMPLETE') then Abort;
+ if VeliqPackageFailure('OTHER|INSTALL_STEP_FAILED', FailureStep, FailureCode) then Abort;
  if WizardForm.Color=$0B0A0A then begin Log('MODE_CUSTOM_DARK_BACKGROUND'); Abort; end;
  Expected := ExpandConstant('{param:EXPECT|}');
  if SelectedOperation<>Expected then begin Log('MODE_UNEXPECTED=' + SelectedOperation); Abort; end;
@@ -78,7 +88,11 @@ begin
     CompareVeliqVersions('0.3.999999999999999', '0.3.722', Comparison) then begin Log('MODE_MALFORMED_VERSION_ACCEPTED'); Abort; end;
  if not IsVeliqErrorCode('INSTALL_GUI_CLOSE_TIMEOUT') or IsVeliqErrorCode('private path') or
     IsVeliqErrorCode('INSTALL_ERROR' + #13#10 + 'secret') then begin Log('MODE_ERROR_SANITIZER_FAILED'); Abort; end;
- if Pos('«Выход»', VeliqFailureMessage('INSTALL_GUI_GRACEFUL_CLOSE_FAILED'))=0 then begin Log('MODE_ERROR_MESSAGE_FAILED'); Abort; end;
+ if (Pos('«Выход»', VeliqFailureMessage('INSTALL_GUI_GRACEFUL_CLOSE_FAILED'))=0) or
+    (Pos('«Отключить и выйти»', VeliqFailureMessage('INSTALL_GUI_GRACEFUL_CLOSE_FAILED'))=0) or
+    (Pos('«Отключить и выйти»', VeliqFailureMessage('INSTALL_GUI_COPY_BUSY_OR_DENIED'))=0) then begin
+   Log('MODE_ERROR_MESSAGE_FAILED'); Abort;
+ end;
  Log('MODE_POLICY_PASS operation=' + SelectedOperation);
  Abort;
 end;
@@ -91,6 +105,9 @@ try{
  $cases=@(
   @{name='fresh';args=@();expect='INSTALL';choices=0},
   @{name='old-update';args=@('/PRESENT=1','/VERSION=0.3.715');expect='UPDATE';choices=2},
+  # PE GUI version and command-line switches from the 0.3.715 Windows updater.
+  # /SUPPRESSMSGBOXES and /NORESTART are supplied by the common harness.
+  @{name='legacy-service-715';args=@('/PRESENT=1','/VERSION=0.3.715.0','/VERYSILENT','/NOCLOSEAPPLICATIONS','/UPDATE=1');expect='UPDATE';choices=2},
   @{name='old-reinstall-selection';args=@('/PRESENT=1','/VERSION=0.3.715','/SELECTREINSTALL=1');expect='UPDATE';choices=2},
   @{name='same-reinstall';args=@('/PRESENT=1','/VERSION=0.3.722.0');expect='REINSTALL';choices=1},
   @{name='newer-preserved';args=@('/PRESENT=1','/VERSION=0.3.723');expect='INSTALL_DOWNGRADE_REFUSED';choices=0},

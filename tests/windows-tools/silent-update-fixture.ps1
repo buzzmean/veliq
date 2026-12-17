@@ -36,11 +36,12 @@ foreach($file in $names){
  [IO.File]::WriteAllText($source,'new')
  Install-VeliqVerifiedFile $source $target (Get-FileHash -LiteralPath $source).Hash
 }
-@{app=$app;phase='PREPARED';gui=@()}|ConvertTo-Json|Set-Content (Join-Path $tx 'transaction.json') -Encoding UTF8
+$attempt=[guid]::NewGuid().ToString('N')
+@{app=$app;phase='PREPARED';gui=@();attempt=$attempt}|ConvertTo-Json|Set-Content (Join-Path $tx 'transaction.json') -Encoding UTF8
 try{
  Start-VeliqVerifiedUpdate $service 'fixture' $version ([TimeSpan]::FromMilliseconds(250))
  if($Mode -ne 'commit'){throw 'WRONG_BUILD_ACCEPTED'}
- [IO.File]::WriteAllText((Join-Path $app 'install-success.json'),'{}')
+ @{attempt=$attempt;result='PASS';installation_state='COMPLETED'}|ConvertTo-Json|Set-Content (Join-Path $app 'install-success.json') -Encoding UTF8
  $action='ResumeCommit'
 }catch{
  if($Mode -ne 'rollback' -or $_.Exception.Message -cne 'UPDATE_READINESS_TIMEOUT'){throw}

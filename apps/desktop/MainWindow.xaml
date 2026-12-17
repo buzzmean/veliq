@@ -47,6 +47,27 @@
       </Grid>
      </Button>
     </Grid>
+    <Border x:Name="UpdateProgressCard" DockPanel.Dock="Bottom" CornerRadius="10" Background="{StaticResource BgRaised}"
+            BorderThickness="1" BorderBrush="{StaticResource Line}" Margin="0,6,0,10" Padding="12,10"
+            Visibility="{Binding ShowUpdatePanel, Converter={StaticResource BoolToVisible}}">
+     <StackPanel>
+      <TextBlock Text="{Binding UpdateTitle}" x:Name="UpdateStage" AutomationProperties.LiveSetting="Polite"
+                 TextWrapping="Wrap" FontWeight="SemiBold" FontSize="14"/>
+      <ProgressBar x:Name="TransferProgress" Height="5" Margin="0,9,0,2" Minimum="0" Maximum="100"
+                   IsIndeterminate="{Binding UpdateIndeterminate}" Value="{Binding UpdatePercent, Mode=OneWay}"
+                   Background="{StaticResource LineStrong}" Foreground="{StaticResource Accent}" BorderThickness="0"
+                   Visibility="{Binding UpdateProgressVisible, Converter={StaticResource BoolToVisible}}"
+                   AutomationProperties.Name="{Binding UpdateTitle}"/>
+      <TextBlock Text="{Binding UpdateDetail}" x:Name="UpdateExplanation" Style="{StaticResource Caption}"
+                 Foreground="{StaticResource TextMuted}" Margin="0,5,0,0" TextWrapping="Wrap"/>
+      <Button x:Name="UpdateAction" Content="{Binding UpdateActionLabel}" Click="InstallUpdate" Margin="0,9,0,0"
+              ToolTip="{Binding UpdateTooltip}" HorizontalContentAlignment="Center"
+              Visibility="{Binding CanUpdate, Converter={StaticResource BoolToVisible}}" IsEnabled="{Binding CanUpdate}"/>
+      <Button x:Name="FollowUpdate" Content="{ui:Tr UpdateFollow}" Click="WatchUpdate" Margin="0,9,0,0"
+              HorizontalContentAlignment="Center" IsEnabled="{Binding CanWatchUpdate}"
+              Visibility="{Binding CanWatchUpdate, Converter={StaticResource BoolToVisible}}"/>
+     </StackPanel>
+    </Border>
     <Border/>
    </DockPanel>
   </Border>
@@ -307,6 +328,12 @@
                  Click="ChangeAutoInstall"/>
       </Border>
      </Border>
+     <StackPanel Margin="16,4,16,6">
+      <TextBlock Text="{Binding UpdateTitle}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+      <TextBlock Text="{Binding UpdateDetail}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+      <Button Content="{ui:Tr UpdateRetryCheck}" HorizontalAlignment="Left" Margin="0,8,0,0" Click="InstallUpdate"
+              Visibility="{Binding CanRetryCheck, Converter={StaticResource BoolToVisible}}" IsEnabled="{Binding CanRetryCheck}"/>
+     </StackPanel>
      <TextBlock Text="{ui:Tr SetSupport}" Style="{StaticResource GroupTitle}"/>
      <Border Style="{StaticResource PanelBox}" Margin="0,10,0,18"><Border Style="{StaticResource SetRow}" BorderThickness="0"><CheckBox x:Name="ShowTechnical" Content="{ui:Tr ShowTechnical}" IsChecked="{Binding ShowTechnical, Mode=OneWay}" Click="ToggleTechnical" Margin="0"/></Border></Border>
      <Button Content="{ui:Tr SaveSettings}" Style="{StaticResource Primary}" HorizontalAlignment="Left" Click="SaveSettings" Margin="0,4,0,8"/>

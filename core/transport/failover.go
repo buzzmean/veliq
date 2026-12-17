@@ -2,8 +2,10 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -13,11 +15,17 @@ import (
 
 const pathInterval = 300 * time.Millisecond
 
+// Очередь хранит только отметки времени, без ссылок на пул и его соединения.
+type pathWaiter struct{ seen time.Time }
+
 type FailoverConfig struct {
+	waiting  []*pathWaiter
 	mu       sync.Mutex
 	busy     bool
 	retry    time.Time
 	failures int
+	failedAt time.Time
+	isolated *pathWaiter
 	Silence  time.Duration
 	Offline  func() bool
 	Changed  func(time.Time)
@@ -25,26 +33,79 @@ type FailoverConfig struct {
 }
 
 // Все пулы одного клиента делят одну попытку и окно повторов при обрыве WAN.
-func (f *FailoverConfig) start(now time.Time) bool {
+// Разные фазы таймеров не должны отдавать каждую попытку одному пулу.
+func (f *FailoverConfig) start(now time.Time, w *pathWaiter, outage pathOutage) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.busy || now.Before(f.retry) || f.Offline() {
+	if f.Offline() {
 		return false
 	}
+	// Таймер проверяет путь раз в 300 мс. Пропущенный тик и локальная
+	// пауза допустимы. Утративший допуск пул не должен занимать очередь.
+	f.waiting = slices.DeleteFunc(f.waiting, func(v *pathWaiter) bool {
+		return now.Sub(v.seen) >= 4*pathInterval
+	})
+	w.seen = now
+	if !slices.Contains(f.waiting, w) {
+		f.waiting = append(f.waiting, w)
+	}
+	if f.busy || f.waiting[0] != w || now.Before(f.retry) && !f.independentLoss(now, w, outage) {
+		return false
+	}
+	f.waiting = slices.Delete(f.waiting, 0, 1)
 	f.busy = true
 	return true
 }
-func (f *FailoverConfig) finish(ok bool) {
+
+func (p *Pool) leavePathQueueLocked() {
+	if p.pathWaiter == nil {
+		return
+	}
+	f := p.cfg.Failover
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.waiting = slices.DeleteFunc(f.waiting, func(w *pathWaiter) bool { return w == p.pathWaiter })
+}
+
+// Не переносим длинную паузу одного недоступного релея на первую попытку
+// другого пула, если тот ещё отвечал после последнего тайм-аута. При общей
+// потере сети, отсутствии ответа или смешанной серии сохраняем общую паузу.
+func (f *FailoverConfig) independentLoss(now time.Time, w *pathWaiter, o pathOutage) bool {
+	return f.failures >= 2 && f.isolated != nil && f.isolated != w &&
+		o.port != 0 && o.failures == 0 && now.Sub(f.failedAt) >= time.Second &&
+		o.lastReply.After(f.failedAt) && !o.lastReply.After(now) && now.Sub(o.lastReply) <= 5*time.Second
+}
+
+func (f *FailoverConfig) finish(ok bool, timedOut *pathWaiter) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.busy = false
 	if ok {
 		f.failures = 0
 		f.retry = time.Time{}
+		f.failedAt = time.Time{}
+		f.isolated = nil
 		return
 	}
+	if f.failures == 0 {
+		f.isolated = timedOut
+	} else if f.isolated != timedOut {
+		f.isolated = nil
+	}
 	f.failures++
-	f.retry = time.Now().Add(pathOutage{failures: f.failures}.delay())
+	f.failedAt = time.Now()
+	f.retry = f.failedAt.Add(pathOutage{failures: f.failures}.delay())
+}
+
+// Only a timeout at QUIC dial before writing the ticket qualifies. The
+// control request, DNS, authentication and policy errors retain full backoff.
+func pathDialTimeout(err error) bool {
+	var start *sessionStartError
+	var timeout net.Error
+	var dns *net.DNSError
+	return errors.As(err, &start) && start.stage == startQUIC && TicketNetworkFailure(start.cause) &&
+		!errors.Is(err, context.Canceled) && !errors.As(err, &dns) &&
+		errors.As(start.cause, &timeout) && timeout.Timeout()
 }
 
 type pathOptionsKey struct{}
@@ -85,9 +146,75 @@ func (s *pathSample) observe(now time.Time, rx, tx uint64, ip netip.Addr, limit 
 }
 
 type pathOutage struct {
-	port     uint16
-	since    time.Time
-	failures int
+	port        uint16
+	since       time.Time
+	lastReply   time.Time
+	failures    int
+	lostSession bool
+}
+
+// Preserve the monotonic clock of the authenticated session without retaining
+// the connection, remote address or packet, or allocating on every reply.
+func (c *Client) lastPathReply() time.Time {
+	if elapsed := c.pathReplyElapsed.Load(); elapsed > 0 && !c.pathClock.IsZero() {
+		return c.pathClock.Add(time.Duration(elapsed))
+	}
+	return time.Time{}
+}
+
+// QUIC application errors (including local Close, rejection and revocation)
+// and protocol failures are not evidence of a lost network path.
+func pathFailureCategory(err error) string {
+	var idle *quic.IdleTimeoutError
+	var reset *quic.StatelessResetError
+	var op *net.OpError
+	var app *quic.ApplicationError
+	var protocolErr *quic.TransportError
+	switch {
+	case errors.As(err, &app), errors.As(err, &protocolErr):
+		return ""
+	case errors.Is(err, quic.ErrTransportClosed):
+		return "socket_closed"
+	case errors.As(err, &op) && (op.Net == "udp" || op.Net == "udp4" || op.Net == "udp6") && (op.Op == "read" || op.Op == "write"):
+		// If a write to the lost socket wins the race against the read
+		// loop, quic-go can propagate the UDP error directly.
+		if errors.Is(op.Err, net.ErrClosed) {
+			return "socket_closed"
+		}
+		return "udp_io_failed"
+	case errors.As(err, &idle):
+		return "idle_timeout"
+	case errors.As(err, &reset):
+		return "stateless_reset"
+	}
+	return ""
+}
+
+// Called only for a previously admitted session after reaping. Retain the
+// intent while offline, without declaring that the network identity changed.
+// The usual timer owns all dialing, quota, authorization and backoff checks.
+func (p *Pool) lostPathLocked(s *poolSession, now time.Time) {
+	if p.cfg.Failover == nil || p.closed || p.draining || p.ctx.Err() != nil ||
+		p.outage.port != 0 || s.creationEpoch != p.admissionEpoch || s.draining || s.fence != 0 {
+		return
+	}
+	for _, other := range p.sessions {
+		if !other.draining {
+			return
+		}
+	}
+	addr, ok := s.client.localAddr.(*net.UDPAddr)
+	if !ok || addr == nil || addr.Port <= 0 || addr.Port > 65535 {
+		return
+	}
+	p.outage = pathOutage{port: uint16(addr.Port), since: now, lastReply: s.client.lastPathReply(), lostSession: true}
+	// Repeated immediate disconnects after successful authentication must
+	// not turn the maintenance clock into a ticket request loop.
+	if s.quickReconnects > 0 && now.Sub(s.born) < 10*time.Second {
+		p.outage.failures = s.quickReconnects
+		p.retryAfter = now.Add(p.outage.delay())
+		p.createError = ErrClosed
+	}
 }
 
 func (o pathOutage) delay() time.Duration {
@@ -146,7 +273,7 @@ func (p *Pool) checkPathsLocked(now time.Time) bool {
 			if switched {
 				started = now
 			}
-			p.outage = pathOutage{port: c.localAddr.(*net.UDPAddr).AddrPort().Port(), since: started}
+			p.outage = pathOutage{port: c.localAddr.(*net.UDPAddr).AddrPort().Port(), since: started, lastReply: c.lastPathReply()}
 			p.signalLocked()
 			return true
 		}

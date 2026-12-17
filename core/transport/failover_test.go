@@ -24,28 +24,29 @@ func TestFailoverLostPacketsAndEgress(t *testing.T) {
 func TestFailoverOutageBackoff(t *testing.T) {
 	hold := false
 	f := FailoverConfig{Offline: func() bool { return hold }}
+	w := new(pathWaiter)
 	now := time.Now()
-	if !f.start(now) || f.start(now) {
+	if !f.start(now, w, pathOutage{}) || f.start(now, w, pathOutage{}) {
 		t.Fatal("параллельная попытка")
 	}
-	f.finish(false)
-	if f.start(now) || !f.start(now.Add(2*time.Second)) {
+	f.finish(false, nil)
+	if f.start(now, w, pathOutage{}) || !f.start(now.Add(2*time.Second), w, pathOutage{}) {
 		t.Fatal("быстрый повтор")
 	}
-	f.finish(false)
-	if f.start(now.Add(7 * time.Second)) {
+	f.finish(false, nil)
+	if f.start(now.Add(7*time.Second), w, pathOutage{}) {
 		t.Fatal("нет backoff")
 	}
 	hold = true
-	if f.start(now.Add(time.Minute)) {
+	if f.start(now.Add(time.Minute), w, pathOutage{}) {
 		t.Fatal("попытка во время OfflineHold")
 	}
 	hold = false
-	if !f.start(now.Add(time.Minute)) {
+	if !f.start(now.Add(time.Minute), w, pathOutage{}) {
 		t.Fatal("повтор после обрыва")
 	}
-	f.finish(true)
-	if !f.start(time.Now()) {
+	f.finish(true, nil)
+	if !f.start(time.Now(), w, pathOutage{}) {
 		t.Fatal("backoff после восстановления")
 	}
 }

@@ -1,6 +1,17 @@
 import pathlib, unittest
 ROOT=pathlib.Path(__file__).resolve().parents[2]
 class InstallerContract(unittest.TestCase):
+ def test_gui_pin_comes_from_the_build(self):
+  iss=(ROOT/'installer/setup.iss').read_text(encoding='utf-8-sig')
+  headers,code=iss.split('[Code]',1)
+  self.assertIn(r'#define IncomingGuiHash GetSHA256OfFile(StageRoot + "\payload\gui\VELIQ.exe")',headers)
+  self.assertNotIn('GetSHA256OfFile(',code)
+  self.assertIn("Lowercase('{#IncomingGuiHash}')",code)
+  tx=(ROOT/'installer/transaction.ps1').read_text(encoding='utf-8-sig')
+  replace=tx.split('function Replace-OwnedGui',1)[1].split('function Resume-OwnedGui',1)[0]
+  self.assertLess(replace.index('INSTALL_GUI_SOURCE_HASH_MISMATCH'),replace.index('$destination.SetLength(0)'))
+  self.assertIn('INSTALL_GUI_COPY_HASH_MISMATCH',replace)
+  self.assertIn('Install-VeliqVerifiedFile $IncomingGui $target $IncomingGuiSha256',replace)
  def test_compact_install_screen(self):
   iss=(ROOT/'installer/setup.iss').read_text(encoding='utf-8-sig')
   for expected in ('WizardStyle=classic','DisableWelcomePage=yes','DisableReadyPage=no',

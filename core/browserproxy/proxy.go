@@ -34,6 +34,7 @@ import (
 var (
 	ErrOwnerLookup  = errors.New("TCP_OWNER_LOOKUP_FAILED")
 	ErrOwnerToken   = errors.New("OWNER_TOKEN_QUERY_FAILED")
+	ErrOwnerUnset   = errors.New("OWNER_SID_UNCONFIGURED")
 	ErrOwnerSID     = errors.New("OWNER_SID_MISMATCH")
 	ErrOwnerProfile = errors.New("OWNER_PROFILE_MISMATCH")
 	ErrOriginDNS    = errors.New("ORIGIN_DNS_FAILED")
@@ -68,6 +69,9 @@ type Trial struct {
 	DurationMS       int64  `json:"duration_ms"`
 }
 type Plan struct {
+	// Local diagnostic only. Distinct public A records considered after a
+	// shared-address guard; zero for other paths, nine for budget exceeded.
+	SharedAddresses       uint8  `json:"-"`
 	AutopilotRelayAddress string `json:"-"`
 	// Snapshot of the shared listener's browser role before OPEN. It cannot be
 	// borrowed by an ordinary tunnel when profiles change during socket setup.
@@ -530,7 +534,7 @@ func (s *Server) handle(c net.Conn, acceptedAt time.Time) {
 	request.Header.Del("Neexitlag-Plain")
 	if e != nil {
 		reason := "PROXY_AUTHORIZATION_FAILED"
-		for _, kind := range []error{ErrOwnerLookup, ErrOwnerToken, ErrOwnerSID, ErrOwnerProfile} {
+		for _, kind := range []error{ErrOwnerLookup, ErrOwnerToken, ErrOwnerUnset, ErrOwnerSID, ErrOwnerProfile} {
 			if errors.Is(e, kind) {
 				reason = kind.Error()
 				break
@@ -832,6 +836,7 @@ func (s *Server) handle(c net.Conn, acceptedAt time.Time) {
 	setCloseCause()
 	finish(result, uint64(tx.n), uint64(rx))
 }
+
 // Only fixed local stage names cross the loopback boundary. Never relay
 // an origin address, policy details or the underlying error text.
 func writeGatewayError(c net.Conn, stage string) {

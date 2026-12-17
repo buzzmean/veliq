@@ -1,5 +1,8 @@
 # Contract validation only, no install, policy, registry, service or network.
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
+& (Join-Path $PSScriptRoot 'installer-contention-checks.ps1')
+& (Join-Path $PSScriptRoot 'installer-service-contention-checks.ps1')
+& (Join-Path $PSScriptRoot 'installer-package-failure-checks.ps1')
 . (Join-Path $PSScriptRoot '../../installer/package-contract.ps1')
 $root=Join-Path ([IO.Path]::GetTempPath()) ('veliq-package-fixture-'+[guid]::NewGuid().ToString('N'))
 function Get-FileHash {param([string]$LiteralPath,[string]$Algorithm='SHA256')
@@ -8,7 +11,7 @@ function Get-FileHash {param([string]$LiteralPath,[string]$Algorithm='SHA256')
  Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath $LiteralPath -Algorithm $Algorithm
 }
 try{
- $names=@('service/veliq-service.exe','gui/VELIQ.exe','driver/WinDivert.dll','driver/WinDivert64.sys','driver/pins.json','public/ca.pem','public/release.json','installer/install-package.ps1','installer/package-contract.ps1','installer/install-safety.ps1','installer/install-scope.ps1','installer/transaction.ps1')
+ $names=@('service/veliq-service.exe','gui/VELIQ.exe','driver/WinDivert.dll','driver/WinDivert64.sys','driver/pins.json','public/ca.pem','public/release.json','installer/install-package.ps1','installer/package-contract.ps1','installer/install-safety.ps1','installer/install-scope.ps1','installer/transaction.ps1','installer/update-progress.ps1')
  foreach($name in $names){$p=Join-Path $root $name;[void][IO.Directory]::CreateDirectory((Split-Path $p));[IO.File]::WriteAllText($p,'fixture')}
  $rsa=[Security.Cryptography.RSACryptoServiceProvider]::new(2048);$rsa.PersistKeyInCsp=$false
  $request=[Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=VELIQ-CI-ONLY',$rsa,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)

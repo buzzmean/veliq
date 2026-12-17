@@ -10,4 +10,7 @@
   <Error Condition="'$(Version)' != '$(VeliqReleaseVersion)'" Text="RELEASE_VERSION_OVERRIDE_REFUSED"/>
  </Target>
  <ItemGroup><ProjectReference Include="../desktop-core/Veliq.Client.csproj"/><Resource Include="Assets/VELIQ.ico"/><Resource Include="Assets/Tray/*.ico"/><Resource Include="Assets/Fonts/*.ttf"/></ItemGroup>
+ <ItemGroup>
+  <EmbeddedResource Include="../../installer/update-progress.ps1" LogicalName="VELIQ.update-progress.ps1" />
+ </ItemGroup>
 </Project>

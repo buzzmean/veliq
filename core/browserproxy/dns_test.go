@@ -322,3 +322,20 @@ func TestAlternativeDNSAllProvidersCanRepairValidButBadFirstAnswer(t *testing.T)
 		t.Fatal(a, err, calls.Load())
 	}
 }
+
+func TestOrdinaryDoHUsesProviderDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var bounded atomic.Int32
+	var calls atomic.Int32
+	_, err := NewDoHResolver().Lookup(ctx, "ordinary.example.org", func(dial context.Context, _ netip.AddrPort) (net.Conn, error) {
+		calls.Add(1)
+		if deadline, ok := dial.Deadline(); ok && time.Until(deadline) <= 600*time.Millisecond {
+			bounded.Add(1)
+		}
+		return nil, io.ErrUnexpectedEOF
+	})
+	if err == nil || calls.Load() != 2 || bounded.Load() != 2 {
+		t.Fatalf("provider deadlines: %d of %d, err=%v", bounded.Load(), calls.Load(), err)
+	}
+}

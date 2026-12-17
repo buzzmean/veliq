@@ -32,6 +32,7 @@ public partial class MainWindow : Window
         games.Diagnostic+=model.RecordGuiDiagnostic;
  LocalPorts.Text="443";LocalSplitPosition.Text="1";
         DataContext = model;
+        model.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(model.UpdateAttempt)) FollowInstallation(); };
         model.PropertyChanged += (_, args) => {
             if (serviceClient == null && args.PropertyName == nameof(DesktopViewModel.Optimizing) && !model.Optimizing)
                 BrowserNativePolicy.RequestRefresh(); // owner-user GP, also when SCM/IPC disappears
@@ -162,8 +163,11 @@ public partial class MainWindow : Window
         Activate();
     }
     bool closingReady;
-    internal void ExitForSetup()
+    internal async void ExitForSetup()
     {
+        if (exitingForSetup || closingReady) return;
+        exitingForSetup = true;
+        await WaitForUpdateWindowAsync();
         if (closingReady) return;
         // Installer teardown is temporary. Do not change the user preference.
         exiting = closingReady = true;
@@ -174,7 +178,7 @@ public partial class MainWindow : Window
 
     internal async void Exit()
     {
-        if (closingReady || Disconnect.Pending) return;
+        if (exitingForSetup || closingReady || Disconnect.Pending) return;
         exiting = true;
         hiddenTray.SetHidden(false);
         polling.SetVisible(false);
@@ -192,7 +196,7 @@ public partial class MainWindow : Window
             : "Завершаем соединения и возвращаем настройки сети. Окно закроется автоматически.";
         RenderTray("connecting", ExitHeading.Text);
         var stopped = await Disconnect.TryStopAsync(service, model.DisableRoutingForExitAsync);
-        if (closingReady) return;
+        if (closingReady || exitingForSetup) return;
         if (stopped)
         {
             closingReady = true;

@@ -17,6 +17,11 @@ import (
 // *same* HTTPS server. It never rewrites the URL, Host, TLS identity or trust
 // roots. The second entry point must forward bytes, not terminate TLS.
 func HTTPSClientWithFallback(caPath, primaryURL, fallbackAddr string) (*http.Client, error) {
+	client, _, err := TrackedHTTPSClient(caPath, primaryURL, fallbackAddr)
+	return client, err
+}
+
+func httpsClientWithPaths(caPath, primaryURL, fallbackAddr string, paths *TLSPaths) (*http.Client, error) {
 	client, err := HTTPSClient(caPath)
 	if err != nil || fallbackAddr == "" {
 		return client, err
@@ -49,7 +54,7 @@ func HTTPSClientWithFallback(caPath, primaryURL, fallbackAddr string) (*http.Cli
 	// Only a connection that has completed and verified TLS may win. A
 	// listening primary can still stall or present the wrong certificate.
 	// Keep the default path for proxy connections.
-	transport.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+	dial := func(ctx context.Context, network, addr, prefer string) (net.Conn, error) {
 		serverName, _, err := net.SplitHostPort(addr)
 		if err != nil {
 			return nil, err
@@ -76,14 +81,25 @@ func HTTPSClientWithFallback(caPath, primaryURL, fallbackAddr string) (*http.Cli
 		if !strings.EqualFold(addr, origin) {
 			return connect(ctx, network, addr)
 		}
-		return raceControlPlaneTLS(ctx, connect, network, addr, alternate.String(), 200*time.Millisecond)
+		if prefer != "" {
+			return paths.dialPaths(ctx, connect, network, addr, alternate.String(), 0, prefer)
+		}
+		return paths.race(ctx, connect, network, addr, alternate.String(), paths.delay(time.Now()))
 	}
+	transport.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return dial(ctx, network, addr, "")
+	}
+	paths.tickets = ticketRouting{origin: origin, alternate: alternate, transport: transport, dial: dial}
 	return client, nil
 }
 
 type controlPlaneDial func(context.Context, string, string) (net.Conn, error)
 
-func raceControlPlaneTLS(ctx context.Context, dial controlPlaneDial, network, primary, fallback string, delay time.Duration) (net.Conn, error) {
+func (paths *TLSPaths) race(ctx context.Context, dial controlPlaneDial, network, primary, fallback string, delay time.Duration) (net.Conn, error) {
+	return paths.dialPaths(ctx, dial, network, primary, fallback, delay, "")
+}
+
+func (paths *TLSPaths) dialPaths(ctx context.Context, dial controlPlaneDial, network, primary, fallback string, delay time.Duration, prefer string) (net.Conn, error) {
 	raceCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -111,26 +127,42 @@ func raceControlPlaneTLS(ctx context.Context, dial controlPlaneDial, network, pr
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	start(primary)
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
+	first, second := primary, fallback
+	if prefer == "backup" {
+		first, second = second, first
+	}
+	start(first)
 	active := 1
-	backupStarted := false
+	secondStarted := false
 	var failures []error
-	startBackup := func() {
-		if !backupStarted {
-			backupStarted = true
+	startSecond := func() {
+		if !secondStarted {
+			secondStarted = true
 			active++
-			start(fallback)
+			start(second)
 		}
 	}
 
+	// A recently failed ticket path may still be the fastest TLS peer.
+	// Give its alternative this fresh request's connection budget. An
+	// actual dial or TLS error still starts the other path immediately,
+	// before any proof has been sent. Normal traffic keeps its race.
+	var kickoff <-chan time.Time
+	if prefer == "" {
+		if delay == 0 {
+			startSecond()
+		} else {
+			timer := time.NewTimer(delay)
+			defer timer.Stop()
+			kickoff = timer.C
+		}
+	}
 	for active > 0 {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-timer.C:
-			startBackup()
+		case <-kickoff:
+			startSecond()
 		case r := <-results:
 			active--
 			if err := ctx.Err(); err != nil {
@@ -140,14 +172,20 @@ func raceControlPlaneTLS(ctx context.Context, dial controlPlaneDial, network, pr
 				return nil, err
 			}
 			if r.err == nil {
+				winner := "primary"
+				if r.addr == fallback {
+					winner = "backup"
+				}
+				paths.finish(time.Now(), winner)
 				return r.conn, nil
 			}
 			if r.conn != nil {
 				r.conn.Close()
 			}
 			failures = append(failures, fmt.Errorf("control plane TLS path %s: %w", r.addr, r.err))
-			startBackup()
+			startSecond()
 		}
 	}
+	paths.finish(time.Now(), "")
 	return nil, errors.Join(failures...)
 }

@@ -61,6 +61,9 @@ type Key struct {
 type Engine struct {
 	GameQoS        *LocalQoS
 	BulkDownload   func(Flow) bool
+	// RecoveryTCP may nominate an already authenticated endpoint for a new
+	// implicit TCP flow. Configured once before the engine is published.
+	RecoveryTCP func(Flow, Route, Relay) (id, address string)
 	healthMu       sync.Mutex
 	health         map[udpHealthKey]udpHealth
 	mu             sync.Mutex
@@ -68,7 +71,7 @@ type Engine struct {
 	relays         map[string]Relay
 	fleet          FleetRelay
 	exactRelays    map[string]exactRelay
-	flows          map[Key]Flow
+	flows          map[Key]*Flow
 	legacyImplicit int
 	fleetImplicit  int
 	limit          int
@@ -85,7 +88,7 @@ func New(limit int) *Engine {
 	if limit <= 0 {
 		limit = 4096
 	}
-	return &Engine{health: map[udpHealthKey]udpHealth{}, policies: make(map[string]Policy), relays: make(map[string]Relay), exactRelays: make(map[string]exactRelay), flows: make(map[Key]Flow), limit: limit}
+	return &Engine{health: map[udpHealthKey]udpHealth{}, policies: make(map[string]Policy), relays: make(map[string]Relay), exactRelays: make(map[string]exactRelay), flows: make(map[Key]*Flow), limit: limit}
 }
 func (e *Engine) SetAutoSelector(pick func(Flow) Policy) {
 	e.mu.Lock()
@@ -173,7 +176,7 @@ func (e *Engine) reserve(f Flow) (Key, Policy, Relay, error) {
 	f.Route = p.Route
 	f.CreatedAt = time.Now()
 	f.LastActivity = f.CreatedAt
-	e.flows[k] = f
+	e.flows[k] = &f
 	if p.fleet != nil {
 		return k, p, nil, nil
 	}
@@ -190,13 +193,19 @@ func (e *Engine) flowRoute(f Flow) (Route, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	active, ok := e.flows[key(f)]
-	return active.Route, ok
+	if !ok {
+		return Route{}, false
+	}
+	return active.Route, true
 }
 
 func (e *Engine) remove(k Key) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	f := e.flows[k]
+	if f == nil {
+		return
+	}
 	if f.legacyImplicit {
 		e.legacyImplicit--
 	}
@@ -213,21 +222,26 @@ func (e *Engine) SetTrafficObserver(fn func(Flow, uint64, uint64)) {
 	e.onBytes = fn
 	e.mu.Unlock()
 }
-func (e *Engine) account(k Key, tx, rx uint64) {
+
+// A read or write may complete after Close releases the tuple for reuse.
+// Keep the original reservation alive until its last I/O completion.
+func (e *Engine) account(bound *Flow, tx, rx uint64) {
+	if bound == nil {
+		return
+	}
 	e.mu.Lock()
-	f, ok := e.flows[k]
+	bound.LastActivity = time.Now()
 	callback := e.onBytes
-	if ok {
-		f.LastActivity = time.Now()
-		e.flows[k] = f
+	if callback == nil || bound.Route.Direct() {
+		e.mu.Unlock()
+		return
 	}
+	snapshot := *bound
 	e.mu.Unlock()
-	if ok && callback != nil && f.Route.RelayID != "" {
-		callback(f, tx, rx)
-	}
+	callback(snapshot, tx, rx)
 }
 
-func (e *Engine) pinRoute(k Key, r Route) {
+func (e *Engine) pinRoute(k Key, r Route) *Flow {
 	e.mu.Lock()
 	f := e.flows[k]
 	if f.legacyImplicit && r.Direct() {
@@ -235,18 +249,18 @@ func (e *Engine) pinRoute(k Key, r Route) {
 		e.legacyImplicit--
 	}
 	f.Route = r
-	e.flows[k] = f
 	e.mu.Unlock()
+	return f
 }
-func (e *Engine) direct(k Key) {
-	e.pinRoute(k, Route{})
+func (e *Engine) direct(k Key) *Flow {
+	return e.pinRoute(k, Route{})
 }
 func (e *Engine) Snapshot() []Flow {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	out := make([]Flow, 0, len(e.flows))
 	for _, f := range e.flows {
-		out = append(out, f)
+		out = append(out, *f)
 	}
 	return out
 }
@@ -275,6 +289,7 @@ func (e *Engine) openUDP(ctx context.Context, f Flow, payloadLimit int) (Datagra
 		ctx = protocol.WithGameDatagram(ctx)
 	}
 	f.Protocol = "udp"
+	var bound *Flow
 	k, p, r, err := e.reserve(f)
 	if err != nil {
 		return nil, err
@@ -295,8 +310,8 @@ func (e *Engine) openUDP(ctx context.Context, f Flow, payloadLimit int) (Datagra
 			}
 			return nil, fmt.Errorf("%w: %w", ErrFleetPolicy, err)
 		}
-		e.pinRoute(k, Route{RelayID: id})
-		return &trackedUDP{Datagram: d, e: e, k: k}, nil
+		bound = e.pinRoute(k, Route{RelayID: id})
+		return &trackedUDP{Datagram: d, e: e, k: k, bound: bound}, nil
 	}
 	var d Datagram
 	if !p.Route.Direct() {
@@ -322,7 +337,7 @@ func (e *Engine) openUDP(ctx context.Context, f Flow, payloadLimit int) (Datagra
 			d, err = provider.OpenDatagram(attempt, f.Destination)
 			stop()
 			if err == nil && d != nil {
-				e.pinRoute(k, route)
+				bound = e.pinRoute(k, route)
 				break
 			}
 			d = nil
@@ -333,7 +348,7 @@ func (e *Engine) openUDP(ctx context.Context, f Flow, payloadLimit int) (Datagra
 		}
 	}
 	if d == nil {
-		e.direct(k)
+		bound = e.direct(k)
 		c, er := (&net.Dialer{}).DialContext(ctx, "udp", f.Destination.String())
 		err = er
 		if err == nil {
@@ -361,10 +376,11 @@ func (e *Engine) openUDP(ctx context.Context, f Flow, payloadLimit int) (Datagra
 			return provider.OpenDatagram(ctx, f.Destination)
 		}}
 	}
-	return &trackedUDP{Datagram: d, e: e, k: k}, nil
+	return &trackedUDP{Datagram: d, e: e, k: k, bound: bound}, nil
 }
 func (e *Engine) OpenTCP(ctx context.Context, f Flow) (net.Conn, error) {
 	f.Protocol = "tcp"
+	var bound *Flow
 	k, p, r, err := e.reserve(f)
 	if err != nil {
 		return nil, err
@@ -385,8 +401,24 @@ func (e *Engine) OpenTCP(ctx context.Context, f Flow) (net.Conn, error) {
 			}
 			return nil, fmt.Errorf("%w: %w", ErrFleetPolicy, err)
 		}
-		e.pinRoute(k, Route{RelayID: id})
-		return e.download(f, &trackedTCP{Conn: conn, e: e, k: k, relayID: id, fleetBound: true}), nil
+		bound = e.pinRoute(k, Route{RelayID: id})
+		return e.download(f, &trackedTCP{Conn: conn, e: e, k: k, bound: bound, relayID: id, fleetBound: true}), nil
+	}
+	// A mandatory AUTO route can outlive both sessions behind a logical
+	// provider. Switch only before the very first OPEN. Never reinterpret
+	// explicit rules, measured targets, existing flows, fleet or UDP.
+	if e.RecoveryTCP != nil && !p.Route.Direct() && p.ImplicitRelay && p.BlockOnFailure &&
+		!p.ExactRelay && !p.PreferMeasuredRelay && len(p.Backups) == 0 &&
+		f.Destination.Port() != 53 && !LocalDestination(f.Destination.Addr()) && !ExistingFlow(ctx) {
+		id, address := e.RecoveryTCP(f, p.Route, r)
+		if id != "" && address != "" && id != p.Route.RelayID {
+			e.mu.Lock()
+			node := e.exactRelays[id]
+			if node.address == address && node.relay != nil && (e.fleet == nil || !e.fleet.Enabled()) {
+				p.Route, r = Route{RelayID: id}, node.relay
+			}
+			e.mu.Unlock()
+		}
 	}
 	var c net.Conn
 	var relayID string
@@ -410,7 +442,7 @@ func (e *Engine) OpenTCP(ctx context.Context, f Flow) (net.Conn, error) {
 			c, err = provider.OpenTCP(attempt, f.Destination)
 			stop()
 			if err == nil && c != nil {
-				e.pinRoute(k, route)
+				bound = e.pinRoute(k, route)
 				relayID = route.RelayID
 				break
 			}
@@ -422,17 +454,18 @@ func (e *Engine) OpenTCP(ctx context.Context, f Flow) (net.Conn, error) {
 		}
 	}
 	if c == nil {
-		e.direct(k)
+		bound = e.direct(k)
 		c, err = (&net.Dialer{}).DialContext(ctx, "tcp", f.Destination.String())
 	}
 	if err != nil {
 		e.remove(k)
 		return nil, err
 	}
-	return e.download(f, &trackedTCP{Conn: c, e: e, k: k, relayID: relayID}), nil
+	return e.download(f, &trackedTCP{Conn: c, e: e, k: k, bound: bound, relayID: relayID}), nil
 }
 
 type trackedUDP struct {
+	bound *Flow
 	Datagram
 	e    *Engine
 	k    Key
@@ -442,14 +475,14 @@ type trackedUDP struct {
 func (f *trackedUDP) Send(b []byte) error {
 	err := f.Datagram.Send(b)
 	if err == nil {
-		f.e.account(f.k, uint64(len(b)), 0)
+		f.e.account(f.bound, uint64(len(b)), 0)
 	}
 	return err
 }
 func (f *trackedUDP) Receive(ctx context.Context) ([]byte, error) {
 	b, err := f.Datagram.Receive(ctx)
 	if err == nil {
-		f.e.account(f.k, 0, uint64(len(b)))
+		f.e.account(f.bound, 0, uint64(len(b)))
 	}
 	return b, err
 }
@@ -521,6 +554,7 @@ func (f *directUDP) Receive(ctx context.Context) ([]byte, error) {
 func (f *directUDP) Close() error { return f.c.Close() }
 
 type trackedTCP struct {
+	bound *Flow
 	net.Conn
 	relayID    string
 	e          *Engine
@@ -536,14 +570,14 @@ func (f *trackedTCP) FleetRelayBound() bool { return f.fleetBound }
 func (f *trackedTCP) Read(b []byte) (int, error) {
 	n, err := f.Conn.Read(b)
 	if n > 0 {
-		f.e.account(f.k, 0, uint64(n))
+		f.e.account(f.bound, 0, uint64(n))
 	}
 	return n, err
 }
 func (f *trackedTCP) Write(b []byte) (int, error) {
 	n, err := f.Conn.Write(b)
 	if n > 0 {
-		f.e.account(f.k, uint64(n), 0)
+		f.e.account(f.bound, uint64(n), 0)
 	}
 	return n, err
 }

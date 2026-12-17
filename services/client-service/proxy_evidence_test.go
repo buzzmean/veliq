@@ -64,8 +64,12 @@ func TestProxyLocalEvidence(t *testing.T) {
 	r := browserproxy.Record{Result: "ORIGIN_PLAN_FAILED", Domain: "private.invalid", Owner: browserproxy.Owner{PID: 7, Birth: 9, Exe: "codex.exe"}}
 	r.Plan.Policy.Action = flowpolicy.Block
 	r.Plan.Policy.Source = "anticheat_safe_mode"
+	r.Plan.Policy.Reason = "private.invalid"
 	for range 11 {
 		c.observeProxyDiagnostic(r)
+	}
+	if got := read(); !strings.Contains(got, `"chat.other":11`) || strings.Contains(got, "private.invalid") {
+		t.Fatal("unbounded compatibility reason or missing aggregate")
 	}
 	events := d.takeRepeats()
 	if len(events) != 1 || events[0].Occurrences != 11 {

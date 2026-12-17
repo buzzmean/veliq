@@ -32,6 +32,7 @@ func (c *Controller) observeProxyDiagnostic(r browserproxy.Record) {
 	if d == nil {
 		return
 	}
+	d.proxyFailures.observeSharedAddress(r)
 	// Bounded Store compatibility evidence, without URLs, headers or payloads.
 	// This observer receives the already authenticated proxy owner; byte exchange
 	// proves proxy reachability, not HTTP/catalog success (TLS stays opaque).
@@ -88,7 +89,10 @@ type diagnosticUpload struct {
 	reply   chan clubhealth.Batch
 }
 type diagnosticStatus struct {
-	ProxyFailures map[string]uint64 `json:"proxy_failures,omitempty"`
+	SharedAddressPaths  map[string]uint64 `json:"shared_address_paths,omitempty"`
+	CompatibilityBlocks map[string]uint64 `json:"compatibility_blocks,omitempty"`
+
+	ProxyFailures map[string]uint64       `json:"proxy_failures,omitempty"`
 	PC            string                  `json:"pc"`
 	Version       string                  `json:"version"`
 	Pending       int                     `json:"pending"`
@@ -99,22 +103,22 @@ type diagnosticStatus struct {
 	Events        []clubhealth.Diagnostic `json:"events"`
 }
 type persistentDiagnostics struct {
-	allowNetwork func() bool
+	allowNetwork  func() bool
 	proxyFailures proxyEvidence
-	smart      *smartClientFilter
-	flight     atomic.Pointer[flightRecorderRuntime]
-	repeatMu   sync.Mutex
-	repeats    map[clubhealth.Diagnostic]diagnosticRepeat
-	done       chan struct{}
-	write      func([]byte) error // Isolated fixture only; never configured through IPC.
-	input      chan diagnosticInput
-	clubInputs chan diagnosticInput
-	uploadWake chan struct{}
-	uploads    chan diagnosticUpload
-	dropped    atomic.Uint64
-	cp         atomic.Pointer[controlclient.Client]
-	status     atomic.Pointer[diagnosticStatus]
-	base       clubhealth.Diagnostic
+	smart         *smartClientFilter
+	flight        atomic.Pointer[flightRecorderRuntime]
+	repeatMu      sync.Mutex
+	repeats       map[clubhealth.Diagnostic]diagnosticRepeat
+	done          chan struct{}
+	write         func([]byte) error // Isolated fixture only; never configured through IPC.
+	input         chan diagnosticInput
+	clubInputs    chan diagnosticInput
+	uploadWake    chan struct{}
+	uploads       chan diagnosticUpload
+	dropped       atomic.Uint64
+	cp            atomic.Pointer[controlclient.Client]
+	status        atomic.Pointer[diagnosticStatus]
+	base          clubhealth.Diagnostic
 }
 
 func (d *persistentDiagnostics) event(component, observer, state, code string) clubhealth.Diagnostic {

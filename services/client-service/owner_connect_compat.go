@@ -100,8 +100,31 @@ func (c *Controller) compatibleOwnerConnect(id wp.ProcessIdentity, t wp.Tuple, q
 			(d.Policy.Source == "auto_direct_default" || d.Policy.Source == "learned") &&
 			d.Route.Direct() && !d.Route.Local() && t.Source == q.Source && t.Destination.Port() == q.Port &&
 			c.antiCheat.view.Load().Suspended && !directOnlyFlow(t)
-		if final.BlockOnFailure || (r.Source != "auto_direct_default" && !learned) || r.Fallback != flowpolicy.FailOpen ||
-			!final.Route.Direct() || c.cs2RestrictedOrigin(host) || c.directProxyRestrictedAddress(p, t) {
+		// Record only the first failed guard. Preserve short-circuit order.
+		var blocked string
+		switch {
+		case final.BlockOnFailure:
+			blocked = pauseStrictFallback
+		case (r.Source != "auto_direct_default" && !learned) || r.Fallback != flowpolicy.FailOpen || !final.Route.Direct():
+			blocked = pauseRoute
+		case c.cs2RestrictedOrigin(host):
+			blocked = pauseOrigin
+		case c.directProxyRestrictedAddress(p, t):
+			blocked = pauseAddress
+		}
+		if blocked != "" {
+			safe.Policy.Reason = blocked
+			// Only the provisional restriction on a single shared address
+			// may carry the network of an otherwise ordinary discovery flow.
+			// Never carry an exception for a profile, rule or strict fallback.
+			if blocked == pauseAddress && p.AppPreset == "automatic-discovery" &&
+				p.RelayID == "" && p.Fallback == "" && len(p.Rules) == 0 &&
+				ordinaryOwnerDirect(d.Policy) && ordinaryOwnerDirect(r) &&
+				d.Route.Direct() && !d.Route.Local() && !final.Route.Local() &&
+				t.Source == q.Source && t.Destination.Port() == q.Port &&
+				!directOnlyFlow(t) && c.antiCheat.view.Load().Suspended {
+				safe.Network = final.Network
+			}
 			return safe
 		}
 	case flowpolicy.RelayRequired:

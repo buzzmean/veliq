@@ -147,7 +147,7 @@ func TestRaceUsesBackupForHungPrimaryAndClosesLoser(t *testing.T) {
 	if err := loserPeer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	got, err := raceControlPlaneTLS(ctx, dial, "tcp", "primary", "backup", time.Millisecond)
+	got, err := new(TLSPaths).race(ctx, dial, "tcp", "primary", "backup", time.Millisecond)
 	if err != nil || got != winner {
 		t.Fatalf("wrong winner: %v %v", got, err)
 	}
@@ -170,7 +170,7 @@ func TestRacePrimaryWinsWithoutStartingBackup(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	c, err := raceControlPlaneTLS(ctx, dial, "tcp", "primary", "backup", time.Second)
+	c, err := new(TLSPaths).race(ctx, dial, "tcp", "primary", "backup", time.Second)
 	if c != nil {
 		c.Close()
 	}
@@ -178,7 +178,7 @@ func TestRacePrimaryWinsWithoutStartingBackup(t *testing.T) {
 		t.Fatalf("fast direct path changed: %v %v backup=%t", c, err, backup.Load())
 	}
 	cancel()
-	if _, err := raceControlPlaneTLS(ctx, dial, "tcp", "primary", "backup", time.Second); !errors.Is(err, context.Canceled) {
+	if _, err := new(TLSPaths).race(ctx, dial, "tcp", "primary", "backup", time.Second); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled context: %v", err)
 	}
 }

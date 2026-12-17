@@ -58,7 +58,7 @@ Name: "desktopicon"; Description: "Создать ярлык на рабочем
 Filename: "{cmd}"; Parameters: "/d /c exit 0"; Description: "{code:LaunchDescription}"; Flags: postinstall unchecked
 [Code]
 var ExistingInstall, ExistingManifest, PackageCompleted: Boolean;
-    InstalledVersion, SelectedOperation, InstallScanDirectory, DiagnosticPath: String;
+    InstalledVersion, SelectedOperation, InstallScanDirectory, DiagnosticPath, FailureSummary: String;
     OperationPage: TInputOptionWizardPage;
     UpdateOption, ReinstallOption, Revision, CurrentPage: Integer;
 {POLICY}

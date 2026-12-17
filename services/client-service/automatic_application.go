@@ -23,8 +23,17 @@ import (
 // process-wide relay preference. The backend authenticates PID + creation time.
 // A user profile always wins over this default, including explicit DIRECT.
 func discoveredApplication(id wp.ProcessIdentity) (profiles.Profile, bool) {
-	name := strings.ToLower(strings.ReplaceAll(id.Path, "\\", "/"))
-	if id.PID == 0 || id.CreationTime == 0 || len(name) > 2048 || !strings.Contains(name, "/") || !strings.HasSuffix(name, ".exe") {
+	if id.PID == 0 || id.CreationTime == 0 {
+		return profiles.Profile{}, false
+	}
+	return discoveryProfileForPath(id.Path)
+}
+
+// Derive only the ephemeral profile identity. This does not authorize
+// capture, which still requires the verified process identity above.
+func discoveryProfileForPath(exe string) (profiles.Profile, bool) {
+	name := strings.ToLower(strings.ReplaceAll(exe, "\\", "/"))
+	if len(name) > 2048 || !strings.Contains(name, "/") || !strings.HasSuffix(name, ".exe") {
 		return profiles.Profile{}, false
 	}
 	// Chrome/Edge have an independently authenticated authority lane. Discovery
@@ -32,15 +41,15 @@ func discoveredApplication(id wp.ProcessIdentity) (profiles.Profile, bool) {
 	switch path.Base(name) {
 	case "chrome.exe", "msedge.exe":
 		return profiles.Profile{}, false
-	// A second network client's upstream is not an implicit AUTO target.
-	// This is not a trusted identity or an exemption from explicit profiles.
-	// automaticProfile resolves those, including BLOCK, before discovery.
+	// Do not capture another network client's own upstream while discovering
+	// unrelated applications. This is only an opt-out from implicit discovery,
+	// never evidence of a trusted owner. User profiles (including BLOCK) win.
 	case "exitlag.exe", "exitlagservice.exe", "exitlagservice64.exe",
 		"xray.exe", "sing-box.exe", "openvpn.exe", "wireguard.exe":
 		return profiles.Profile{}, false
 	}
 	sum := sha256.Sum256([]byte(name))
-	return profiles.Profile{ID: "auto-" + hex.EncodeToString(sum[:12]), Name: path.Base(name), Executables: []string{id.Path}, Mode: profiles.Auto, AppPreset: "automatic-discovery"}, true
+	return profiles.Profile{ID: "auto-" + hex.EncodeToString(sum[:12]), Name: path.Base(name), Executables: []string{exe}, Mode: profiles.Auto, AppPreset: "automatic-discovery"}, true
 }
 
 func automaticApplication(p profiles.Profile) bool {

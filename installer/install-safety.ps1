@@ -57,6 +57,14 @@ public sealed class VeliqCleanupReadHandle : IDisposable {
  static extern bool GetFileInformationByHandle(SafeFileHandle handle, out Info info);
  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
  static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint size, uint flags);
+ [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+ static extern uint GetLongPathNameW(string input, StringBuilder path, uint size);
+ public static string ExpandInnoName(string path) {
+  var output=new StringBuilder(32768);
+  uint n=GetLongPathNameW(path, output, (uint)output.Capacity);
+  if(n==0 || n>=output.Capacity) throw new IOException("INSTALL_INNO_LONG_NAME_UNAVAILABLE");
+  return output.ToString();
+ }
  SafeFileHandle handle;
  FileStream stream;
  public string FinalPath {get; private set;}
@@ -174,6 +182,13 @@ function Test-VeliqVendorCleanup([string]$Path) {
  }
  return $false
 }
+function Test-VeliqOwnedStartupCommand([string]$Command,[string]$Gui,[string]$LegacyGui) {
+ # A registry value with the same name can now belong to another application.
+ foreach($exe in @($Gui,$LegacyGui,(Join-Path (Split-Path $LegacyGui -Parent) 'NeExitLag.exe'))){
+  if($exe -and $Command -match ('\A(?:"'+[regex]::Escape($exe)+'"|'+[regex]::Escape($exe)+')(?: --autostart)?\z')){return $true}
+ }
+ return $false
+}
 function Get-VeliqUninstallName([string]$Root,[string]$Command) {
  if($Command -notmatch '\A(?:"([^"]+)"|([^"]+))\z'){throw 'INSTALL_FOREIGN_UNINSTALL_KEY'}
  $exe=if($Matches[1]){$Matches[1]}else{$Matches[2]}
@@ -181,7 +196,32 @@ function Get-VeliqUninstallName([string]$Root,[string]$Command) {
  if($name -notmatch '\Aunins[0-9]{3}\.exe\z' -or $exe -ine (Join-Path $Root $name)){throw 'INSTALL_FOREIGN_UNINSTALL_KEY'}
  return $name
 }
+function Get-VeliqRegisteredUninstaller([string]$Root,$Registration) {
+ # Match the wizard for an exact InstallLocation with or without Inno's
+ # final separator. Never resolve "..", trim arbitrary suffixes or expand
+ # environment variables in a registry value used to determine ownership.
+ $location=[string]$Registration.InstallLocation
+ $comparison=[StringComparison]::OrdinalIgnoreCase
+ if(!$Root -or $Registration.DisplayName -notlike 'VELIQ*' -or
+    (![string]::Equals($location,$Root,$comparison) -and
+     ![string]::Equals($location,($Root+'\'),$comparison))){
+  throw 'INSTALL_FOREIGN_UNINSTALL_KEY'
+ }
+ return Get-VeliqUninstallName $Root ([string]$Registration.UninstallString)
+}
+function Resolve-VeliqInnoName([string]$Path) {
+ # FileInfo.FullName can preserve 8.3 components, including the iu-* leaf.
+ # Expanding an existing name does not authorize it. The original directory,
+ # reparse flags, single child, version and hash still need verification.
+ if(!$Path.Contains('~')){return $Path}
+ if($Path -notmatch '^[a-zA-Z]:\\' -or $Path.Substring(2) -match '[:/*?]' -or $Path.Split('\') -contains '..'){return $Path}
+ try{
+  Initialize-VeliqCleanupReader
+  return [VeliqCleanupReadHandle]::ExpandInnoName($Path)
+ }catch{return $Path}
+}
 function Test-VeliqInnoCleanupDirectory([string]$Directory,[string]$ApplicationDirectory) {
+ $Directory=Resolve-VeliqInnoName $Directory
  # Inno 6.4.3 queues its own clone and directory BEFORE InitializeUninstall.
  # This is housekeeping, not a replacement of application/Windows files.
  # Never exempt arbitrary TEMP deletes or any rename/replacement operation.
@@ -191,6 +231,7 @@ function Test-VeliqInnoCleanupDirectory([string]$Directory,[string]$ApplicationD
  $canonicalParent=(Get-Item -LiteralPath $parent -Force -ErrorAction Stop).FullName.TrimEnd('\')
  $trusted=$false
  foreach($temp in Get-VeliqTemporaryRoots){
+  $temp=Resolve-VeliqInnoName $temp
   if((Test-Path -LiteralPath $temp -PathType Container) -and $canonicalParent -ieq (Get-Item -LiteralPath $temp -Force -ErrorAction Stop).FullName.TrimEnd('\')){$trusted=$true}
  }
  if(!$trusted -or !(Test-Path -LiteralPath $Directory -PathType Container)){return $false}
@@ -241,6 +282,10 @@ function Get-VeliqPendingFileEvidence($Value,[string]$ApplicationDirectory) {
   }
   # MoveFileEx can record the not-yet-created clone with a short parent name
   # and the existing directory with its long name. Match their actual paths.
+  if($source.Contains('~') -and $source -match '\\iu-[a-z0-9~_-]+\.tmp(?:\\_unins\.tmp)?$'){
+   $long=Resolve-VeliqInnoName $source
+   if($long -match '\\iu-[a-z0-9]+\.tmp(?:\\_unins\.tmp)?$'){$source=$long}
+  }
   if($source -match '\\iu-[a-z0-9]+\.tmp(?:\\_unins\.tmp)?$' -and (Test-Path -LiteralPath $source)){
    $source=(Get-Item -LiteralPath $source -Force -ErrorAction Stop).FullName
   }
@@ -283,35 +328,115 @@ function Assert-VeliqNoPendingReboot($State) {
  if(!$State.known){throw 'INSTALL_REBOOT_STATE_UNKNOWN'}
  if($State.required){throw 'INSTALL_REBOOT_REQUIRED'}
 }
-function Assert-VeliqReplaceableFile([string]$Path) {
- if(!(Test-Path -LiteralPath $Path)){return}
- $item=Get-Item -LiteralPath $Path -Force -ErrorAction Stop
- if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'INSTALL_REPARSE_POINT_REJECTED'}
- try{
-  # Opening existing bytes does not modify them. A mapped/running EXE or an
-  # incompatible sharing handle must fail before Inno deletes/copies payload.
-  $stream=[IO.File]::Open($item.FullName,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
-  $stream.Dispose()
- }catch{Write-VeliqInstallDiagnostic 'FILE_BLOCKED' @{path=$Path;code='INSTALL_FILE_IN_USE_OR_NOT_WRITABLE'};throw 'INSTALL_FILE_IN_USE_OR_NOT_WRITABLE'}
+function Test-VeliqSharingViolation([Exception]$Exception) {
+ # Static .NET methods are wrapped in a PowerShell MethodInvocationException.
+ # Inspect the original IOException, never text localized by Windows.
+ $cause=$Exception.GetBaseException()
+ if($cause -isnot [IO.IOException]){return $false}
+ if($cause.HResult -in @(-2147024864,-2147024863)){return $true} # HRESULT_FROM_WIN32(32 or 33)
+ return [Environment]::OSVersion.Platform -eq [PlatformID]::Unix -and $cause.HResult -eq 11 # EAGAIN
 }
-function Assert-VeliqInstallPreflight([string]$Directory) {
+function Assert-VeliqReplaceableFile([string]$Path,[Diagnostics.Stopwatch]$WaitBudget) {
+ if(!$WaitBudget){$WaitBudget=[Diagnostics.Stopwatch]::new()}
+ $attempts=0
+ while($true){
+  try{$attributes=[IO.File]::GetAttributes($Path)}
+  catch [IO.FileNotFoundException],[IO.DirectoryNotFoundException]{
+   if($attempts){throw}
+   return
+  }
+  if($attributes -band [IO.FileAttributes]::ReparsePoint){throw 'INSTALL_REPARSE_POINT_REJECTED'}
+  $parent=[IO.Path]::GetDirectoryName($Path)
+  while($parent){
+   if([IO.File]::GetAttributes($parent) -band [IO.FileAttributes]::ReparsePoint){throw 'INSTALL_REPARSE_POINT_REJECTED'}
+   $parent=[IO.Path]::GetDirectoryName($parent)
+  }
+  try{
+   # Probe only. No truncation, forced close or deferred replacement.
+   $stream=[IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+   $stream.Dispose()
+   break
+  }catch{
+   $native=$_.Exception.GetBaseException().HResult -band 65535
+   $remaining=3000-$WaitBudget.ElapsedMilliseconds
+   if($remaining -le 0 -or !(Test-VeliqSharingViolation $_.Exception)){
+    Write-VeliqInstallDiagnostic 'FILE_BLOCKED' @{path=$Path;code='INSTALL_FILE_IN_USE_OR_NOT_WRITABLE';native_code=$native;attempts=$attempts}
+    throw 'INSTALL_FILE_IN_USE_OR_NOT_WRITABLE'
+   }
+   $WaitBudget.Start()
+   $attempts++
+   Start-Sleep -Milliseconds ([Math]::Min(100,[int]$remaining))
+  }
+ }
+ if($attempts){
+  $WaitBudget.Stop()
+  Write-VeliqInstallDiagnostic 'FILE_RELEASED' @{attempts=$attempts;total_wait_ms=$WaitBudget.ElapsedMilliseconds}
+ }
+}
+function Assert-VeliqInstallTree([string[]]$Paths,[Diagnostics.Stopwatch]$WaitBudget) {
+ # Never recurse through a directory link. Inspect each entry when dequeued,
+ # including hidden files. Only optional/missing entries can be skipped.
+ $pending=[Collections.Generic.Queue[string]]::new()
+ foreach($path in $Paths){$pending.Enqueue($path)}
+ while($pending.Count){
+  $path=$pending.Dequeue()
+  try{$attributes=[IO.File]::GetAttributes($path)}
+  catch [IO.FileNotFoundException],[IO.DirectoryNotFoundException]{continue}
+  if($attributes -band [IO.FileAttributes]::ReparsePoint){throw 'INSTALL_REPARSE_POINT_REJECTED'}
+  if($attributes -band [IO.FileAttributes]::Directory){
+   foreach($entry in [IO.Directory]::EnumerateFileSystemEntries($path)){$pending.Enqueue($entry)}
+  }elseif($null -ne $WaitBudget){
+   # Probe again just before opening. The initial transaction scan never
+   # requests write access to the running service's files.
+   Assert-VeliqReplaceableFile $path $WaitBudget
+  }
+ }
+}
+function Assert-VeliqInstallPreflight([string]$Directory,[switch]$BeforeGuiClose) {
  Assert-VeliqNoPendingReboot (Get-VeliqInstallRebootState $Directory)
  if(!$Directory -or ![IO.Path]::IsPathRooted($Directory)){throw 'INSTALL_PREFLIGHT_PATH_INVALID'}
  if(!(Test-Path -LiteralPath $Directory)){return}
  $root=Get-Item -LiteralPath $Directory -Force -ErrorAction Stop
  if(!$root.PSIsContainer -or ($root.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'INSTALL_REPARSE_POINT_REJECTED'}
- Assert-VeliqReplaceableFile (Join-Path $Directory 'VELIQ.exe')
+ # One shared budget across all files. Uncontended updates never sleep.
+ $waitBudget=[Diagnostics.Stopwatch]::new()
+ foreach($file in @('VELIQ.exe','package.json','install-result.json','install-success.json')){
+  $path=Join-Path $Directory $file
+  if($BeforeGuiClose -and $file -eq 'VELIQ.exe'){
+   # A running GUI keeps its image mapped. Validate its type now and do the
+   # exclusive probe after the graceful exit, before touching the service.
+   Assert-VeliqInstallTree @($path) $null
+  }else{
+   Assert-VeliqReplaceableFile $path $waitBudget
+  }
+ }
  # Check exactly the directories replaced by Setup [InstallDelete]. Walk one
  # level at a time so a reparse point is rejected before following it.
- $queue=@(foreach($name in @('service','gui','tools','installer','public','driver')){Join-Path $Directory $name})
- while($queue.Count){
-  $path=$queue[0];$queue=@($queue | Select-Object -Skip 1)
-  if(!(Test-Path -LiteralPath $path)){continue}
-  $item=Get-Item -LiteralPath $path -Force -ErrorAction Stop
-  if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'INSTALL_REPARSE_POINT_REJECTED'}
-  if($item.PSIsContainer){$queue+=@(Get-ChildItem -LiteralPath $path -Force -ErrorAction Stop | ForEach-Object {$_.FullName})}
-  else{Assert-VeliqReplaceableFile $path}
+ $paths=@(foreach($name in @('service','gui','tools','installer','public','driver')){Join-Path $Directory $name})
+ Assert-VeliqInstallTree $paths $waitBudget
+}
+function Get-VeliqPreparedAttempt($Record,[string]$Root) {
+ if($Record.phase -cne 'PREPARED' -or [string]$Record.app -ine $Root -or
+    !$Record.PSObject.Properties['attempt'] -or $Record.attempt -isnot [string] -or
+    $Record.attempt -cnotmatch '\A[a-f0-9]{32}\z'){
+  throw 'JOURNAL_TRANSACTION_TARGET_INVALID'
  }
+ return [string]$Record.attempt
+}
+function Assert-VeliqPackageSuccess($Record,[string]$Root) {
+ # A success file left by an earlier installation is not a receipt for this one.
+ $attempt=Get-VeliqPreparedAttempt $Record $Root
+ $path=Join-Path $Root 'install-success.json'
+ if(!(Test-Path -LiteralPath $path -PathType Leaf)){throw 'INSTALL_TRANSACTION_SUCCESS_MISSING'}
+ $item=Get-Item -LiteralPath $path -Force
+ if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'INSTALL_REPARSE_POINT_REJECTED'}
+ try{
+  $proof=Get-Content -LiteralPath $path -Raw -Encoding UTF8|ConvertFrom-Json
+  if($proof -is [pscustomobject] -and $proof.result -is [string] -and $proof.result -ceq 'PASS' -and
+     $proof.installation_state -is [string] -and $proof.installation_state -ceq 'COMPLETED' -and
+     $proof.attempt -is [string] -and $proof.attempt -ceq $attempt){return}
+ }catch{}
+ throw 'INSTALL_TRANSACTION_SUCCESS_INVALID'
 }
 function Assert-VeliqInstalledBinaries([string]$Root,[string]$ServiceDirectory) {
  $hashes=@{}

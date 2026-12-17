@@ -73,6 +73,11 @@ try{
  $fso=New-Object -ComObject Scripting.FileSystemObject
  $shortDirectory=$fso.GetFolder($cloneDir).ShortPath
  Check (Test-VeliqInnoCleanupDirectory $shortDirectory $root) 'short TEMP alias lost cleanup ownership'
+ $shortClone=Join-Path $shortDirectory '_unins.tmp'
+ $pair=Get-VeliqPendingFileEvidence @(('*2\??\'+$shortClone),'',('*1\??\'+$cloneDir),'') $root
+ Check (!$pair.required -and $pair.cleanup -eq 2) 'paired mixed long/short Inno operations lost'
+ Check ((Get-VeliqPendingFileEvidence @($shortClone,'') $root).required) 'unpaired short cleanup bypass'
+ Check ((Get-VeliqPendingFileEvidence @($shortClone,$original,$shortDirectory,'') $root).required) 'short cleanup rename bypass'
  [void][Runtime.InteropServices.Marshal]::ReleaseComObject($fso)
  $script:registry=@{'SYSTEM\CurrentControlSet\Control\Session Manager|PendingFileRenameOperations'=$cleanup}
  $state=Get-VeliqRebootState $root
@@ -86,6 +91,7 @@ try{
  $script:fixtureProduct='VELIQ'
  [IO.File]::WriteAllText($clone,'different clone')
  Check ((Get-VeliqPendingFileEvidence $cleanup $root).required) 'clone hash mismatch bypass'
+ Check ((Get-VeliqPendingFileEvidence @($shortClone,'',$shortDirectory,'') $root).required) 'short clone hash mismatch bypass'
  [IO.File]::WriteAllText($clone,'same Inno clone')
  $extra=Join-Path $cloneDir 'foreign.dat';[IO.File]::WriteAllText($extra,'foreign')
  Check ((Get-VeliqPendingFileEvidence $cleanup $root).required) 'nonempty foreign directory bypass'

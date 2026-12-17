@@ -195,6 +195,8 @@ if($env:VELIQ_TEST_UNINSTALL_SLOT -eq '001'){
 function Get-TestUninstallState {
  $key='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{E18D91DB-2E64-4405-A05E-AB15A4192318}_is1'
  $command=(Get-ItemProperty -LiteralPath $key -Name UninstallString).UninstallString
+ $quiet=(Get-ItemProperty -LiteralPath $key -Name QuietUninstallString).QuietUninstallString
+ if($quiet -cne ($command+' /SILENT /NORESTART')){throw 'UNEXPECTED_QUIET_UNINSTALL_REGISTRATION'}
  $expected=Join-Path $app "unins$slot.exe"
  if($command -ine $expected -and $command -ine ('"'+$expected+'"')){throw 'UNEXPECTED_UNINSTALL_REGISTRATION'}
  foreach($extension in @('exe','dat')){

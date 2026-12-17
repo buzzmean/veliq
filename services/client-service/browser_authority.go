@@ -50,9 +50,9 @@ func (c *Controller) authorityOwner(ctx context.Context, source, local netip.Add
 	if err != nil || !wp.IsCurrent(id) {
 		return browserproxy.Owner{}, browserproxy.ErrOwnerLookup
 	}
-	sid, err := wp.ProcessUserSID(id)
-	if err != nil || c.BrowserOwnerSID == "" || sid != c.BrowserOwnerSID {
-		return browserproxy.Owner{}, browserproxy.ErrOwnerSID
+	sid, sidErr := wp.ProcessUserSID(id)
+	if err := browserproxy.CheckOwnerSID(c.BrowserOwnerSID, sid, sidErr); err != nil {
+		return browserproxy.Owner{}, err
 	}
 	p, ok := c.matchApplication(id)
 	profile := "owner-system-passthrough"
@@ -66,9 +66,9 @@ func (c *Controller) authorityCurrent(q browserproxy.Request) (wp.ProcessIdentit
 	if !wp.IsCurrent(id) {
 		return id, browserproxy.ErrOwnerLookup
 	}
-	sid, err := wp.ProcessUserSID(id)
-	if err != nil || c.BrowserOwnerSID == "" || sid != c.BrowserOwnerSID {
-		return id, browserproxy.ErrOwnerSID
+	sid, sidErr := wp.ProcessUserSID(id)
+	if err := browserproxy.CheckOwnerSID(c.BrowserOwnerSID, sid, sidErr); err != nil {
+		return id, err
 	}
 	p, ok := c.matchApplication(id)
 	if ok && p.ID != q.Owner.Profile || !ok && q.Owner.Profile != "owner-system-passthrough" {
@@ -199,6 +199,13 @@ func (c *Controller) planCurrentOwner(ctx context.Context, id wp.ProcessIdentity
 		return browserproxy.Plan{Enabled: true, Destination: destination, DirectCandidates: []netip.AddrPort{destination}, FirstFlightManaged: true, Policy: flowpolicy.Result{Action: flowpolicy.Direct, Source: "local_direct", Fallback: flowpolicy.FailBlock}}, nil
 	}
 	d := c.classifyRequest(id, tuple, &q)
+	var shared uint8
+	// A shared-address restriction applies to that address only. Before
+	// opening any socket, consider other public A records of the same name.
+	if sharedOwnerAddress(d) &&
+		q.Owner.Profile == "owner-system-passthrough" && browserproxy.PublicDNSAddress(address) {
+		d, destination, shared = c.ownerAddressPlan(id, tuple, q, d, addresses)
+	}
 	if d.ResolveDomain != nil {
 		d = d.ResolveDomain(q.Host)
 	}
@@ -226,7 +233,7 @@ func (c *Controller) planCurrentOwner(ctx context.Context, id wp.ProcessIdentity
 	c.mu.Lock()
 	enabled := c.enabled
 	c.mu.Unlock()
-	return browserproxy.Plan{Enabled: enabled, Network: d.Network, Destination: destination, Policy: r}, nil
+	return browserproxy.Plan{Enabled: enabled, Network: d.Network, Destination: destination, Policy: r, SharedAddresses: shared}, nil
 }
 func (c *Controller) authorityOpen(ctx context.Context, q browserproxy.Request, plan browserproxy.Plan) (net.Conn, error) {
 	epoch := c.activation.stopEpoch.Load()
@@ -238,6 +245,10 @@ func (c *Controller) authorityOpen(ctx context.Context, q browserproxy.Request, 
 }
 
 func (c *Controller) openCurrentOwner(ctx context.Context, q browserproxy.Request, plan browserproxy.Plan) (net.Conn, error) {
+	if plan.Policy.Source == sharedOwnerRelay {
+		conn, _, err := c.openSharedOwnerPlan(ctx, q, plan)
+		return conn, err
+	}
 	id, err := c.authorityCurrent(q)
 	if err != nil {
 		return nil, err
@@ -320,7 +331,9 @@ func (c *Controller) openCurrentOwner(ctx context.Context, q browserproxy.Reques
 	// applies: an unregistered process reaching a protected origin must use the
 	// pinned relay policy, never the same-owner compatibility DIRECT dial.
 	if plan.Policy.Action == flowpolicy.Direct && (!plan.Enabled || !selected) {
-		return (&net.Dialer{}).DialContext(ctx, "tcp", plan.Destination.String())
+		// DNS order and address restrictions may change between planning
+		// and OPEN. Dial only the destination just revalidated above.
+		return (&net.Dialer{}).DialContext(ctx, "tcp", fresh.Destination.String())
 	}
 	return c.Engine.OpenTCP(ctx, d.Flow)
 }
@@ -328,6 +341,11 @@ func (c *Controller) authorityOpenPlan(ctx context.Context, q browserproxy.Reque
 	epoch := c.activation.stopEpoch.Load()
 	if !c.ownerSessionCurrent(epoch) {
 		return nil, plan, errOwnerInactive
+	}
+	if plan.Policy.Source == sharedOwnerRelay {
+		conn, actual, err := c.openSharedOwnerPlan(ctx, q, plan)
+		conn, err = c.finishOwnerOpen(epoch, conn, err)
+		return conn, actual, err
 	}
 	if priorityProxyPlan(plan) {
 		conn, err := c.authorityOpen(ctx, q, plan)
@@ -344,7 +362,32 @@ func (c *Controller) authorityOpenPlan(ctx context.Context, q browserproxy.Reque
 		return conn, actual, err
 	}
 	conn, err := c.authorityOpen(ctx, q, plan)
+	if err == nil && q.Owner.Profile == "owner-system-passthrough" && ordinaryOwnerDirect(plan.Policy) {
+		// OPEN rechecks DNS and policy. If the order changed, report the
+		// actual TCP peer rather than the address from the first lookup.
+		if tcp, ok := conn.(*net.TCPConn); ok {
+			plan = directPeerPlan(plan, tcp.RemoteAddr())
+		}
+	}
 	return conn, plan, err
+}
+
+// A learned DIRECT result has already passed compatibleOwnerConnect for
+// this exact address. Never generalize retries to a pinned or rule route.
+func ordinaryOwnerDirect(r flowpolicy.Result) bool {
+	return r.Action == flowpolicy.Direct && r.Fallback == flowpolicy.FailOpen &&
+		(r.Source == "auto_direct_default" || r.Source == "learned") &&
+		r.RuleID == "" && r.RelayID == "" && r.Strategy == ""
+}
+
+func directPeerPlan(plan browserproxy.Plan, peer net.Addr) browserproxy.Plan {
+	if addr, ok := peer.(*net.TCPAddr); ok && addr != nil {
+		endpoint := addr.AddrPort()
+		if endpoint.Port() == plan.Destination.Port() && browserproxy.PublicDNSAddress(endpoint.Addr()) {
+			plan.Destination = netip.AddrPortFrom(endpoint.Addr().Unmap(), endpoint.Port())
+		}
+	}
+	return plan
 }
 
 func (c *Controller) authorityWatchDirect(q browserproxy.Request, plan browserproxy.Plan) bool {

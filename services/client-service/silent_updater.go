@@ -44,7 +44,7 @@ func (c *Controller) configureSilentUpdater(u *updater, m Manifest) {
 	if m.SilentUpdateReleaseURL != "" {
 		u.api = m.SilentUpdateReleaseURL
 	}
-	u.launchManaged = func(path string) error { return launchSilentSetup(path, u.silentExited) }
+	u.launchManaged = func(path string) error { return launchSilentSetup(path, u.snapshot().Attempt, u.silentExited) }
 }
 
 // Read machine permission before the first delayed check. No network or

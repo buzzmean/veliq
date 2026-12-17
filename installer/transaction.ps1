@@ -28,10 +28,7 @@ function Assert-TransactionParents([string]$Path) {
  }
 }
 function Assert-TransactionTree([string]$Path) {
- if(!(Test-Path -LiteralPath $Path)){return}
- $item=Get-Item -LiteralPath $Path -Force
- if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'INSTALL_REPARSE_POINT_REJECTED'}
- if($item.PSIsContainer){foreach($child in Get-ChildItem -LiteralPath $Path -Force){Assert-TransactionTree $child.FullName}}
+ Assert-VeliqInstallTree @($Path)
 }
 # Inno may register unins001 even when an empty unins000.dat remains.
 # Include inactive slots and optional language files, never a wildcard restore.
@@ -141,6 +138,7 @@ function Replace-OwnedGui {
  [void][IO.Directory]::CreateDirectory($app)
  if($SilentVersion){
   $null=Stop-OwnedGui
+  Assert-VeliqReplaceableFile $target
   Install-VeliqVerifiedFile $IncomingGui $target $IncomingGuiSha256
   return
  }
@@ -157,11 +155,13 @@ function Replace-OwnedGui {
     if($_.Exception.Message -cne 'INSTALL_GUI_GRACEFUL_CLOSE_FAILED' -or [DateTime]::UtcNow -ge $deadline){throw}
     Start-Sleep -Milliseconds 100;continue
    }
+   if($attempts){Assert-TransactionParents $target}
    try{$destination=[IO.File]::Open($target,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)}
    catch{
-    $native=$_.Exception.HResult -band 65535
+    $native=$_.Exception.GetBaseException().HResult -band 65535
+    $busy=Test-VeliqSharingViolation $_.Exception
     Write-VeliqInstallDiagnostic 'GUI_COPY_WAIT' @{native_code=$native;attempt=$attempts}
-    if($native -notin @(5,32,33) -or [DateTime]::UtcNow -ge $deadline){throw 'INSTALL_GUI_COPY_BUSY_OR_DENIED'}
+    if((!$busy -and $native -ne 5) -or [DateTime]::UtcNow -ge $deadline){throw 'INSTALL_GUI_COPY_BUSY_OR_DENIED'}
     $attempts++;Start-Sleep -Milliseconds 100
    }
   }
@@ -253,17 +253,16 @@ try{
   Protect-TransactionDirectory $transaction
   $snapshot=Join-Path $transaction 'payload';[void][IO.Directory]::CreateDirectory($snapshot)
   $record=@{app=$app;service_existed=($null -ne $scm);service_running=($null -ne $scm -and $scm.State -eq 'Running');start_mode=if($scm){$scm.StartMode}else{''};gui=@();phase='PREPARING';uninstall_key_existed=(Test-Path -LiteralPath $uninstallKey)}
+  $record.attempt=[guid]::NewGuid().ToString('N')
   $record|ConvertTo-Json -Depth 5|Set-Content -LiteralPath $recordPath -Encoding UTF8
   $command=''
   if($record.uninstall_key_existed){
    $registered=Get-ItemProperty -LiteralPath $uninstallKey
-   if($registered.DisplayName -notlike 'VELIQ*' -or [string]$registered.InstallLocation -ine ($app+'\')){throw 'INSTALL_FOREIGN_UNINSTALL_KEY'}
+   $record.uninstall_name=Get-VeliqRegisteredUninstaller $app $registered
    $command=[string]$registered.UninstallString
-   if(!$command){throw 'INSTALL_FOREIGN_UNINSTALL_KEY'}
    & reg.exe export $regKey (Join-Path $transaction 'uninstall.reg') /y|Out-Null
    if($LASTEXITCODE){throw 'INSTALL_REGISTRY_BACKUP_FAILED'}
    $record.uninstall_sha256=(Get-FileHash -LiteralPath (Join-Path $transaction 'uninstall.reg')).Hash
-   $record.uninstall_name=Get-VeliqUninstallName $app $command
   }
   $record.inno=@(Save-InnoSnapshot $app $snapshot $command)
   if($scm -and $IncomingService){
@@ -359,10 +358,10 @@ try{
     & reg.exe import (Join-Path $transaction 'uninstall.reg')|Out-Null
     if($LASTEXITCODE){throw 'INSTALL_REGISTRY_RESTORE_FAILED'}
     $restored=Get-ItemProperty -LiteralPath $uninstallKey
-    if((Get-VeliqUninstallName $app $restored.UninstallString) -ine $record.uninstall_name){throw 'INSTALL_UNINSTALL_REGISTRATION_MISMATCH'}
+    if((Get-VeliqRegisteredUninstaller $app $restored) -ine $record.uninstall_name){throw 'INSTALL_UNINSTALL_REGISTRATION_MISMATCH'}
    }elseif(Test-Path -LiteralPath $uninstallKey){
     $registered=Get-ItemProperty -LiteralPath $uninstallKey
-    if($registered.DisplayName -notlike 'VELIQ*' -or [string]$registered.InstallLocation -ine ($app+'\')){throw 'INSTALL_FOREIGN_UNINSTALL_KEY'}
+    $null=Get-VeliqRegisteredUninstaller $app $registered
     Remove-Item -LiteralPath $uninstallKey -Recurse -Force
    }
    for($i=0;$i -lt $shortcuts.Count;$i++){
@@ -412,18 +411,21 @@ try{
   if(!$DeferGuiResume){Resume-OwnedGui $record}
   Write-VeliqInstallDiagnostic 'TRANSACTION_ROLLED_BACK' @{payload_restored=($record.phase -eq 'PREPARED');service_restored=[bool]$record.service_existed}
  }elseif($Action -eq 'Commit'){
-  if(!(Test-Path -LiteralPath (Join-Path $app 'install-success.json'))){throw 'INSTALL_TRANSACTION_SUCCESS_MISSING'}
   $record=Get-Content -Raw -LiteralPath $recordPath|ConvertFrom-Json
+  Assert-VeliqPackageSuccess $record $app
   if(!$DeferGuiResume){
    Resume-OwnedGui $record
    $record.phase='COMMITTED';$record|ConvertTo-Json -Depth 5|Set-Content -LiteralPath $recordPath -Encoding UTF8
    Write-VeliqInstallDiagnostic 'TRANSACTION_COMMITTED' @{result='COMPLETED'}
   }
  }elseif($Action -in @('ResumeCommit','ResumeRollback')){
-  if(!(Test-Path -LiteralPath $recordPath)){exit 0}
+  if(!(Test-Path -LiteralPath $recordPath)){
+   if($Action -eq 'ResumeCommit'){throw 'INSTALL_TRANSACTION_NOT_PREPARED'}
+   exit 0
+  }
   $record=Get-Content -Raw -LiteralPath $recordPath|ConvertFrom-Json
   if($record.app -ine $app){throw 'INSTALL_TRANSACTION_TARGET_MISMATCH'}
-  if($Action -eq 'ResumeCommit' -and (!(Test-Path -LiteralPath (Join-Path $app 'install-success.json')) -or $record.phase -cne 'PREPARED')){throw 'INSTALL_TRANSACTION_SUCCESS_MISSING'}
+  if($Action -eq 'ResumeCommit'){Assert-VeliqPackageSuccess $record $app}
   Resume-OwnedGui $record
   if($Action -eq 'ResumeCommit'){
    $record.phase='COMMITTED';$record|ConvertTo-Json -Depth 5|Set-Content -LiteralPath $recordPath -Encoding UTF8

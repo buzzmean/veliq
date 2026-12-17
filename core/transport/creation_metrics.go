@@ -1,6 +1,10 @@
 package transport
 
-import "time"
+import (
+	"context"
+	"errors"
+	"time"
+)
 
 // Seconds are buckets, not per-SNI DPI policy. Factory time includes control-plane
 // ticket issuance/auth; QUICHandshakeMS measures only successful quic.DialAddr.
@@ -8,6 +12,9 @@ import "time"
 type CreationEvent struct {
 	At              time.Time `json:"at"`
 	Reason          string    `json:"reason"`
+	FailureCategory string    `json:"failure_category,omitempty"`
+	FailureStage    string    `json:"failure_stage,omitempty"`
+	FailureKind     string    `json:"failure_kind,omitempty"`
 	Success         bool      `json:"success"`
 	FactoryMS       float64   `json:"factory_ms"`
 	QUICHandshakeMS float64   `json:"quic_handshake_ms"`
@@ -53,6 +60,25 @@ func (m *creationTelemetry) begin(now time.Time, _ string) {
 	a, _ := m.counts(now)
 	m.metrics.MaxAttempts60s = max(m.metrics.MaxAttempts60s, a)
 }
+
+// В IPC допускаем только известные этапы, без текста ошибки и данных тикета.
+func creationFailureCategory(err error) string {
+	var open *OpenError
+	if errors.As(err, &open) && open != nil {
+		switch open.Reason {
+		case "ticket_request_failed", "session_auth_or_dial_failed", "session_network_unavailable":
+			return open.Reason
+		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "cancelled"
+	}
+	return "unknown"
+}
+
 func (m *creationTelemetry) finish(now, start time.Time, reason string, c *Client, err error) {
 	m.metrics.Concurrent--
 	e := CreationEvent{At: now.UTC(), Reason: reason, FactoryMS: float64(now.Sub(start)) / float64(time.Millisecond), QUICHandshakeMS: -1, Success: err == nil && c != nil}
@@ -60,6 +86,9 @@ func (m *creationTelemetry) finish(now, start time.Time, reason string, c *Clien
 		m.bucket(now).created++
 		m.metrics.TotalCreated++
 		e.QUICHandshakeMS = c.handshakeMS
+	} else {
+		e.FailureCategory = creationFailureCategory(err)
+		e.FailureStage, e.FailureKind = sessionStartDetails(err)
 	}
 	_, n := m.counts(now)
 	m.metrics.MaxNewSessions60s = max(m.metrics.MaxNewSessions60s, n)

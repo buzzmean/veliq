@@ -173,18 +173,7 @@ func (r *DoHResolver) lookup(ctx context.Context, host string, open DNSOpen, upd
 			}
 		}
 		sub, stop := context.WithTimeout(ctx, budget)
-		dial := open
-		if update {
-			// net/http detaches DialContext from the request deadline. This
-			// transport serves one query, so bind its OPEN to that query.
-			dial = func(_ context.Context, dst netip.AddrPort) (net.Conn, error) {
-				if err := sub.Err(); err != nil {
-					return nil, err
-				}
-				return open(sub, dst)
-			}
-		}
-		answer, e := r.query(sub, p, data, name, dial)
+		answer, e := r.query(sub, p, data, name, open)
 		allExpired = allExpired && errors.Is(sub.Err(), context.DeadlineExceeded)
 		stop()
 		if e == nil {
@@ -203,7 +192,18 @@ func (r *DoHResolver) lookup(ctx context.Context, host string, open DNSOpen, upd
 	return DNSAnswer{}, last
 }
 func (r *DoHResolver) query(ctx context.Context, p dohProvider, data []byte, name dnsmessage.Name, open DNSOpen) (DNSAnswer, error) {
-	tr := &http.Transport{Proxy: nil, ForceAttemptHTTP2: true, DisableKeepAlives: true, MaxResponseHeaderBytes: 8192, TLSClientConfig: &tls.Config{ServerName: p.host, RootCAs: r.roots, MinVersion: tls.VersionTLS12}, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return open(ctx, p.address) }}
+	tr := &http.Transport{
+		ForceAttemptHTTP2: true, DisableKeepAlives: true, MaxResponseHeaderBytes: 8192,
+		TLSClientConfig: &tls.Config{ServerName: p.host, RootCAs: r.roots, MinVersion: tls.VersionTLS12},
+		DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+			// net/http detaches DialContext from the request. This transport is
+			// private to one query, so the provider deadline owns its relay OPEN.
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return open(ctx, p.address)
+		},
+	}
 	defer tr.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, "POST", "https://"+p.host+"/dns-query", bytes.NewReader(data))
 	if err != nil {

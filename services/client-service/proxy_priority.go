@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -138,20 +139,21 @@ func (c *Controller) openForceRelay(ctx context.Context, q browserproxy.Request,
 	if network == "" {
 		network = c.gameMeasurementNetwork()
 	}
+	service := c.browserOriginPolicy(q.Host).Group
+	if reason == "force_relay_dns" {
+		service = "dns"
+	}
 	nodes := c.relayCandidates(network)
 	host := strings.TrimSuffix(strings.ToLower(q.Host), ".")
 	var failures error
-	for _, n := range nodes {
-		key := relayCooldownKey{network, host, n.id, n.address}
-		// A resolver OPEN failure says nothing about another resolver or
-		// the service itself. A real origin cooldown still gates both.
-		if reason == "force_relay_dns" {
-			if c.forceRelayCooldown.active(key, time.Now()) {
-				continue
-			}
-			key.host += "\x00dns:" + dst.String()
-		}
-		if c.forceRelayCooldown.active(key, time.Now()) {
+	dnsSuffix := ""
+	if reason == "force_relay_dns" {
+		dnsSuffix = "\x00dns:" + dst.String()
+	}
+	split := false
+	for i, n := range nodes {
+		key, ready := c.forceRelayCooldown.ready(network, host, n, dnsSuffix, time.Now())
+		if !ready {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
@@ -160,8 +162,26 @@ func (c *Controller) openForceRelay(ctx context.Context, q browserproxy.Request,
 		if !c.activationNetworkAllowed() {
 			return nil, errors.New("force relay unavailable")
 		}
-		attempt, cancel := context.WithTimeout(ctx, 2*time.Second)
-		conn, err := c.Engine.OpenTCP(attempt, routing.Flow{PID: q.Owner.PID, ProcessPath: q.Owner.Exe, ApplicationID: q.Owner.Profile, Source: q.Source, Destination: dst, OriginDomain: q.Host, OriginReason: reason, Network: network,
+		budget := 2 * time.Second
+		// The resolver's budget also covers TLS and the HTTP exchange.
+		// Leave time for a second OPEN on the dedicated TLS path. Existing
+		// CONNECT callers retain their original per-origin deadline.
+		// Split only once, never after returning a connection to the caller.
+		if deadline, ok := ctx.Deadline(); ok && !split && (dnsSuffix != "" || q.Ingress == "CONTINUITY_TLS") {
+			for _, next := range nodes[i+1:] {
+				if _, ready := c.forceRelayCooldown.ready(network, host, next, dnsSuffix, time.Now()); ready {
+					share := time.Until(deadline) / 2
+					if dnsSuffix != "" {
+						share = time.Until(deadline) / 3
+					}
+					budget = min(budget, share)
+					split = true
+					break
+				}
+			}
+		}
+		attempt, cancel := context.WithTimeout(ctx, budget)
+		conn, err := c.Engine.OpenTCP(attempt, routing.Flow{PID: q.Owner.PID, ProcessPath: q.Owner.Exe, ApplicationID: q.Owner.Profile, Source: q.Source, Destination: dst, OriginDomain: q.Host, OriginService: service, OriginReason: reason, Network: network,
 			PinnedPolicy: &routing.Policy{Route: routing.Route{RelayID: n.id}, ExactRelay: true, RelayAddress: n.address, BlockOnFailure: true}})
 		cancel()
 		if err == nil {
@@ -176,7 +196,9 @@ func (c *Controller) openForceRelay(ctx context.Context, q browserproxy.Request,
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		c.forceRelayCooldown.record(key, time.Now())
+		// A temporary path failure must not mask a newly authenticated
+		// connection for a full minute. The 429/service timer is separate.
+		c.forceRelayCooldown.hold(key, time.Now(), 3*time.Second)
 		failures = errors.Join(failures, err)
 	}
 	return nil, errors.Join(errors.New("force relay unavailable"), failures)
@@ -184,18 +206,100 @@ func (c *Controller) openForceRelay(ctx context.Context, q browserproxy.Request,
 
 type relayCandidate struct{ id, address string }
 
+// HTTPS continuity and update channels use exact authenticated endpoints,
+// never the logical VPS-01 alias. Share the signed pair's hysteresis with
+// ordinary traffic. A reachable standby need not wait for a new echo sample
+// after a network transition. Preserve cold candidates for session recovery.
 func (c *Controller) relayCandidates(network string) []relayCandidate {
 	c.relayPrimary.mu.Lock()
-	address := c.relayPrimary.primary
+	provider, address := c.relayPrimary.provider, c.relayPrimary.primary
 	c.relayPrimary.mu.Unlock()
-	nodes := []relayCandidate{}
-	if address != "" {
-		nodes = append(nodes, relayCandidate{primaryRelayID, address})
+
+	var preferred, backup relayCandidate
+	var firstLive, secondLive bool
+	if provider != nil {
+		first, id, firstAddr, second, otherID, secondAddr := provider.order()
+		preferred = relayCandidate{id, firstAddr}
+		backup = relayCandidate{otherID, secondAddr}
+		firstLive = first != nil && first.Healthy()
+		secondLive = second != nil && second.Healthy()
+	} else if address != "" {
+		preferred, firstLive = relayCandidate{primaryRelayID, address}, true
 	}
-	for _, score := range c.Selector.HealthyRelays(time.Now(), network) {
-		if score.ID != primaryRelayID && score.Measurement.RouteAddress != "" {
-			nodes = append(nodes, relayCandidate{score.ID, score.Measurement.RouteAddress})
+
+	now := time.Now()
+	ranked := c.Selector.HealthyRelays(now, network)
+	nodes := make([]relayCandidate, 0, 2+len(ranked))
+	add := func(n relayCandidate) {
+		if n.id == "" || n.id == "DIRECT" || n.address == "" {
+			return
 		}
+		for _, old := range nodes {
+			if old.id == n.id {
+				return
+			}
+		}
+		nodes = append(nodes, n)
+	}
+	// A cold primary cannot precede a ready measured path. Address changes
+	// are additionally checked atomically by Engine.reserve on every OPEN.
+	if firstLive {
+		add(preferred)
+	}
+	var cold []relayCandidate
+	for _, score := range ranked {
+		if score.ID == primaryRelayID || score.ID == backup.id || score.ID == preferred.id {
+			continue
+		}
+		candidate := relayCandidate{score.ID, score.Measurement.RouteAddress}
+		c.mu.Lock()
+		source, known := c.acceptanceRelays[score.ID]
+		c.mu.Unlock()
+		if known {
+			// A stale echo from the old address must not shadow a fresh
+			// authenticated session with the same ID at its new address.
+			if source.address != candidate.address {
+				continue
+			}
+			if !sessionConnected(source.session) {
+				cold = append(cold, candidate)
+				continue
+			}
+		}
+		add(candidate)
+	}
+	if secondLive {
+		add(backup)
+	}
+	// Authenticated TCP sessions can still be healthy while the echo
+	// service is down. Only take addresses from the current signed config.
+	// Do not widen the managed fleet's admission set.
+	if !c.fleet.Enabled() && (!firstLive || !secondLive || len(nodes) == 0) {
+		c.mu.Lock()
+		candidates := make(map[string]acceptanceRelaySource, len(c.acceptanceRelays))
+		for id, source := range c.acceptanceRelays {
+			if source.address != "" && id != preferred.id && id != backup.id && id != primaryRelayID {
+				candidates[id] = source
+			}
+		}
+		c.mu.Unlock()
+		var ids []string
+		for id, source := range candidates {
+			if sessionConnected(source.session) {
+				ids = append(ids, id)
+			}
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			add(relayCandidate{id, candidates[id].address})
+		}
+	}
+	add(preferred)
+	if secondLive || provider != nil && provider.standby != nil {
+		add(backup)
+	}
+	for _, node := range cold {
+		add(node)
 	}
 	return nodes
 }
@@ -206,16 +310,43 @@ type relayCooldowns struct {
 	until map[relayCooldownKey]time.Time
 }
 
+// A service cooldown gates both its DNS and origin. A resolver failure
+// applies only to the same resolver endpoint and relay.
+func (c *relayCooldowns) ready(network, host string, n relayCandidate, dnsSuffix string, now time.Time) (relayCooldownKey, bool) {
+	key := relayCooldownKey{network, host, n.id, n.address}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if now.Before(c.until[key]) {
+		return key, false
+	}
+	if dnsSuffix != "" {
+		key.host += dnsSuffix
+		if now.Before(c.until[key]) {
+			return key, false
+		}
+	}
+	return key, true
+}
+
 func (c *relayCooldowns) active(key relayCooldownKey, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return now.Before(c.until[key])
 }
 func (c *relayCooldowns) record(key relayCooldownKey, now time.Time) {
+	c.hold(key, now, time.Minute)
+}
+func (c *relayCooldowns) hold(key relayCooldownKey, now time.Time, duration time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.until == nil {
 		c.until = make(map[relayCooldownKey]time.Time)
+	}
+	if prior, ok := c.until[key]; ok {
+		if until := now.Add(duration); until.After(prior) {
+			c.until[key] = until
+		}
+		return
 	}
 	if len(c.until) >= 256 {
 		var oldest relayCooldownKey
@@ -227,7 +358,7 @@ func (c *relayCooldowns) record(key relayCooldownKey, now time.Time) {
 		}
 		delete(c.until, oldest)
 	}
-	c.until[key] = now.Add(time.Minute)
+	c.until[key] = now.Add(duration)
 }
 
 // Читаем только начало открытого HTTP-ответа; запрос и ответ передаются один раз.

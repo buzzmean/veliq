@@ -3,10 +3,28 @@ param([string]$ClubCodeFile='',[switch]$ClubImage,[switch]$Remove,[switch]$Updat
 $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
 $root=Split-Path $PSScriptRoot -Parent
 $result=Join-Path $root 'install-result.json';$success=Join-Path $root 'install-success.json'
-Remove-Item -LiteralPath $success -Force -ErrorAction SilentlyContinue
+if(!$Remove){Remove-Item -LiteralPath $success -Force -ErrorAction SilentlyContinue}
 $step='PACKAGE_PREFLIGHT'
 $installerModulePath=$env:PSModulePath
 . (Join-Path $PSScriptRoot 'install-safety.ps1') -DiagnosticFile $DiagnosticFile
+
+function Write-VeliqPackageFailureMarker([string]$Directory,[string]$App,[string]$Step,[string]$Code) {
+ # The wizard can only read the diagnostic for its own prepared transaction.
+ # Never reuse install-result.json, which can belong to a previous attempt.
+ if(!$Directory){return}
+ try{
+  $dir=Get-Item -LiteralPath $Directory -Force
+  if(!$dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)){return}
+  $tx=Get-Content -Raw -LiteralPath (Join-Path $Directory 'transaction.json')|ConvertFrom-Json
+  if($tx.phase -cne 'PREPARED' -or [string]$tx.app -ine $App){return}
+  if($Step -cnotmatch '\A[A-Z][A-Z_]{1,31}\z' -or $Code -cnotmatch '\A[A-Z][A-Z0-9_]{3,79}\z'){return}
+  $bytes=[Text.Encoding]::ASCII.GetBytes($Step+'|'+$Code)
+  $stream=[IO.File]::Open((Join-Path $Directory 'package.error'),'CreateNew','Write','None')
+  try{$stream.Write($bytes,0,$bytes.Length)}finally{$stream.Dispose()}
+ }catch{
+  # Loss of this optional hint must never replace the original failure.
+ }
+}
 try{
  # Inno inherits the launching shell's environment. A PS7 PSModulePath can hide
  # Windows PowerShell's Get-FileHash even though other cmdlets still resolve.
@@ -16,6 +34,11 @@ try{
   $env:PSModulePath=[IO.Path]::Combine($PSHOME,'Modules')+';'+[Environment]::GetEnvironmentVariable('PSModulePath','Machine')
  }
  . (Join-Path $PSScriptRoot 'package-contract.ps1')
+ $attempt=''
+ if($TransactionDirectory){
+  $tx=Get-Content -Raw -LiteralPath (Join-Path $TransactionDirectory 'transaction.json')|ConvertFrom-Json
+  $attempt=Get-VeliqPreparedAttempt $tx $root
+ }
  Assert-VeliqPackage $root
  $packageInfo=Get-Content -Raw -LiteralPath (Join-Path $root 'package.json')|ConvertFrom-Json
  Write-VeliqInstallDiagnostic 'PACKAGE_VERIFIED' @{commit=$packageInfo.commit;file_count=@($packageInfo.files).Count}
@@ -39,12 +62,21 @@ try{
  # Earlier builds installed the GUI per-user; that copy is removed.
  $gui=Join-Path $root 'VELIQ.exe'
  $legacyGui=if($Update){''}else{Join-Path $env:LOCALAPPDATA 'Programs\VELIQ\VELIQ.exe'}
+ if($Remove){
+  $step='REMOVE_PREFLIGHT'
+  Assert-VeliqInstallPreflight $root -BeforeGuiClose
+ }
  if($legacyGui){
   $step='GUI_SHUTDOWN'
   $pipe=[IO.Pipes.NamedPipeClientStream]::new('.','NeExitLag-activate-'+$owner+'-'+$session,[IO.Pipes.PipeDirection]::Out)
   try{$pipe.Connect(500);$pipe.WriteByte(2)}catch [TimeoutException]{}finally{$pipe.Dispose()}
   foreach($p in @(Get-Process VELIQ,NeExitLag -ErrorAction SilentlyContinue)){
-   try{if($p.Path -and ([IO.Path]::GetDirectoryName($p.Path) -ieq [IO.Path]::GetDirectoryName($legacyGui)) -and !$p.WaitForExit(12000)){throw 'INSTALL_GUI_CLOSE_PENDING'}}finally{$p.Dispose()}
+   try{
+    $path=$p.Path
+    if(!$path){continue}
+    $owned=([IO.Path]::GetDirectoryName($path) -ieq [IO.Path]::GetDirectoryName($legacyGui)) -or ($Remove -and $path -ieq $gui)
+    if($owned -and !$p.WaitForExit(12000)){throw 'INSTALL_GUI_CLOSE_PENDING'}
+   }finally{$p.Dispose()}
   }
  }
  function Remove-VeliqLegacyUserGui {
@@ -61,12 +93,15 @@ try{
  }
  $scripts=Join-Path $root 'tools\windows'
  if($Remove){
+  $step='REMOVE_PREFLIGHT'
+  Assert-VeliqInstallPreflight $root
+  Remove-Item -LiteralPath $success -Force -ErrorAction SilentlyContinue
   . (Join-Path $scripts 'club-image-common.ps1');Remove-OwnedClubBootTask
   $step='REMOVE_SERVICE';& (Join-Path $scripts 'uninstall.ps1') -InstallDirectory $installed
   $step='REMOVE_GUI';Remove-VeliqLegacyUserGui
   $run='HKCU:\Software\Microsoft\Windows\CurrentVersion\Run';$v=Get-ItemProperty -LiteralPath $run -ErrorAction SilentlyContinue
   foreach($name in 'NeExitLag','VELIQ'){
-   if($v -and $v.PSObject.Properties[$name] -and ([string]$v.$name) -match 'VELIQ\.exe|NeExitLag\.exe'){Remove-ItemProperty -LiteralPath $run -Name $name}
+   if($v -and $v.PSObject.Properties[$name] -and (Test-VeliqOwnedStartupCommand ([string]$v.$name) $gui $legacyGui)){Remove-ItemProperty -LiteralPath $run -Name $name}
   }
  }
  else{
@@ -76,8 +111,6 @@ try{
   if(Get-Service VELIQ -ErrorAction SilentlyContinue){
    $journalArgs=@{}
    if($TransactionDirectory){
-    $tx=Get-Content -Raw -LiteralPath (Join-Path $TransactionDirectory 'transaction.json')|ConvertFrom-Json
-    if($tx.phase -cne 'PREPARED' -or [string]$tx.app -ine $root){throw 'JOURNAL_TRANSACTION_TARGET_INVALID'}
     $journalArgs.JournalBackupDirectory=$TransactionDirectory
     if($SilentVersion){$journalArgs.SilentVersion=$SilentVersion}
    }
@@ -106,9 +139,7 @@ try{
    do{
     try{
      $status=Invoke-ServiceIPC 'status' $null (Join-Path $installed 'ipc.token')
-     $ready=$null -ne $status.PSObject.Properties['backend']
-     $backendError=$status.backend.PSObject.Properties['error']
-     if($ready -and $status.capture_permitted -and $backendError -and [string]$backendError.Value){$ready=$false}
+     $ready=Test-VeliqUpdateReady $status
     }catch{$ready=$false}
     if(!$ready){Start-Sleep -Milliseconds 300}
    }while(!$ready -and [DateTime]::UtcNow -lt $deadline)
@@ -119,14 +150,19 @@ try{
  $reboot=Get-VeliqInstallRebootState $root
  Assert-VeliqNoPendingReboot $reboot
  $hashes=$null;if(!$Remove){$hashes=$installedHashes}
- New-VeliqInstallResult 'PASS' $step $reboot -Hashes $hashes|ConvertTo-Json -Depth 4|Set-Content -LiteralPath $success -Encoding UTF8
- Copy-Item -LiteralPath $success -Destination $result -Force
+ $receipt=New-VeliqInstallResult 'PASS' $step $reboot -Hashes $hashes
+ if($attempt){$receipt['attempt']=$attempt}
+ $json=$receipt|ConvertTo-Json -Depth 4
+ $json|Set-Content -LiteralPath $result -Encoding UTF8
  Write-VeliqInstallDiagnostic 'PACKAGE_COMPLETED' @{step=$step;result='COMPLETED'}
+ $json|Set-Content -LiteralPath $success -Encoding UTF8
 }catch{
  # Preserve safe constant error codes only; never print arbitrary exception text.
- $safe='INSTALL_STEP_FAILED';if($_.Exception.Message -cmatch '^([A-Z][A-Z0-9_]{3,80})(;|$)'){$safe=$Matches[1]}
- Remove-Item -LiteralPath $success -Force -ErrorAction SilentlyContinue
- Write-VeliqInstallDiagnostic 'PACKAGE_FAILED' @{step=$step;code=$safe}
+ $failure=$_
+ $safe='INSTALL_STEP_FAILED';if($failure.Exception.Message -cmatch '^([A-Z][A-Z0-9_]{3,79})(;|\z)'){$safe=$Matches[1]}
+ Write-VeliqPackageFailureMarker $TransactionDirectory $root $step $safe
+ if(!$Remove){Remove-Item -LiteralPath $success -Force -ErrorAction SilentlyContinue}
+ Write-VeliqInstallDiagnostic 'PACKAGE_FAILED' @{step=$step;code=$safe;line=$failure.InvocationInfo.ScriptLineNumber;hresult=$failure.Exception.HResult}
  New-VeliqInstallResult 'FAIL' $step (Get-VeliqInstallRebootState $root) -Code $safe|ConvertTo-Json -Depth 4|Set-Content -LiteralPath $result -Encoding UTF8
  throw ('VELIQ_SETUP_FAILED stage='+$step+' code='+$safe+'; installation incomplete; inspect transaction diagnostics')
 }finally{

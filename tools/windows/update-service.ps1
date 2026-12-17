@@ -18,6 +18,51 @@ function Assert-ServiceUpdateScmTarget([string]$CommandLine,[string]$ExpectedPat
  $match=[regex]::Match($CommandLine,'^\s*"([^"]+)"(?:\s|$)')
  if(!$match.Success -or [IO.Path]::GetFullPath($match.Groups[1].Value) -ine [IO.Path]::GetFullPath($ExpectedPath)){throw 'SCM executable does not match the requested installation; update refused'}
 }
+function Assert-VeliqSwapFile([string]$Path,[string]$ExpectedHash){
+ # Revalidate the entire path after a wait. Never follow a changed link or
+ # replace bytes that no longer belong to the staged pair.
+ $cursor=[IO.Path]::GetFullPath($Path)
+ while($cursor){
+  if([IO.File]::GetAttributes($cursor) -band [IO.FileAttributes]::ReparsePoint){throw 'INSTALL_REPARSE_POINT_REJECTED'}
+  $cursor=[IO.Path]::GetDirectoryName($cursor)
+ }
+ if((Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash -ine $ExpectedHash){throw 'INSTALL_SERVICE_FILE_CHANGED'}
+}
+function Invoke-VeliqServiceSwapOnce([string]$pending,[string]$target){
+ [IO.File]::Replace($pending,$target,[NullString]::Value)
+}
+function Remove-VeliqServicePending([string]$Pending,[bool]$SwapStarted,[string]$NextHash){
+ # A locked staging file must not hide the original error or skip watchdog recovery.
+ try{
+  if(Test-Path -LiteralPath $Pending){
+   if($SwapStarted){Assert-VeliqSwapFile $Pending $NextHash}
+   Remove-Item -LiteralPath $Pending -Force -ErrorAction Stop
+  }
+ }catch{Write-Host 'SERVICE_PENDING_FILE_RETAINED'}
+}
+function Install-VeliqServiceBinary([string]$Pending,[string]$Target,[string]$NextHash,[string]$PreviousHash){
+ # A reader without FILE_SHARE_DELETE can outlive the stopped process.
+ # Retry the atomic operation only, never stop/start the service a second time.
+ $clock=[Diagnostics.Stopwatch]::StartNew()
+ $waits=0
+ while($true){
+  try{
+   if($waits){
+    Assert-VeliqSwapFile $Target $PreviousHash
+    Assert-VeliqSwapFile $Pending $NextHash
+   }
+   Invoke-VeliqServiceSwapOnce $Pending $Target
+   return
+  }catch{
+   $cause=$_.Exception.GetBaseException()
+   if($cause -isnot [IO.IOException] -or $cause.HResult -notin @(-2147024864,-2147024863)){throw}
+   $remaining=3000-$clock.ElapsedMilliseconds
+   if($remaining -le 0 -or $waits -ge 30){throw 'INSTALL_SERVICE_FILE_BUSY'}
+   $waits++
+   Start-Sleep -Milliseconds ([Math]::Min(100,[int]$remaining))
+  }
+ }
+}
 $source=(Get-Item -LiteralPath $ServiceExecutable -Force).FullName
 $root=(Get-Item -LiteralPath $InstallDirectory -Force).FullName
 $target=Join-Path $root 'veliq-service.exe';$manifestFile=Join-Path $root 'service.json'
@@ -61,6 +106,7 @@ New-Item -ItemType Directory -Path $backup|Out-Null
 $oldAcl=Get-Acl -LiteralPath $target
 $oldAcl.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::All)|Set-Content -LiteralPath (Join-Path $backup 'binary.sddl') -Encoding ASCII
 Copy-Item -LiteralPath $target -Destination (Join-Path $backup 'veliq-service.exe')
+$previousHash=(Get-FileHash -LiteralPath (Join-Path $backup 'veliq-service.exe') -Algorithm SHA256).Hash
 $candidateProxyHash=(Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
 $proxyLeaseBackup=Save-VeliqOwnerProxyLease $manifestFile $backup
 $journalBackup=if($JournalBackupDirectory){[IO.Path]::GetFullPath($JournalBackupDirectory)}else{$backup}
@@ -76,6 +122,7 @@ function Set-BinaryOwnerReadExecute([string]$Path,[string]$OwnerSid){
 $pending=Join-Path $root ('.service-update-'+[Guid]::NewGuid().ToString('N')+'.exe')
 $lastIpcError=$null
 $stopped=$false;$replaced=$false;$nativeFirewallCreated=$false
+$swapStarted=$false
 try{
  if($watchdogWasRunning){
   Disable-ScheduledTask -TaskName 'VELIQ-BrowserPolicyWatchdog'|Out-Null
@@ -99,10 +146,12 @@ try{
  $service.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30))
  if($serviceProcess -gt 0){try{$process=[Diagnostics.Process]::GetProcessById($serviceProcess);if(!$process.WaitForExit(30000)){throw 'Stopped service process did not exit; executable not replaced'}}catch [ArgumentException]{} }
  $null=Save-VeliqDiagnosticJournal $manifestFile $journalBackup
- [IO.File]::Replace($pending,$target,[NullString]::Value)
+ $swapStarted=$true
+ Install-VeliqServiceBinary $pending $target $candidateProxyHash $previousHash
  $replaced=$true
  Set-BinaryOwnerReadExecute $target $owner.Value
- if((Get-FileHash -LiteralPath $target).Hash -ne (Get-FileHash -LiteralPath $source).Hash){throw 'Installed binary hash mismatch'}
+ # Compare against the SHA-256 pinned before staging. Avoid rereading the source while stopped.
+ if((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $candidateProxyHash){throw 'Installed binary hash mismatch'}
  if($NativeTcpFirewall){$nativeFirewallCreated=Add-NativeTcpFirewallAdmission $target}
  Set-Service VELIQ -StartupType Manual
  if($SilentVersion){
@@ -112,7 +161,7 @@ try{
  $service.WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
  $deadline=[DateTime]::UtcNow.AddSeconds(30);$ready=$false
  do{
-  try{$status=Invoke-ServiceIPC 'status' $null (Join-Path $root 'ipc.token');$ready=$null -ne $status.PSObject.Properties['backend']}catch{$lastIpcError=$_.Exception.Message;$ready=$false}
+  try{$status=Invoke-ServiceIPC 'status' $null (Join-Path $root 'ipc.token');$ready=Test-VeliqUpdateReady $status}catch{$lastIpcError=$_.Exception.Message;$ready=$false}
   if(!$ready -and [DateTime]::UtcNow -lt $deadline){Start-Sleep -Milliseconds 300}
  }while(!$ready -and [DateTime]::UtcNow -lt $deadline)
  if(!$ready){throw "SERVICE_IPC_READINESS_TIMEOUT; $lastIpcError"}
@@ -142,6 +191,13 @@ try{
  $firewallRollbackError=$false
  if($nativeFirewallCreated){try{Remove-NativeTcpFirewallAdmission $target}catch{$firewallRollbackError=$true}}
  if(!$replaced){
+  if($swapStarted){
+   try{Assert-VeliqSwapFile $target $previousHash}catch{
+    # Do not restart a different or unverifiable binary on the error path.
+    $watchdogWasRunning=$false
+    throw "INSTALL_SERVICE_RESTORE_UNVERIFIED; previous file could not be verified. Backup: $backup"
+   }
+  }
   Restore-VeliqServiceStartup $oldStartMode
   if($stopped){try{Restore-VeliqOwnerProxyLease $proxyLeaseBackup;if($oldStartMode -eq 'Disabled'){Set-Service VELIQ -StartupType Manual};Start-Service VELIQ;$service.WaitForStatus('Running',[TimeSpan]::FromSeconds(30));Restore-VeliqServiceStartup $oldStartMode}catch{throw "Executable was not replaced; previous service could not restart. Backup: $backup"}}
   throw "$failureCode; Windows update refused before replacement; previous binary/ACL retained: $failure. Backup: $backup"
@@ -165,4 +221,10 @@ try{
  }catch{throw "Windows update failed ($failure); automatic binary rollback failed. Backup retained: $backup"}
  if($firewallRollbackError){throw "Windows update failed; previous binary/ACL restored, but owned native firewall rule cleanup failed. Backup: $backup"}
  throw "$failureCode; Windows update failed; previous binary/ACL restored: $failure. Backup: $backup"
-}finally{if(Test-Path -LiteralPath $pending){Remove-Item -LiteralPath $pending -Force};if($watchdogWasRunning){Enable-ScheduledTask -TaskName 'VELIQ-BrowserPolicyWatchdog'|Out-Null;Start-ScheduledTask -TaskName 'VELIQ-BrowserPolicyWatchdog'}}
+}finally{
+ if(!$replaced){Remove-VeliqServicePending $pending $swapStarted $candidateProxyHash}
+ if($watchdogWasRunning){
+  Enable-ScheduledTask -TaskName 'VELIQ-BrowserPolicyWatchdog'|Out-Null
+  Start-ScheduledTask -TaskName 'VELIQ-BrowserPolicyWatchdog'
+ }
+}

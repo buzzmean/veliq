@@ -46,6 +46,29 @@ function Invoke-ServiceIPCOnce([string]$Method,$Payload=$null,[string]$TokenFile
   return $response.data
  } finally {$pipe.Dispose()}
 }
+# Only a fully stopped host can report an installed update while its own
+# update worker is intentionally absent. Transitional or failed cleanup is
+# never installation success. Older services omit lifecycle entirely.
+function Test-VeliqUpdateReady($Status,[string]$SilentVersion='') {
+ try {
+  if($null -eq $Status -or $null -eq $Status.backend){return $false}
+  $backendError=$Status.backend.PSObject.Properties['error']
+  if($Status.capture_permitted -and $backendError -and [string]$backendError.Value){return $false}
+  $lifecycle=$Status.PSObject.Properties['lifecycle']
+  if($lifecycle) {
+   if($lifecycle.Value -isnot [string] -or $lifecycle.Value -cnotin @('OFF','AWAITING_ENABLE') -or ($backendError -and [string]$backendError.Value)){return $false}
+   foreach($flag in @($Status.capture_permitted,$Status.capture_active,$Status.optimizing,$Status.backend.ready,$Status.connected,$Status.relay_connected,$Status.auto_updater.enabled)){
+    if($flag -isnot [bool] -or $flag){return $false}
+   }
+   $expected=if($lifecycle.Value -ceq 'OFF'){'USER_DISABLED'}else{'AWAITING_ENABLE'}
+   if($Status.connection_reason -isnot [string] -or $Status.connection_reason -cne $expected -or $Status.capture_blocked_reason -isnot [string] -or $Status.capture_blocked_reason -cne $expected){return $false}
+   if($SilentVersion -and ($Status.version -cne $SilentVersion -or $Status.auto_updater.current_version -cne $SilentVersion)){return $false}
+   return $true
+  }
+  if($SilentVersion -and ($Status.auto_updater.current_version -cne $SilentVersion -or $Status.auto_updater.enabled -isnot [bool] -or !$Status.auto_updater.enabled)){return $false}
+  return $true
+ }catch{return $false}
+}
 # Единый дедлайн от запроса SCM до ответа рабочей версии по IPC.
 function Start-VeliqVerifiedUpdate($Service,[string]$TokenFile,[string]$Version,[TimeSpan]$Timeout=([TimeSpan]::FromSeconds(15))) {
  $deadline=[DateTime]::UtcNow.Add($Timeout)
@@ -53,9 +76,7 @@ function Start-VeliqVerifiedUpdate($Service,[string]$TokenFile,[string]$Version,
  while([DateTime]::UtcNow -lt $deadline){
   try{
    $reply=Invoke-ServiceIPCOnce 'status' $null $TokenFile $deadline
-   $backendError=$reply.backend.PSObject.Properties['error']
-   $unhealthy=$reply.capture_permitted -and $backendError -and [string]$backendError.Value
-   if(!$unhealthy -and $reply.auto_updater.current_version -ceq $Version -and $reply.auto_updater.enabled -eq $true -and $null -ne $reply.backend -and [DateTime]::UtcNow -le $deadline){return}
+   if($Version -and (Test-VeliqUpdateReady $reply $Version) -and [DateTime]::UtcNow -le $deadline){return}
   }catch{}
   $remaining=($deadline-[DateTime]::UtcNow).TotalMilliseconds
   if($remaining -gt 0){Start-Sleep -Milliseconds ([int][Math]::Min(150,$remaining))}

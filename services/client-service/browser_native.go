@@ -612,6 +612,13 @@ func (c *Controller) openNativeBrowser(ctx context.Context, p profiles.Profile, 
 		}
 		if d.Policy.Action == flowpolicy.Block {
 			plan.Policy = d.Policy
+		} else if d.Policy.RuleID != "" || d.Policy.Source == "rule" {
+			// Upgrading opaque TLS to mandatory never relaxes a selected
+			// relay or converts an explicit rule into an implicit route.
+			plan.Policy.RuleID, plan.Policy.Source = d.Policy.RuleID, d.Policy.Source
+			if (d.Policy.Action == flowpolicy.RelayRequired || d.Policy.Action == flowpolicy.Relay) && d.Policy.RelayID != "" {
+				plan.Policy.RelayID = d.Policy.RelayID
+			}
 		}
 		conn, openErr := c.browserOpen(ctx, q, plan)
 		n.opened(record, plan, openErr)

@@ -88,10 +88,12 @@ func (c *Controller) ConnectRemote(ctx context.Context, m Manifest) error {
 	if cpCA == "" {
 		cpCA = m.CAFile
 	}
-	cp.HTTP, e = controlclient.HTTPSClientWithFallback(cpCA, m.ControlPlaneURL, effectiveControlPlaneFallback(m))
+	var paths *controlclient.TLSPaths
+	cp.HTTP, paths, e = controlclient.TrackedHTTPSClient(cpCA, m.ControlPlaneURL, effectiveControlPlaneFallback(m))
 	if e != nil {
 		return e
 	}
+	cp.TicketPaths = paths
 	if d := c.diagnostics.Load(); d != nil {
 		d.cp.Store(cp)
 	}
@@ -101,6 +103,7 @@ func (c *Controller) ConnectRemote(ctx context.Context, m Manifest) error {
 	}
 	c.mu.Lock()
 	c.DiagnosticHTTPClient = cp.HTTP
+	c.controlTLSPaths = paths
 	c.ControlPlaneURL = m.ControlPlaneURL
 	c.TCPDiagnosticTarget = m.TCPProbeTarget
 	c.NetworkHostRoutes = []netip.Addr{target.Addr()}
@@ -142,8 +145,10 @@ func (c *Controller) ConnectRemote(ctx context.Context, m Manifest) error {
 	go func() { defer c.wg.Done(); defer workers.Done(); c.runSubscription(remoteCtx, cp) }()
 	if m.StateDirectory != "" && c.updater.Load() == nil {
 		u := newUpdater(keys, filepath.Dir(m.StateDirectory), nil)
-		u.launch = func(path string) error { return launchUpdateSetupObserved(path, u.installExited) }
-		u.launchManaged = func(path string) error { return launchManagedUpdateSetupObserved(path, u.installExited) }
+		u.launch = func(path string) error { return launchUpdateSetupObserved(path, u.snapshot().Attempt, u.installExited) }
+		u.launchManaged = func(path string) error {
+			return launchManagedUpdateSetupObserved(path, u.snapshot().Attempt, u.installExited)
+		}
 		c.configureSilentUpdater(u, m)
 		u.isClub = c.clubMode.Load
 		u.allowed = c.updateAllowed

@@ -9,20 +9,24 @@ import (
 	"time"
 
 	"github.com/buzzmean/veliq/core/protocol"
+	"github.com/buzzmean/veliq/core/security"
 	"github.com/quic-go/quic-go"
 )
 
 type LeaseSnapshot struct {
-	Supported      bool          `json:"supported"`
-	Deadline       time.Time     `json:"server_deadline"`
-	ValidUntil     time.Time     `json:"local_deadline"`
-	Duration       time.Duration `json:"duration_ns"`
-	Renewals       uint64        `json:"renewals"`
-	Attempts       uint64        `json:"attempts"`
-	Failures       uint64        `json:"failures"`
-	ReceiptRetries uint64        `json:"receipt_retries"`
-	LastError      string        `json:"last_error,omitempty"`
-	State          string        `json:"state"`
+	Supported        bool          `json:"supported"`
+	Deadline         time.Time     `json:"server_deadline"`
+	ValidUntil       time.Time     `json:"local_deadline"`
+	Duration         time.Duration `json:"duration_ns"`
+	Renewals         uint64        `json:"renewals"`
+	Attempts         uint64        `json:"attempts"`
+	Failures         uint64        `json:"failures"`
+	ReceiptRetries   uint64        `json:"receipt_retries"`
+	StaleTickets     uint64        `json:"stale_tickets,omitempty"`
+	LastFailureStage string        `json:"last_failure_stage,omitempty"`
+	LastFailedAtMS   int64         `json:"last_failed_at_ms,omitempty"`
+	LastError        string        `json:"last_error,omitempty"`
+	State            string        `json:"state"`
 }
 
 func (c *Client) Lease() LeaseSnapshot { c.leaseMu.Lock(); defer c.leaseMu.Unlock(); return c.lease }
@@ -41,8 +45,23 @@ func (c *Client) StartRenewal(fetch func(context.Context) ([]byte, error)) {
 		go c.renew(fetch)
 	})
 }
+
+// Only an explicit rejection on this authenticated session makes it safe
+// to discard a stale ticket. The expiry hint can never authorize anything.
+// In particular, a lost receipt still requires the identical ticket and
+// sequence, even past the ticket's nominal expiry.
+func staleRejectedTicket(raw []byte, seq uint64, ack protocol.LeaseAck, now time.Time) bool {
+	if ack.Status != 1 || ack.Sequence != seq || seq == 0 {
+		return false
+	}
+	var envelope security.Envelope
+	var ticket security.Ticket
+	return security.Parse(raw, &envelope) == nil && security.Parse(envelope.Payload, &ticket) == nil &&
+		!ticket.IssuedAt.IsZero() && ticket.ExpiresAt.After(ticket.IssuedAt) && !ticket.ExpiresAt.After(now)
+}
+
 func (c *Client) renew(fetch func(context.Context) ([]byte, error)) {
-	var sequence uint64
+	sequence := uint64(1)
 	var pending []byte
 	var pendingSince time.Time
 	for {
@@ -85,22 +104,27 @@ func (c *Client) renew(fetch func(context.Context) ([]byte, error)) {
 		c.lease.State = "renewing"
 		c.leaseMu.Unlock()
 		var err error
+		stage := "ticket_request"
 		if len(pending) == 0 {
 			pending, err = fetch(ctx)
 			if err == nil {
 				pendingSince = time.Now()
-				sequence++
+			} else {
+				pending = nil
 			}
 		}
 		if err == nil {
 			started := pendingSince
+			stage = "renewal_encode"
 			frames, e := protocol.LeaseRequests(sequence, pending)
 			err = e
 			if err == nil {
+				stage = "renewal_send"
 				err = c.sendLease(ctx, frames)
 			}
 			var ack protocol.LeaseAck
 			if err == nil {
+				stage = "renewal_receipt"
 				for {
 					select {
 					case <-ctx.Done():
@@ -113,6 +137,13 @@ func (c *Client) renew(fetch func(context.Context) ([]byte, error)) {
 					}
 				}
 				if err == nil && (ack.Sequence != sequence || ack.Status != 0 || ack.Duration <= 0 || ack.Duration > 30*time.Minute) {
+					stage = "renewal_rejected"
+					if staleRejectedTicket(pending, sequence, ack, time.Now()) {
+						// The relay didn't advance its sequence. Fetch a fresh
+						// ticket at the next normal retry, within the old deadline.
+						pending = nil
+						stage = "stale_ticket_rejected"
+					}
 					err = errors.New("renewal_rejected")
 				}
 			}
@@ -134,9 +165,14 @@ func (c *Client) renew(fetch func(context.Context) ([]byte, error)) {
 				default:
 				}
 				pending = nil
+				sequence++
 			} else {
 				c.leaseMu.Lock()
-				c.lease.ReceiptRetries++
+				if stage == "stale_ticket_rejected" {
+					c.lease.StaleTickets++
+				} else {
+					c.lease.ReceiptRetries++
+				}
 				c.leaseMu.Unlock()
 			}
 		}
@@ -144,6 +180,8 @@ func (c *Client) renew(fetch func(context.Context) ([]byte, error)) {
 		if err != nil {
 			c.leaseMu.Lock()
 			c.lease.Failures++
+			c.lease.LastFailureStage = stage
+			c.lease.LastFailedAtMS = time.Now().UnixMilli()
 			detail := fmt.Sprint(err)
 			if len(detail) > 256 {
 				detail = detail[:256]
@@ -160,7 +198,7 @@ func (c *Client) renew(fetch func(context.Context) ([]byte, error)) {
 // Publish a terminal reason before Done. QUIC may close its DATAGRAM reader
 // before its Context cancellation cause is observable to another goroutine.
 func (c *Client) rememberEndReason(reason string) {
-	c.endReason.CompareAndSwap(nil, &sessionEnd{reason})
+	c.endReason.CompareAndSwap(nil, &sessionEnd{reason: reason})
 }
 func (c *Client) SessionEndReason() string {
 	if end := c.endReason.Load(); end != nil && (end.reason == "authorization_lease_expired" || end.reason == "device_revoked") {

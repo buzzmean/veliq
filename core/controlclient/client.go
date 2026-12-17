@@ -30,6 +30,7 @@ var ErrNotSupported = errors.New("control plane endpoint not supported")
 type Client struct {
 	BaseURL              string
 	HTTP                 *http.Client
+	TicketPaths          *TLSPaths
 	Cache                *security.ConfigCache
 	DeviceID             string
 	DeviceKey            ed25519.PrivateKey
@@ -66,8 +67,13 @@ func (c *Client) request(ctx context.Context, method, path string, value any, to
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("control plane redirects are disabled") }}
 	}
+	var attempt *ticketAttempt
+	if path == "/api/v1/auth" && method == http.MethodPost && c.TicketPaths != nil {
+		client, req, attempt = c.TicketPaths.prepareTicket(client, req)
+	}
 	response, e := client.Do(req)
 	if e != nil {
+		attempt.finish(response, e)
 		return nil, errors.New("control plane request failed")
 	}
 	defer response.Body.Close()
@@ -76,6 +82,7 @@ func (c *Client) request(ctx context.Context, method, path string, value any, to
 		limit = security.MaxConfigDocument
 	}
 	b, e := io.ReadAll(io.LimitReader(response.Body, int64(limit+1)))
+	attempt.finish(response, e)
 	if e != nil || len(b) > limit {
 		return nil, errors.New("invalid control plane response size")
 	}

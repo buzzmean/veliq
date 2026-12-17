@@ -5,6 +5,9 @@
 #ifndef AppVersion
  #error AppVersion must be supplied from VERSION by installer/build.ps1
 #endif
+; Pin the packaged GUI at compile time. ReplaceGui still checks the extracted
+; bytes and the installed image through their open handles.
+#define IncomingGuiHash GetSHA256OfFile(StageRoot + "\payload\gui\VELIQ.exe")
 [Setup]
 AppId={{E18D91DB-2E64-4405-A05E-AB15A4192318}
 AppName=VELIQ
@@ -40,8 +43,8 @@ SetupMutex=Global\VELIQ-Install-Transaction
 UninstallRestartComputer=no
 ; Собственные окна закрываются штатно; чужая блокировка остаётся отказом.
 ; Замена никогда не переносится на следующую загрузку Windows.
-; Interactive Setup selects and locks "do not restart" itself. Automation and
-; uninstall retain /NORESTART because they do not use the wizard's choice.
+; No uninsrestartdelete entries. Only unattended processes require /NORESTART.
+; Windows gets this switch in QuietUninstallString below.
 CloseApplications=no
 RestartApplications=no
 UninstallDisplayName=VELIQ
@@ -86,9 +89,12 @@ Name: "{autodesktop}\VELIQ"; Filename: "{app}\VELIQ.exe"; Tasks: desktopicon; Ch
 Type: files; Name: "{app}\VELIQ.exe"
 [Code]
 var TransactionPrepared, PackageCompleted, GuiInstalled: Boolean;
+    PackageErrorSlotFree: Boolean;
+    FailureSummary, RecoveryStage: String;
     GuiBarrierHandle: LongWord;
     DiagnosticPath, TransactionPath: String;
     TransactionAttempt: Integer;
+    UpdateRolledBack: Boolean;
     ExistingInstall, ExistingManifest: Boolean;
     InstalledVersion, SelectedOperation, InstallScanDirectory: String;
     OperationPage: TInputOptionWizardPage;
@@ -137,11 +143,30 @@ function JournalTransactionDirectory(Param: String): String;
 begin
  Result := TransactionPath;
 end;
+{ One fixed, non-sensitive display value. Never read by service or Setup
+  to select a package, change permissions, authorize a commit or retry. }
+procedure PublishUpdatePhase(Phase: String);
+var Attempt: String; I: Integer;
+begin
+ try
+   if ExpandConstant('{param:UPDATE|0}')<>'1' then Exit;
+   Attempt := GetEnv('VELIQ_UPDATE_VIEW');
+   if Length(Attempt)<>32 then Exit;
+   for I:=1 to 32 do
+     if Pos(Copy(Attempt, I, 1), '0123456789abcdef')=0 then Exit;
+   if not RegWriteStringValue(HKLM64, 'Software\VELIQ\UpdateDisplay', 'Attempt',
+        Attempt + '|{#AppVersion}|' + Phase) then
+     Log('VELIQ_UPDATE_DISPLAY_UNAVAILABLE');
+ except
+   Log('VELIQ_UPDATE_DISPLAY_UNAVAILABLE');
+ end;
+end;
 function RunTransaction(Action: String): Integer;
 var Code: Integer; Command: String;
 begin
  Result := 1;
  Log('VELIQ_PHASE begin ' + Action);
+ PublishUpdatePhase(Action);
  Command := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\transaction.ps1') +
   '" -Action ' + Action + ' -AppDirectory "' + ExpandConstant('{app}') + '" -TransactionDirectory "' +
   TransactionPath + '" -DiagnosticFile "' + DiagnosticPath + '" -ErrorFile "' +
@@ -150,7 +175,7 @@ begin
  if Action='Prepare' then Command := Command + ' -IncomingService "' + ExpandConstant('{tmp}\veliq-owner-endpoints.exe') +
   '" -OwnerProxyHelper "' + ExpandConstant('{tmp}\owner-proxy-endpoints.ps1') + '"';
  if Action='ReplaceGui' then Command := Command + ' -IncomingGui "' + ExpandConstant('{tmp}\veliq-incoming-gui.exe') +
-  '" -IncomingGuiSha256 "' + Lowercase(GetSHA256OfFile(ExpandConstant('{tmp}\veliq-incoming-gui.exe'))) + '"';
+  '" -IncomingGuiSha256 "' + Lowercase('{#IncomingGuiHash}') + '"';
  if (Action='Commit') or (Action='Rollback') then Command := Command + ' -DeferGuiResume';
  if ExpandConstant('{param:BACKGROUNDUPDATE|0}')='1' then Command := Command + ' -ResumeGuiInTray';
  if Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Command, '', SW_HIDE, ewWaitUntilTerminated, Code) then Result := Code;
@@ -159,13 +184,19 @@ end;
 function RollbackAndResume(): Integer;
 begin
  Result := 1;
+ RecoveryStage := 'GuiBarrier';
  if not BeginGuiUpdateBarrier() then Exit;
  try
+   RecoveryStage := 'Rollback';
    Result := RunTransaction('Rollback');
  finally
    EndGuiUpdateBarrier;
  end;
- if Result=0 then Result := RunTransaction('ResumeRollback');
+ if Result=0 then begin
+   RecoveryStage := 'ResumeRollback';
+   Result := RunTransaction('ResumeRollback');
+   if (Result=0) and TransactionPrepared then UpdateRolledBack := True;
+ end;
 end;
 function SafeSessionArguments(RequireNoRestart: Boolean): Boolean;
 var I, Separator: Integer; Arg: String; NoRestart: Boolean;
@@ -187,6 +218,7 @@ end;
 function InitializeSetup(): Boolean;
 begin
  Result := SafeSessionArguments(WizardSilent);
+ if Result then PublishUpdatePhase('Starting');
  if not Result and not WizardSilent then
    MsgBox('Установка остановлена: параметры закрытия или перезапуска приложений запрещены. Запустите установщик обычным двойным щелчком. ПК и приложения не изменены.', mbError, MB_OK);
 end;
@@ -418,7 +450,8 @@ begin
  end;
  if (CurPageID=wpFinished) and not PackageCompleted then begin
    WizardForm.FinishedHeadingLabel.Caption := 'Установка не завершена';
-   WizardForm.FinishedLabel.Caption := 'Не удалось подтвердить работу VELIQ. Диагностика: ' + DiagnosticPath;
+   if FailureSummary<>'' then WizardForm.FinishedLabel.Caption := FailureSummary
+   else WizardForm.FinishedLabel.Caption := 'Не удалось подтвердить работу VELIQ. Диагностика: ' + DiagnosticPath;
    WizardForm.RunList.Visible := False;
  end;
  { Never offer the user an enabled restart choice, even if Inno detected a
@@ -486,13 +519,27 @@ begin
    if IsVeliqErrorCode(Trim(String(Value))) then Result := Trim(String(Value));
 end;
 
+function RecoveryError(): String;
+begin
+ if RecoveryStage='GuiBarrier' then Result := 'INSTALL_GUI_UPDATE_BARRIER_UNAVAILABLE'
+ else Result := TransactionErrorCode(RecoveryStage);
+ Result := 'Восстановление не завершено. ' + RecoveryStage + '  ' + Result;
+end;
+
 procedure InstallGui;
+var Code: String;
 begin
  if GuiInstalled then Exit;
  if not TransactionPrepared then RaiseException('INSTALL_TRANSACTION_NOT_PREPARED');
- if RunTransaction('ReplaceGui')<>0 then RaiseException(TransactionErrorCode('ReplaceGui'));
+ if RunTransaction('ReplaceGui')<>0 then begin
+   Code := TransactionErrorCode('ReplaceGui');
+   FailureSummary := VeliqFailureSummary('ReplaceGui', Code);
+   Log('VELIQ_GUI_REPLACE_FAILED code=' + Code);
+   RaiseException(FailureSummary);
+ end;
  GuiInstalled := True;
  Log('VELIQ_PHASE begin Payload');
+ PublishUpdatePhase('Payload');
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -549,8 +596,7 @@ begin
  end;
  if Result<>'' then
  begin
-   if RollbackAndResume()<>0 then
-     Result := Result + #13#10 + 'Восстановление состояния: ' + TransactionErrorCode('Rollback');
+   if RollbackAndResume()<>0 then Result := Result + #13#10 + RecoveryError();
    Result := Result + #13#10 + 'Диагностика: ' + DiagnosticPath + #13#10 + 'Журнал Setup: ' + ExpandConstant('{log}');
  end
  else begin
@@ -574,53 +620,111 @@ procedure ClearInstallMarker;
 begin
  Log('VELIQ_PHASE end Payload');
  Log('VELIQ_PHASE begin Package');
+ PublishUpdatePhase('Package');
+ PackageErrorSlotFree := not FileExists(AddBackslash(TransactionPath) + 'package.error');
  DeleteFile(ExpandConstant('{app}\install-success.json'));
 end;
+function RegisterQuietUninstall(): Boolean;
+var Key, Exe, Normal, Quiet, Expected: String;
+begin
+ { Keep the normal entry compatible with previous transaction readers. Never
+   run a registry command or append options to a foreign command line. }
+ Result := False;
+ Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{E18D91DB-2E64-4405-A05E-AB15A4192318}_is1';
+ Exe := ExpandConstant('{uninstallexe}');
+ if (Exe='') or (CompareText(ExtractFileDir(Exe), RemoveBackslashUnlessRoot(ExpandConstant('{app}')))<>0) then Exit;
+ if not RegQueryStringValue(HKLM64, Key, 'UninstallString', Normal) or
+    (CompareText(Normal, '"' + Exe + '"')<>0) then Exit;
+ if not RegQueryStringValue(HKLM64, Key, 'QuietUninstallString', Quiet) then Exit;
+ Expected := Normal + ' /SILENT /NORESTART';
+ if Quiet<>Expected then begin
+   if Quiet<>Normal + ' /SILENT' then Exit;
+   if not RegWriteStringValue(HKLM64, Key, 'QuietUninstallString', Expected) then Exit;
+ end;
+ Result := RegQueryStringValue(HKLM64, Key, 'QuietUninstallString', Quiet) and (Quiet=Expected);
+end;
+
 function InitializeUninstall(): Boolean;
+begin
+ { Called BEFORE Inno asks the user. Never stop a running app here. }
+ Result := SafeSessionArguments(UninstallSilent);
+ if not Result and not UninstallSilent then
+   MsgBox('Откройте «Установленные приложения» в Windows и выберите «Удалить» для VELIQ.', mbError, MB_OK);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var Code: Integer;
 begin
- Result := SafeSessionArguments(True);
- if not Result then begin
-   if not UninstallSilent then
-     MsgBox('Удаление остановлено: требуется запуск с /NORESTART. ПК не будет перезагружен.', mbError, MB_OK);
+ { usUninstall is after confirmation and before Inno removes any files.
+   An exception here cancels the rest of the uninstall. }
+ if CurUninstallStep=usPostUninstall then begin
+   RegDeleteValue(HKLM64, 'Software\VELIQ\UpdateDisplay', 'Attempt');
+   RegDeleteKeyIfEmpty(HKLM64, 'Software\VELIQ\UpdateDisplay');
    Exit;
  end;
- Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-  '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$ErrorActionPreference=' + #39 + 'Stop' + #39 + '; & ' + #39 + ExpandConstant('{app}\installer\install-safety.ps1') + #39 + ' -Preflight -AppDirectory ' + #39 + ExpandConstant('{app}') + #39 + '; exit $LASTEXITCODE"', '', SW_HIDE, ewWaitUntilTerminated, Code);
- Result := Result and (Code=0);
- if not Result then begin
-   Log('VELIQ_UNINSTALL_PREFLIGHT_FAILED; no service/file changes performed');
-   Exit;
- end;
- Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-  '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& ' + #39 + ExpandConstant('{app}\installer\install-package.ps1') + #39 + ' -Remove"', '', SW_HIDE, ewWaitUntilTerminated, Code);
- Result := Result and (Code=0);
- if not Result then begin
-   Log('VELIQ_UNINSTALL_FAILED; existing state preserved; check install-result.json');
-   if not UninstallSilent then
-     MsgBox('VELIQ: удаление остановлено. Данные сохранены; проверьте install-result.json.', mbError, MB_OK);
+ if CurUninstallStep<>usUninstall then Exit;
+ if not BeginGuiUpdateBarrier() then
+   RaiseException('Не удалось подготовить VELIQ к удалению. Повторите попытку.');
+ UninstallProgressForm.StatusLabel.Caption := 'Отключаем VELIQ и возвращаем настройки сети…';
+ if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+    ExpandConstant('{app}\installer\install-package.ps1') + '" -Remove',
+    '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code<>0) then begin
+   Log('VELIQ_UNINSTALL_FAILED; check install-result.json');
+   if UninstallSilent then Abort;
+   RaiseException('Не удалось завершить удаление VELIQ. Повторите попытку. Журнал — ' +
+      ExpandConstant('{app}\install-result.json'));
  end;
 end;
+
+procedure DeinitializeUninstall;
+begin
+ EndGuiUpdateBarrier;
+end;
+procedure ReportInstallFailure(EventName, Stage, Code: String);
+begin
+ FailureSummary := VeliqFailureSummary(Stage, Code);
+ Log(EventName + '; stage=' + Stage + '; code=' + Code + '; diagnostics=' + DiagnosticPath);
+ if RollbackAndResume()=0 then TransactionPrepared := False
+ else begin
+   FailureSummary := FailureSummary + #13#10 + RecoveryError();
+   Log('VELIQ_RECOVERY_FAILED ' + FailureSummary);
+ end;
+ if not WizardSilent then
+   MsgBox(FailureSummary + #13#10 + 'Диагностика — ' + DiagnosticPath + #13#10 +
+     'Журнал Setup — ' + ExpandConstant('{log}'), mbError, MB_OK);
+end;
+
 procedure CheckInstall;
+var Stage, Code, ErrorPath: String; Value: AnsiString; Bytes: Integer;
 begin
  Log('VELIQ_PHASE end Package');
  if not FileExists(ExpandConstant('{app}\install-success.json')) then
  begin
-   if RollbackAndResume()=0 then TransactionPrepared := False;
-   Log('VELIQ_INSTALL_FAILED; diagnostics=' + DiagnosticPath);
-   if not WizardSilent then MsgBox('Установка VELIQ не завершена. Диагностика: ' + DiagnosticPath + '. Журнал: ' + ExpandConstant('{log}'), mbError, MB_OK);
+   { Read this attempt's hint before recovery can remove its directory.
+     The hint never authorizes success or changes the recovery decision. }
+   Value := '';
+   ErrorPath := AddBackslash(TransactionPath) + 'package.error';
+   if PackageErrorSlotFree and FileSize(ErrorPath, Bytes) and (Bytes>0) and (Bytes<=113) then
+     if not LoadStringFromFile(ErrorPath, Value) or (Length(Value)<>Bytes) then Value := '';
+   VeliqPackageFailure(String(Value), Stage, Code);
+   ReportInstallFailure('VELIQ_INSTALL_FAILED', Stage, Code);
    Exit;
  end;
+ if not RegisterQuietUninstall() then begin
+   ReportInstallFailure('VELIQ_INSTALL_FAILED', 'UninstallRegistration', 'INSTALL_UNINSTALL_REGISTRATION_MISMATCH');
+   Exit;
+ end;
+ Stage := 'Commit';
  if RunTransaction('Commit')=0 then begin
    EndGuiUpdateBarrier;
+   Stage := 'ResumeCommit';
    if RunTransaction('ResumeCommit')=0 then begin
      PackageCompleted := True;
      Exit;
    end;
  end;
- if RollbackAndResume()=0 then TransactionPrepared := False;
- Log('VELIQ_COMMIT_FAILED; diagnostics=' + DiagnosticPath);
- if not WizardSilent then MsgBox('Не удалось подтвердить завершение VELIQ. Диагностика: ' + DiagnosticPath, mbError, MB_OK);
+ ReportInstallFailure('VELIQ_COMMIT_FAILED', Stage, TransactionErrorCode(Stage));
 end;
 
 procedure DeinitializeSetup;
@@ -632,6 +736,10 @@ begin
    end;
  finally
    EndGuiUpdateBarrier;
+   if PackageCompleted and FileExists(ExpandConstant('{app}\install-success.json')) then
+     PublishUpdatePhase('Committed')
+   else if UpdateRolledBack then PublishUpdatePhase('RolledBack')
+   else PublishUpdatePhase('Failed');
  end;
 end;
 

@@ -3,7 +3,9 @@ package clientservice
 import (
 	"context"
 	"crypto/ed25519"
+	cryptorand "crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -42,6 +44,8 @@ const updateRepository = "buzzmean/veliq"
 const updateInterval = 6 * time.Hour
 
 type UpdateStatus struct {
+	// Public correlation only. Never used as permission to install or retry.
+	Attempt     string    `json:"attempt,omitempty"`
 	PolicyKnown bool      `json:"policy_known,omitempty"`
 	Managed     bool      `json:"managed_auto_install,omitempty"`
 	Downloaded  int64     `json:"downloaded_bytes,omitempty"`
@@ -90,6 +94,12 @@ func (u *updater) snapshot() UpdateStatus {
 func (u *updater) set(state, failure string, m *release.Manifest) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	u.status.Attempt = ""
+	if state == "INSTALLING" {
+		var id [16]byte
+		cryptorand.Read(id[:])
+		u.status.Attempt = hex.EncodeToString(id[:])
+	}
 	u.status.State, u.status.Error, u.status.Checked = state, failure, time.Now()
 	u.status.Via = "direct"
 	if u.viaRelay {
@@ -194,7 +204,31 @@ func (u *updater) check(ctx context.Context) {
 		return
 	}
 	defer u.op.Unlock()
-	if ctx.Err() != nil || u.stopped() || u.snapshot().State == "INSTALLING" {
+	u.checkLocked(ctx, u.snapshot())
+}
+
+// Publish the retry synchronously. A caller must not get the old failure back
+// while an accepted check is already running. A retry never replays Setup.
+func (u *updater) retry(ctx context.Context) UpdateStatus {
+	if !u.op.TryLock() {
+		return u.displayStatus()
+	}
+	previous := u.snapshot()
+	if ctx.Err() != nil || u.stopped() || (previous.State != "DOWNLOAD_FAILED" && previous.State != "CHECK_FAILED") {
+		u.op.Unlock()
+		return u.displayStatus()
+	}
+	u.set("CHECKING", "", nil)
+	accepted := u.displayStatus()
+	go func() {
+		defer u.op.Unlock()
+		u.checkLocked(ctx, previous)
+	}()
+	return accepted
+}
+
+func (u *updater) checkLocked(ctx context.Context, previous UpdateStatus) {
+	if ctx.Err() != nil || u.stopped() || previous.State == "INSTALLING" {
 		return
 	}
 	managed, reason := u.updateMode()
@@ -219,17 +253,22 @@ func (u *updater) check(ctx context.Context) {
 		}
 		u.silent.checked()
 	}
+	// Only a pending download retry inherits the previous choice. A temporary
+	// outage must not pin all later release checks to the relay.
+	if previous.State != "DOWNLOAD_FAILED" {
+		u.preferRelay(false)
+	}
 	m, setupURL, e := u.latest(ctx)
 	if e != nil {
 		u.set("CHECK_FAILED", e.Error(), nil)
 		return
 	}
 	expectedBuild, versionErr := release.VersionBuild(m.Version)
-	if u.silent != nil && (!semver.IsValid("v"+m.Version) || versionErr != nil || m.Build != expectedBuild) {
+	if !semver.IsValid("v"+m.Version) || versionErr != nil || m.Build != expectedBuild {
 		u.set("CHECK_FAILED", "UPDATE_BUILD_VERSION_MISMATCH", &m)
 		return
 	}
-	if m.Build <= u.current || u.silent != nil && semver.Compare("v"+m.Version, "v"+currentReleaseVersion()) <= 0 {
+	if m.Build <= u.current || semver.Compare("v"+m.Version, "v"+currentReleaseVersion()) <= 0 {
 		u.set("UP_TO_DATE", "", &m)
 		return
 	}
@@ -246,11 +285,9 @@ func (u *updater) check(ctx context.Context) {
 	u.set("DOWNLOADING", "", &m)
 	path, e := u.download(ctx, setupURL, m, managed)
 	if e != nil {
-		// Throttled or blocked direct path: the next attempt alternates to the relay.
-		u.mu.Lock()
-		u.viaRelay = u.relay != nil && !u.viaRelay
-		u.mu.Unlock()
+		// Report the path that failed before choosing one for the next attempt.
 		u.set("DOWNLOAD_FAILED", e.Error(), &m)
+		u.preferRelay(!u.usingRelay())
 		return
 	}
 	u.ready, u.readyPath = m, path
@@ -344,7 +381,7 @@ func (u *updater) installExited() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.status.State == "INSTALLING" {
-		u.status.State, u.status.Error = "INSTALL_FAILED", "UPDATE_NOT_COMPLETED"
+		u.status.State, u.status.Error, u.status.Attempt = "INSTALL_FAILED", "UPDATE_NOT_COMPLETED", ""
 	}
 }
 
@@ -357,6 +394,33 @@ func (u *updater) progress(have, total int64) {
 	u.status.Downloaded, u.status.Total = have, total
 }
 
+// A metadata request has its own short deadline, separate from the large
+// installer download. Only temporary delivery failures justify one retry.
+func readUpdateMetadata(req *http.Request, client *http.Client, limit int64) ([]byte, bool, error) {
+	ctx, cancel := context.WithTimeout(req.Context(), 30*time.Second)
+	defer cancel()
+	resp, err := client.Do(req.Clone(ctx))
+	if err != nil {
+		var invalidCert *tls.CertificateVerificationError
+		return nil, !errors.As(err, &invalidCert), errors.New("UPDATE_SOURCE_UNREACHABLE")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		retry := false
+		switch resp.StatusCode {
+		case http.StatusRequestTimeout, http.StatusInternalServerError, http.StatusBadGateway,
+			http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			retry = true
+		}
+		return nil, retry, fmt.Errorf("UPDATE_SOURCE_HTTP_%d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	if err != nil {
+		return nil, true, errors.New("UPDATE_SOURCE_UNREACHABLE")
+	}
+	return data, false, nil
+}
+
 func (u *updater) get(ctx context.Context, url string, limit int64) ([]byte, error) {
 	req, e := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if e != nil {
@@ -364,21 +428,12 @@ func (u *updater) get(ctx context.Context, url string, limit int64) ([]byte, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "VELIQ-updater")
-	resp, e := u.client().Do(req)
-	if e != nil && u.relay != nil && !u.usingRelay() {
-		// Metadata is small: retry once through the relay right away.
-		req2, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		req2.Header = req.Header.Clone()
-		resp, e = u.relay.Do(req2)
+	data, retry, err := readUpdateMetadata(req, u.client(), limit)
+	if retry && u.relay != nil && ctx.Err() == nil {
+		u.preferRelay(!u.usingRelay())
+		data, _, err = readUpdateMetadata(req, u.client(), limit)
 	}
-	if e != nil {
-		return nil, errors.New("UPDATE_SOURCE_UNREACHABLE")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("UPDATE_SOURCE_HTTP_%d", resp.StatusCode)
-	}
-	return io.ReadAll(io.LimitReader(resp.Body, limit))
+	return data, err
 }
 
 func (u *updater) latest(ctx context.Context) (release.Manifest, string, error) {
@@ -443,18 +498,33 @@ func (u *updater) download(ctx context.Context, url string, m release.Manifest, 
 	tmp := path + ".part"
 	h := sha256.New()
 	have := int64(0)
-	if f, e := os.Open(tmp); e == nil {
-		have, _ = io.Copy(h, f)
-		f.Close()
+	if info, err := os.Lstat(tmp); err == nil {
+		if !info.Mode().IsRegular() {
+			return "", errors.New("UPDATE_DOWNLOAD_INTERRUPTED")
+		}
+		f, err := os.Open(tmp)
+		if err != nil {
+			return "", errors.New("UPDATE_DOWNLOAD_INTERRUPTED")
+		}
+		have, err = io.Copy(h, io.LimitReader(f, m.SetupSize+1))
+		if closeErr := f.Close(); err != nil || closeErr != nil {
+			return "", errors.New("UPDATE_DOWNLOAD_INTERRUPTED")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", errors.New("UPDATE_DOWNLOAD_INTERRUPTED")
 	}
-	if u.silent != nil && have == m.SetupSize && hex.EncodeToString(h.Sum(nil)) == m.SetupSHA256 {
+	// A crash can leave all bytes on disk just before the final rename.
+	// Range: bytes=<size>- would return 416 on every subsequent check.
+	if have == m.SetupSize && hex.EncodeToString(h.Sum(nil)) == m.SetupSHA256 {
 		if err := os.Rename(tmp, path); err != nil {
-			return "", err
+			return "", errors.New("UPDATE_DOWNLOAD_INTERRUPTED")
 		}
 		return path, nil
 	}
-	if have > m.SetupSize || u.silent != nil && have == m.SetupSize {
-		os.Remove(tmp)
+	if have >= m.SetupSize {
+		if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", errors.New("UPDATE_DOWNLOAD_INTERRUPTED")
+		}
 		h.Reset()
 		have = 0
 	}
@@ -469,13 +539,24 @@ func (u *updater) download(ctx context.Context, url string, m release.Manifest, 
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", have))
 	}
 	resp, e := u.client().Do(req)
+	if e == nil && have > 0 && resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		// Some origins reject even a valid resume offset. Keep the partial
+		// file until the same source accepts a single full request.
+		resp.Body.Close()
+		if work.Err() != nil {
+			return "", errors.New("UPDATE_DOWNLOAD_INTERRUPTED")
+		}
+		req = req.Clone(work)
+		req.Header.Del("Range")
+		resp, e = u.client().Do(req)
+	}
 	if e != nil {
 		return "", errors.New("UPDATE_SOURCE_UNREACHABLE")
 	}
 	defer resp.Body.Close()
 	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
 	switch {
-	case resp.StatusCode == http.StatusPartialContent && have > 0:
+	case resp.StatusCode == http.StatusPartialContent && req.Header.Get("Range") != "":
 	case resp.StatusCode == http.StatusOK:
 		flags = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
 		h.Reset()
@@ -561,6 +642,12 @@ func fileMatches(path string, m release.Manifest) (bool, error) {
 	h := sha256.New()
 	n, e := io.Copy(h, f)
 	return e == nil && n == m.SetupSize && hex.EncodeToString(h.Sum(nil)) == m.SetupSHA256, e
+}
+
+func (u *updater) preferRelay(use bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.viaRelay = use && u.relay != nil
 }
 
 func (u *updater) usingRelay() bool {

@@ -32,18 +32,18 @@ func DialWithTicketPathMigration(ctx context.Context, addr string, t *tls.Config
 func dialBoundTicket(ctx context.Context, addr string, t *tls.Config, ticket []byte, oldPort uint16) (*Client, error) {
 	peer, err := net.ResolveUDPAddr("udp", addr)
 	if err != nil {
-		return nil, err
+		return nil, &sessionStartError{startResolve, err}
 	}
 	socket, err := net.ListenUDP("udp", nil)
 	if err != nil {
-		return nil, err
+		return nil, &sessionStartError{startBind, err}
 	}
 	if oldPort != 0 && socket.LocalAddr().(*net.UDPAddr).AddrPort().Port() == oldPort {
 		// Удерживаем прежний номер занятым, пока ОС выбирает другой.
 		other, e := net.ListenUDP("udp", nil)
 		socket.Close()
 		if e != nil {
-			return nil, e
+			return nil, &sessionStartError{startBind, e}
 		}
 		socket = other
 	}
@@ -103,18 +103,21 @@ func dialWithTicket(ctx context.Context, addr string, t *tls.Config, ticket []by
 		var timeout net.Error
 		var dns *net.DNSError
 		if errors.As(e, &timeout) && timeout.Timeout() || errors.As(e, &dns) {
-			return nil, &ticketNetworkError{e}
+			e = &ticketNetworkError{e}
 		}
-		return nil, e
+		return nil, &sessionStartError{startQUIC, e}
 	}
 	handshakeMS := float64(time.Since(start)) / float64(time.Millisecond)
-	fail := func(e error) (*Client, error) { conn.CloseWithError(1, "authentication failed"); return nil, e }
+	fail := func(stage sessionStartStage, err error) (*Client, error) {
+		conn.CloseWithError(1, "authentication failed")
+		return nil, &sessionStartError{stage, err}
+	}
 	if !conn.ConnectionState().SupportsDatagrams {
-		return fail(errors.New("relay lacks datagrams"))
+		return fail(startDatagrams, errors.New("relay lacks datagrams"))
 	}
 	s, e := conn.OpenStreamSync(ctx)
 	if e != nil {
-		return fail(e)
+		return fail(startStream, e)
 	}
 	defer s.Close()
 	defer s.CancelRead(0)
@@ -127,30 +130,30 @@ func dialWithTicket(ctx context.Context, addr string, t *tls.Config, ticket []by
 	defer stop()
 	authStarted := time.Now()
 	if e = protocol.WriteTicket(s, ticket); e != nil {
-		return fail(e)
+		return fail(startWrite, e)
 	}
 	c := newClient(conn, handshakeMS)
 	if protocol.BaseALPN(conn.ConnectionState().TLS.NegotiatedProtocol) == protocol.LeaseALPN {
 		ack, err := protocol.ReadLeaseAck(s)
 		if err != nil {
-			return fail(err)
+			return fail(startRead, err)
 		}
 		if ack.Status != 0 {
-			return fail(errors.New("relay rejected ticket"))
+			return fail(startRejected, errors.New("relay rejected ticket"))
 		}
 		if ack.Sequence != 0 || ack.Duration <= 0 || ack.Duration > 30*time.Minute {
-			return fail(errors.New("invalid lease acknowledgement"))
+			return fail(startInvalidLease, errors.New("invalid lease acknowledgement"))
 		}
 		c.controlReplies = make(chan []byte, 4)
 		c.lease = LeaseSnapshot{Supported: true, State: "authorized", Deadline: ack.Deadline, ValidUntil: authStarted.Add(ack.Duration), Duration: ack.Duration}
 		s.SetDeadline(time.Time{})
 	} else {
 		var ack [1]byte
-		if _, e = io.ReadFull(s, ack[:]); e != nil || ack[0] != 0 {
-			if e == nil {
-				e = errors.New("relay rejected ticket")
-			}
-			return fail(e)
+		if _, e = io.ReadFull(s, ack[:]); e != nil {
+			return fail(startRead, e)
+		}
+		if ack[0] != 0 {
+			return fail(startRejected, errors.New("relay rejected ticket"))
 		}
 	}
 	return c, nil
