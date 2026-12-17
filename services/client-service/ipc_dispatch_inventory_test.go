@@ -113,6 +113,45 @@ func TestIPCDispatcherCoversHandlersAndClientLiterals(t *testing.T) {
 			return true
 		})
 	}
+	// The authenticated service host also accepts lifecycle requests when
+	// there is no routing controller. Check that dispatcher separately so
+	// its routes cannot hide a missing handler in Controller.Handle.
+	host, err := parser.ParseFile(set, "cmd/service/lifecycle.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostRoutes := 0
+	for _, decl := range host.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "handle" || fn.Recv == nil {
+			continue
+		}
+		for _, stmt := range fn.Body.List {
+			sw, ok := stmt.(*ast.SwitchStmt)
+			if !ok {
+				continue
+			}
+			tag, ok := sw.Tag.(*ast.Ident)
+			if !ok || tag.Name != "method" {
+				continue
+			}
+			for method := range ipcCaseStrings(sw) {
+				hostRoutes++
+				switch method {
+				case "lifecycle.status", "lifecycle.stop", "lifecycle.resume":
+				default:
+					t.Errorf("unexpected idle-host method %q", method)
+				}
+				if dispatched[method] {
+					t.Errorf("service host shadows controller method %q", method)
+				}
+				dispatched[method] = true
+			}
+		}
+	}
+	if hostRoutes != 3 {
+		t.Fatal("incomplete idle-host dispatcher", hostRoutes)
+	}
 	ps := regexp.MustCompile(`(?i)\b(?:Invoke-ServiceIPC(?:Once)?|Invoke-IPC)\s+['"]([a-z][a-z0-9_.-]+)['"]`)
 	cs := regexp.MustCompile(`\.Call(?:<[^()]*>)?\s*\(\s*"([a-z][a-z0-9_.-]+)"`)
 	root := filepath.Join("..", "..")
