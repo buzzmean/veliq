@@ -73,6 +73,7 @@ type updater struct {
 	current       uint64
 	isClub        func() bool
 	managedPolicy func() (bool, error)
+	allowed       func() bool
 }
 
 func newUpdater(keys map[string]ed25519.PublicKey, dir string, launch func(string) error) *updater {
@@ -126,6 +127,14 @@ func (u *updater) updateMode() (managed bool, disabled string) {
 		return false, "CLUB_IMAGE_MANAGED"
 	}
 	return false, ""
+}
+
+func (c *Controller) updateAllowed() bool {
+	return c.updateCtx.Err() == nil && c.activationNetworkAllowed()
+}
+
+func (u *updater) stopped() bool {
+	return u.allowed != nil && !u.allowed()
 }
 
 func (u *updater) run(ctx context.Context) {
@@ -185,7 +194,7 @@ func (u *updater) check(ctx context.Context) {
 		return
 	}
 	defer u.op.Unlock()
-	if u.snapshot().State == "INSTALLING" {
+	if ctx.Err() != nil || u.stopped() || u.snapshot().State == "INSTALLING" {
 		return
 	}
 	managed, reason := u.updateMode()
@@ -247,7 +256,7 @@ func (u *updater) check(ctx context.Context) {
 	u.ready, u.readyPath = m, path
 	u.progress(m.SetupSize, m.SetupSize)
 	u.set("READY", "", &m)
-	if managed && ctx.Err() == nil {
+	if managed && ctx.Err() == nil && !u.stopped() {
 		_ = u.installManagedLocked()
 	}
 }
@@ -279,10 +288,11 @@ func (u *updater) install(build uint64) error {
 	if (state != "READY" && state != "INSTALL_FAILED") || u.readyPath == "" || build != u.ready.Build || build <= u.current {
 		return errors.New("UPDATE_NOT_READY")
 	}
-	return u.launchReadyLocked(false)
+	return u.launchReadyLocked(nil)
 }
 
-func (u *updater) launchReadyLocked(managed bool) error {
+func (u *updater) launchReadyLocked(attempt os.FileInfo) error {
+	managed := attempt != nil
 	// Recheck the verified manifest's size/hash immediately before launch.
 	if ok, _ := fileMatches(u.readyPath, u.ready); !ok {
 		if managed && u.silent != nil {
@@ -301,6 +311,24 @@ func (u *updater) launchReadyLocked(managed bool) error {
 	if launch == nil {
 		u.set("INSTALL_FAILED", "UPDATE_LAUNCH_FAILED", &u.ready)
 		return errors.New("UPDATE_LAUNCH_FAILED")
+	}
+	// Stop may have been requested while policy or the file hash was
+	// being checked. Only release the exact claim created by this call.
+	if u.stopped() {
+		if managed {
+			path := u.attemptPath(u.ready.Build)
+			current, err := os.Lstat(path)
+			if err == nil && (!current.Mode().IsRegular() || !os.SameFile(attempt, current) || current.Size() != attempt.Size()) {
+				return errors.New("UPDATE_AUTO_ATTEMPT_UNAVAILABLE")
+			}
+			if err == nil {
+				err = os.Remove(path)
+			}
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return errors.New("UPDATE_AUTO_ATTEMPT_UNAVAILABLE")
+			}
+		}
+		return context.Canceled
 	}
 	u.set("INSTALLING", "", &u.ready)
 	if err := launch(u.readyPath); err != nil {

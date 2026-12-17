@@ -146,6 +146,7 @@ func (c *Controller) ConnectRemote(ctx context.Context, m Manifest) error {
 		u.launchManaged = func(path string) error { return launchManagedUpdateSetupObserved(path, u.installExited) }
 		c.configureSilentUpdater(u, m)
 		u.isClub = c.clubMode.Load
+		u.allowed = c.updateAllowed
 		if u.silent != nil {
 			u.status = u.initialSilentStatus()
 		}

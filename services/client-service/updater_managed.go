@@ -14,6 +14,9 @@ import (
 // Called under u.op only, after the signed Latest package has been verified.
 // No LANGAME session inspection is needed: a short VELIQ outage is permitted.
 func (u *updater) installManagedLocked() error {
+	if u.stopped() {
+		return context.Canceled
+	}
 	managed, reason := u.updateMode()
 	if !managed || reason != "" {
 		if reason == "" {
@@ -49,6 +52,10 @@ func (u *updater) installManagedLocked() error {
 	if err == nil {
 		err = f.Sync()
 	}
+	var claim os.FileInfo
+	if err == nil {
+		claim, err = f.Stat()
+	}
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
@@ -62,7 +69,7 @@ func (u *updater) installManagedLocked() error {
 		u.set("DISABLED", "UPDATE_POLICY_WITHDRAWN", nil)
 		return errors.New("UPDATE_POLICY_WITHDRAWN")
 	}
-	return u.launchReadyLocked(true)
+	return u.launchReadyLocked(claim)
 }
 
 func (u *updater) attemptPath(build uint64) string {
