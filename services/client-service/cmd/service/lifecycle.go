@@ -216,14 +216,26 @@ func (h *routingHost) request(method string, raw json.RawMessage) (routingState,
 			go func() { defer h.change.Done(); h.activate(op, true) }()
 		}
 	case "lifecycle.status":
-		if h.status.State == routingOff {
-			v, err := h.choice.read()
-			if err != nil || v != choiceDisabled {
-				return inactiveState(routingOff, h.status.Operation, errors.Join(err, errChoiceUnverified), nil), nil
-			}
-		}
+		return h.checkedState(), nil
 	}
 	return h.status, nil
+}
+
+// Called with h.mu held. Both status consumers (GUI and Setup/watchdog)
+// must reject a stale idle state if its evidence disappeared or changed.
+func (h *routingHost) checkedState() routingState {
+	want := choiceDisabled
+	switch h.status.State {
+	case routingFirst:
+		want = choiceMissing
+	case routingOff:
+	default:
+		return h.status
+	}
+	if v, err := h.choice.read(); err != nil || v != want {
+		return inactiveState(h.status.State, h.status.Operation, errors.Join(err, errChoiceUnverified), nil)
+	}
+	return h.status
 }
 
 func (h *routingHost) handle(ctx context.Context, method string, raw json.RawMessage) (any, error) {
@@ -239,10 +251,12 @@ func (h *routingHost) handle(ctx context.Context, method string, raw json.RawMes
 		h.mu.Unlock()
 		return run.handle(ctx, method, raw)
 	}
-	h.mu.Unlock()
 	if method == "status" {
+		state = h.checkedState().State
+		h.mu.Unlock()
 		return clientservice.InactiveSnapshot(state), nil
 	}
+	h.mu.Unlock()
 	if state == routingStarting {
 		return nil, errStarting
 	}

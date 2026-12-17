@@ -113,10 +113,11 @@ func readPolicyWatchdogStatus(ctx context.Context, m Manifest) (Snapshot, error)
 }
 
 func browserPolicyCleanupMask(s *Snapshot, now time.Time) [2]bool {
-	// OFF is acknowledged only after cleanup. Do not reconcile stale
-	// journals every second while the user is working without VELIQ.
-	if s != nil && s.Lifecycle == "OFF" && s.ConnectionReason == "USER_DISABLED" &&
-		!s.Optimizing && !s.Connected && !s.Backend.Ready && !s.CaptureActive && !s.CapturePermitted {
+	// Both idle states follow verified cleanup. Do not reconcile stale
+	// journals every second before the first consent or after a user exit.
+	if s != nil && ((s.Lifecycle == "OFF" && s.ConnectionReason == "USER_DISABLED") ||
+		(s.Lifecycle == "AWAITING_ENABLE" && s.ConnectionReason == "AWAITING_ENABLE")) &&
+		!s.Optimizing && !s.Connected && !s.RelayConnected && !s.Backend.Ready && !s.CaptureActive && !s.CapturePermitted {
 		return [2]bool{}
 	}
 	if s == nil || !s.Connected || !s.Optimizing || (!s.Backend.Ready && !(s.AntiCheat != nil && s.AntiCheat.Suspended)) || !s.CapturePermitted || s.BrowserPolicy.LastCheck.IsZero() || now.Sub(s.BrowserPolicy.LastCheck) > 15*time.Second {

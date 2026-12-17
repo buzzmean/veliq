@@ -18,9 +18,16 @@ func (c *Controller) PrepareShutdown() {
 }
 
 func InactiveSnapshot(state string) Snapshot {
+	reason := "ROUTING_UNCONFIRMED"
+	switch state {
+	case "OFF":
+		reason = "USER_DISABLED"
+	case "AWAITING_ENABLE":
+		reason = "AWAITING_ENABLE"
+	}
 	return Snapshot{
 		Lifecycle: state, Version: currentReleaseVersion(), Build: buildStamp(), ServicePID: uint32(os.Getpid()),
-		ConnectionReason: "USER_DISABLED", CaptureBlockedReason: "USER_DISABLED",
+		ConnectionReason: reason, CaptureBlockedReason: reason,
 		AutoUpdater: silentUpdateStatus{State: "not_started", CurrentVersion: currentReleaseVersion()},
 	}
 }

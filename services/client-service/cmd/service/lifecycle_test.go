@@ -270,3 +270,44 @@ func TestResumeFailureRestoresOffMarker(t *testing.T) {
 	lifeState(t, h, "status", routingStartFailed)
 	checkChoice(t, h.choice, choiceDisabled, "")
 }
+
+func TestSetupAndUIRejectChangedIdleChoice(t *testing.T) {
+	for _, first := range []bool{false, true} {
+		choice := fixtureChoice(t)
+		if !first {
+			if err := choice.set(false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		h := &routingHost{choice: choice, cleanup: func() error { return nil }}
+		h.boot()
+		status := func() clientservice.Snapshot {
+			v, err := h.handle(context.Background(), "status", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return v.(clientservice.Snapshot)
+		}
+		s := status()
+		if first && (s.Lifecycle != routingFirst || s.ConnectionReason != "AWAITING_ENABLE") ||
+			!first && (s.Lifecycle != routingOff || s.ConnectionReason != "USER_DISABLED") {
+			t.Fatal("incorrect idle reason")
+		}
+		if first {
+			if err := choice.set(false); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.Remove(choice.paths()[1]); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 2; i++ {
+			if after := status(); after.Lifecycle != routingSaveFailed || after.ConnectionReason == "USER_DISABLED" || after.CaptureActive {
+				t.Fatal("setup accepted changed routing choice")
+			}
+			lifeState(t, h, "status", routingSaveFailed)
+		}
+		lifeState(t, h, "stop", routingStopping)
+		h.change.Wait()
+		lifeState(t, h, "status", routingOff)
+	}
+}

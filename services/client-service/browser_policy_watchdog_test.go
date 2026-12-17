@@ -81,6 +81,14 @@ func TestDisabledWatchdogIdle(t *testing.T) {
 	if got := browserPolicyCleanupMask(&s, now); got != [2]bool{} {
 		t.Fatal("idle owner preferences still being reconciled")
 	}
+	s = InactiveSnapshot("AWAITING_ENABLE")
+	if browserPolicyCleanupMask(&s, now) != [2]bool{} {
+		t.Fatal("fresh installation reconciled after verified cleanup")
+	}
+	s.ConnectionReason = "USER_DISABLED"
+	if browserPolicyCleanupMask(&s, now) != [2]bool{true, true} {
+		t.Fatal("contradictory first boot trusted")
+	}
 	for _, state := range []string{"STOPPING", "CLEANUP_FAILED", "SAVE_FAILED", ""} {
 		s = InactiveSnapshot(state)
 		if got := browserPolicyCleanupMask(&s, now); got != [2]bool{true, true} {
