@@ -189,6 +189,9 @@ func (h *routingHost) request(method string, raw json.RawMessage) (routingState,
 		case routingOff:
 			// A previous OFF is no longer evidence if a record disappeared.
 			if v, err := h.choice.read(); err == nil && v == choiceDisabled {
+				// No network work to repeat. An explicit exit still revokes a
+				// resume request delayed in another window or pipe.
+				h.status.Operation = rand.Text()
 				return h.status, nil
 			}
 			fallthrough

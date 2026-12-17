@@ -142,3 +142,30 @@ func TestResumeChecksOperationNotJustIPCReplayID(t *testing.T) {
 	}
 	lifeState(t, h, "status", routingOff)
 }
+
+func TestStopWhileAlreadyOffInvalidatesDelayedEnable(t *testing.T) {
+	choice := fixtureChoice(t)
+	if err := choice.set(false); err != nil {
+		t.Fatal(err)
+	}
+	var starts, cleanups atomic.Int32
+	h := &routingHost{choice: choice, cleanup: func() error { cleanups.Add(1); return nil }, start: func() (*serviceRun, error) {
+		starts.Add(1)
+		return &serviceRun{interrupt: func() {}, close: func() error { return nil }}, nil
+	}}
+	h.boot()
+	// One window displays OFF. Another exits explicitly before the first
+	// click reaches the pipe. A new stop must revoke that earlier consent.
+	prior := lifeState(t, h, "status", routingOff)
+	next := lifeState(t, h, "stop", routingOff)
+	stale, _ := json.Marshal(map[string]string{"operation": prior.Operation})
+	_, err := h.request("lifecycle.resume", stale)
+	h.change.Wait()
+	if !errors.Is(err, errStaleOperation) || starts.Load() != 0 || cleanups.Load() != 1 || prior.Operation == next.Operation {
+		t.Fatal("previous window could still enable after exit")
+	}
+	checkChoice(t, choice, choiceDisabled, "")
+	if lifeState(t, h, "status", routingOff).Operation != next.Operation {
+		t.Fatal("read changed permission")
+	}
+}

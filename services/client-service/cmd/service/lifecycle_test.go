@@ -72,8 +72,11 @@ func TestUserStopPersistsAcrossHostAndUpdate(t *testing.T) {
 			}
 			op := lifeState(t, h, "stop", routingStopping)
 			h.change.Wait()
-			if got := lifeState(t, h, "stop", routingOff); got.Operation != op.Operation {
-				t.Fatal("duplicate stop")
+			if got := lifeState(t, h, "status", routingOff); got.Operation != op.Operation {
+				t.Fatal("lost completion")
+			}
+			if got := lifeState(t, h, "stop", routingOff); got.Operation == op.Operation || closes.Load() != 1 {
+				t.Fatal("repeat must revoke old consent without another stop")
 			}
 			if err := h.close(); err != nil {
 				t.Fatal(err)
