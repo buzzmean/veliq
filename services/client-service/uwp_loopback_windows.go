@@ -55,7 +55,8 @@ func (nativeLoopback) Lock() (func(), error) {
 	}
 	sa := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
 	h, err := windows.CreateMutex(&sa, false, name)
-	if err != nil {
+	// x/sys returns a usable handle together with ERROR_ALREADY_EXISTS.
+	if err != nil && (h == 0 || !errors.Is(err, windows.ERROR_ALREADY_EXISTS)) {
 		runtime.UnlockOSThread()
 		return nil, err
 	}

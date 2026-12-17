@@ -1,6 +1,7 @@
 package clientservice
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -8,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/buzzmean/veliq/core/security"
 )
 
 var uwpProxyPackages = []string{
@@ -50,20 +53,6 @@ type loopbackLease struct {
 	Owned   []loopbackSID `json:"owned"`
 }
 
-func mergeLoopback(current []loopbackSID, installed map[string]string) (merged, added []loopbackSID) {
-	merged = slices.Clone(current)
-	for _, family := range uwpProxyPackages {
-		sid := installed[family]
-		if sid == "" || slices.ContainsFunc(merged, func(v loopbackSID) bool { return v.SID == sid }) {
-			continue
-		}
-		entry := loopbackSID{SID: sid}
-		merged = append(merged, entry)
-		added = append(added, entry)
-	}
-	return
-}
-
 func rollbackLoopback(current, owned []loopbackSID) []loopbackSID {
 	result := make([]loopbackSID, 0, len(current))
 	for _, v := range current {
@@ -85,42 +74,21 @@ func (u *uwpLoopback) readLease() (loopbackLease, error) {
 		return l, errors.New("UWP_LOOPBACK_JOURNAL_INVALID")
 	}
 	b, err := os.ReadFile(u.path)
-	if err != nil || json.Unmarshal(b, &l) != nil || l.Version != 1 || len(l.Owned) > len(uwpProxyPackages) {
+	if err != nil || security.Parse(b, &l) != nil || l.Version != 1 || len(l.Owned) > len(uwpProxyPackages) {
 		return l, errors.New("UWP_LOOPBACK_JOURNAL_INVALID")
 	}
-	for _, v := range l.Owned {
-		if !validLoopbackSID(v.SID) {
+	// Legacy save used json.Marshal. Reject a missing version, absent
+	// attributes and duplicate fields instead of inheriting Go defaults.
+	canonical, err := json.Marshal(l)
+	if err != nil || !bytes.Equal(b, canonical) {
+		return l, errors.New("UWP_LOOPBACK_JOURNAL_INVALID")
+	}
+	for i, v := range l.Owned {
+		if !validLoopbackSID(v.SID) || v.Attributes != 0 || slices.Contains(l.Owned[:i], v) {
 			return l, errors.New("UWP_LOOPBACK_JOURNAL_INVALID")
 		}
 	}
 	return l, nil
-}
-
-func (u *uwpLoopback) save(l loopbackLease) error {
-	b, err := json.Marshal(l)
-	if err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(u.path), ".uwp-loopback-")
-	if err != nil {
-		return errors.New("UWP_LOOPBACK_JOURNAL_WRITE_FAILED")
-	}
-	name := f.Name()
-	defer os.Remove(name)
-	if err = f.Chmod(0600); err == nil {
-		_, err = f.Write(b)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	err = errors.Join(err, f.Close())
-	if err == nil {
-		err = os.Rename(name, u.path)
-	}
-	if err != nil {
-		return errors.New("UWP_LOOPBACK_JOURNAL_WRITE_FAILED")
-	}
-	return nil
 }
 
 // NetworkIsolation has no compare-and-swap. Serialize VELIQ processes and
@@ -172,74 +140,6 @@ func sameLoopback(a, b []loopbackSID) bool {
 	return slices.Equal(a, b)
 }
 
-func (u *uwpLoopback) ensure() (err error) {
-	if u == nil {
-		return nil
-	}
-	defer func() {
-		if err != nil {
-			slog.Warn("UWP loopback check failed", "code", "UWP_LOOPBACK_ENSURE_FAILED")
-			u.report("UWP_LOOPBACK_ENSURE_FAILED")
-		}
-	}()
-	unlock, err := u.backend.Lock()
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	l, err := u.readLease()
-	if err != nil {
-		return err
-	}
-	if u.installed == nil || time.Since(u.checked) >= time.Minute {
-		installed, err := u.backend.Installed()
-		if err != nil {
-			return err
-		}
-		u.installed, u.checked = installed, time.Now()
-	}
-	installed := u.installed
-	current, err := u.backend.Read()
-	if err != nil {
-		return err
-	}
-	// Drop ownership of entries removed or changed externally.
-	previousOwned := slices.Clone(l.Owned)
-	l.Owned = slices.DeleteFunc(l.Owned, func(v loopbackSID) bool { return !slices.Contains(current, v) })
-	merged, added := mergeLoopback(current, installed)
-	if len(added) == 0 {
-		if !slices.Equal(previousOwned, l.Owned) {
-			if err = u.save(l); err != nil {
-				return err
-			}
-		}
-		slog.Debug("UWP loopback verified", "installed", len(installed), "owned", len(l.Owned))
-		u.report("UWP_LOOPBACK_VERIFIED")
-		return nil
-	}
-	// Persist only confirmed ownership. If killed between Set and journal commit,
-	// the unconfirmed additions are preserved as foreign on the next boot.
-	// Never claim an existing SID merely because it appears in the allowlist.
-	if err = u.save(l); err != nil {
-		return err
-	}
-	if err = u.replace(current, merged); err != nil {
-		return err
-	}
-	l.Owned = append(l.Owned, added...)
-	if err = u.save(l); err != nil {
-		// Best effort rollback against a fresh snapshot; preserve foreign additions.
-		fresh, readErr := u.backend.Read()
-		if readErr == nil {
-			_ = u.replace(fresh, rollbackLoopback(fresh, added))
-		}
-		return err
-	}
-	slog.Info("UWP loopback applied", "added", len(added), "owned", len(l.Owned))
-	u.report("UWP_LOOPBACK_APPLIED")
-	return nil
-}
-
 func (u *uwpLoopback) release() (err error) {
 	if u == nil {
 		return nil
@@ -250,6 +150,11 @@ func (u *uwpLoopback) release() (err error) {
 			u.report("UWP_LOOPBACK_RELEASE_FAILED")
 		}
 	}()
+	// On a clean install there is no UWP work, even if the native API is
+	// unavailable. Do not query installed applications or touch their ACLs.
+	if _, e := os.Lstat(u.path); os.IsNotExist(e) {
+		return nil
+	}
 	unlock, err := u.backend.Lock()
 	if err != nil {
 		return err
@@ -266,6 +171,33 @@ func (u *uwpLoopback) release() (err error) {
 		}
 		desired := rollbackLoopback(current, l.Owned)
 		if !sameLoopback(current, desired) {
+			installed, e := u.backend.Installed()
+			if e != nil {
+				return e
+			}
+			for _, entry := range l.Owned {
+				if !slices.Contains(current, entry) {
+					continue
+				}
+				matches := 0
+				for _, family := range uwpProxyPackages {
+					if installed[family] == entry.SID {
+						matches++
+					}
+				}
+				count := 0
+				for _, live := range current {
+					if live.SID == entry.SID {
+						count++
+					}
+				}
+				if matches != 1 || count != 1 {
+					return errors.New("UWP_LOOPBACK_OWNERSHIP_UNCONFIRMED")
+				}
+			}
+			if err = u.sameLease(l); err != nil {
+				return err
+			}
 			if err = u.replace(current, desired); err != nil {
 				return err
 			}
@@ -273,10 +205,24 @@ func (u *uwpLoopback) release() (err error) {
 		slog.Info("UWP loopback released", "removed", len(current)-len(desired))
 		u.report("UWP_LOOPBACK_RELEASED")
 	}
+	if err = u.sameLease(l); err != nil {
+		return err
+	}
 	if err = os.Remove(u.path); os.IsNotExist(err) {
 		return nil
 	}
 	return err
+}
+
+func (u *uwpLoopback) sameLease(want loopbackLease) error {
+	current, err := u.readLease()
+	if err != nil {
+		return err
+	}
+	if current.Version != want.Version || !slices.Equal(current.Owned, want.Owned) {
+		return errors.New("UWP_LOOPBACK_JOURNAL_CHANGED")
+	}
+	return nil
 }
 
 func (c *Controller) authorityLoopback() *uwpLoopback {
