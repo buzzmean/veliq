@@ -66,6 +66,7 @@ public partial class WelcomeWindow : Window
     internal System.Windows.Controls.PasswordBox CodeInput => ConnectionCode;
     internal System.Windows.Controls.Button CodeSubmit => ActivateButton;
     internal bool ForegroundRequested { get; private set; }
+    internal System.Windows.Forms.NotifyIcon? StartupTray => startupTray;
     internal bool StartupTrayVisible => startupTray?.Visible == true;
     // Check service authorization before showing onboarding. During Windows
     // startup keep a real tray icon even while the service is still warming up.

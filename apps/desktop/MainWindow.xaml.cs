@@ -27,13 +27,13 @@ public partial class MainWindow : Window
         this.preferencesPath = preferencesPath;
         InitializeComponent();
         Games.DataContext=games;
-        InitializeGuiFailureLog();
+        if (serviceClient == null) InitializeGuiFailureLog();
         games.Failed+=(error,phase)=>model.RecordGuiFailure(error,phase);
         games.Diagnostic+=model.RecordGuiDiagnostic;
  LocalPorts.Text="443";LocalSplitPosition.Text="1";
         DataContext = model;
         model.PropertyChanged += (_, args) => {
-            if (args.PropertyName == nameof(DesktopViewModel.Optimizing) && !model.Optimizing)
+            if (serviceClient == null && args.PropertyName == nameof(DesktopViewModel.Optimizing) && !model.Optimizing)
                 BrowserNativePolicy.RequestRefresh(); // owner-user GP, also when SCM/IPC disappears
         };
         Launch.IsChecked = LocalPreferences.AutoStart;

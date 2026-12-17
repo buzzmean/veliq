@@ -33,7 +33,7 @@ internal static class FreshPCSetupChecks
     static void ActivationIsExclusive()
     {
         const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
-        var window=new MainWindow(new LocalPreferences(),false,false);
+        var window=new MainWindow(new LocalPreferences(),false,false,serviceClient:new UnexpectedService());
         try {
             var service=new UnexpectedService();var vm=new DesktopViewModel(service);
             vm.Apply(new Snapshot { Optimizing=true, Settings=new(){Automatic=true}, Profiles=[new Profile { Id="chrome",Mode="AUTO",Executables=[@"C:\Apps\chrome.exe"] }] });
@@ -45,7 +45,7 @@ internal static class FreshPCSetupChecks
                 finally { field.SetValue(window,false); }
                 if(service.Calls!=0)throw new Exception("Native timer raced legacy PAC activation: "+name);
             }
-        } finally { window.Exit(); }
+        } finally { window.ExitForSetup(); }
         Console.WriteLine("PASS native adoption cannot race either real WPF legacy PAC activation transaction");
     }
 

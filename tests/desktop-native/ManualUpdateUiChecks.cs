@@ -68,7 +68,7 @@ internal static partial class Program
         model.ApplyUpdate(new() { State = "INSTALL_FAILED", CurrentBuild = "713", AvailableBuild = 713 }); Pump();
         Require(!button.IsVisible, "Old failure advertises the already installed build");
         SaveImage(window, "manual-update-current");
-        window.Exit(); Pump(); Pass("Footer update circle, uncut planned labels and aligned badges at minimum/normal/150% content scale; current and club hiding");
+        window.ExitForSetup(); Pump(); Pass("Footer update circle, uncut planned labels and aligned badges at minimum/normal/150% content scale; current and club hiding");
     }
     static void CheckSidebarGeometry(MainWindow window, Button button)
     {

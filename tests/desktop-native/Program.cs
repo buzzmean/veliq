@@ -32,18 +32,22 @@ internal static partial class Program
         }
     }
     static void Pass(string label) => Console.WriteLine("PASS " + label);
-    sealed class AbsentService : IServiceClient
+    sealed class WindowFixtureService : IServiceClient
     {
         public Task<T> Call<T>(string method, object? payload = null, CancellationToken cancellationToken = default)
-            => throw new ServiceException(ServiceFailure.NotInstalled);
+            => method == "lifecycle.stop"
+                ? Task.FromResult((T)(object)ShutdownReply("OFF"))
+                : throw new ServiceException(ServiceFailure.NotInstalled);
     }
     sealed class ExitService : IServiceClient
     {
         public bool Reject = true;
         public Task<T> Call<T>(string method, object? payload = null, CancellationToken cancellationToken = default)
-            => throw new ServiceException(Reject ? ServiceFailure.Rejected : ServiceFailure.NotInstalled);
+            => !Reject && method == "lifecycle.stop"
+                ? Task.FromResult((T)(object)ShutdownReply("OFF"))
+                : throw new ServiceException(Reject ? ServiceFailure.Rejected : ServiceFailure.NotInstalled);
     }
-    static MainWindow Window(LocalPreferences p) => new(p, false, false, settings, new AbsentService());
+    static MainWindow Window(LocalPreferences p) => new(p, false, false, settings, new WindowFixtureService());
     static void Key(ComboBox box, System.Windows.Input.Key key)
     {
         box.RaiseEvent(new System.Windows.Input.KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(box)!, 0, key) { RoutedEvent = Keyboard.KeyDownEvent });
@@ -161,9 +165,11 @@ internal static partial class Program
         Require(!failedClosed && !failed.IsVisible && string.IsNullOrEmpty(((DesktopViewModel)failed.DataContext).Error), "X called routing shutdown instead of hiding");
         failed.ShowFromTray(); failed.Exit(); Pump();
         Require(!failedClosed && failed.IsVisible, "Rejected routing shutdown must leave real GUI open");
-        Require(!string.IsNullOrWhiteSpace(((DesktopViewModel)failed.DataContext).Error), "Rejected shutdown must show its error");
-        failingService.Reject = false; failed.Exit(); Pump(); Require(failedClosed, "Known removed service must allow GUI exit");
-        Pass("IPC rejection keeps GUI open; explicit absence allows exit");
+        Require(failed.ExitPanel.IsVisible && failed.ExitHeading.Text.Contains("не подтверждено") && failed.ExitDetail.IsVisible &&
+                !string.IsNullOrWhiteSpace(failed.ExitDetail.Text) && failed.Disconnect.ActionButton.IsEnabled &&
+                !failed.PageContent.IsVisible && !failed.SidebarRail.IsVisible, "Rejected shutdown must show its error and suppress the old network state");
+        failingService.Reject = false; failed.Exit(); Pump(); Require(failedClosed, "Confirmed stop must allow GUI exit");
+        Pass("IPC rejection keeps GUI open; confirmed stop allows exit");
         var live = Window(new() { MinimizeToTray = true }); live.Show(); Pump();
         live.WindowState = WindowState.Minimized; Pump(); Require(!live.IsVisible, "Initial tray minimize");
         live.SaveLocalPreferences(true, false); Pump();
@@ -537,11 +543,18 @@ internal static partial class Program
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/VELIQ;component/Assets/Theme.xaml", UriKind.Relative) });
         try {
+            if (args is ["--disconnect"]) { CheckDisconnect(); Lifecycle(); return 0; }
             if (args is ["--game-routes"]) { GameRouteChecks(); return 0; }
             if (args is ["--statistics-scroll"]) { StatisticsScrolling(); return 0; }
-            StatisticsScrolling(); SetupUpdateBarrierChecks(); WelcomeUiChecks.Run(); CabinetUiChecks.Run(); EmergencyUiChecks.Run(); FreshPCSetupChecks.Run(); ChromeProxyValue(); ChromeRecoveryGuard(); ChromePolicyRecoveryLifecycle(); Picker(); StrategiesNull(); Lifecycle(); ServicesLayout(); Dropdowns(); BrowserAndPrompt(); ManualUpdateButton(); Pass("native WPF desktop regression suite"); return 0;
+            StatisticsScrolling(); SetupUpdateBarrierChecks(); WelcomeUiChecks.Run(); CabinetUiChecks.Run(); EmergencyUiChecks.Run(); FreshPCSetupChecks.Run(); ChromeProxyValue(); ChromeRecoveryGuard(); ChromePolicyRecoveryLifecycle(); Picker(); StrategiesNull(); CheckDisconnect(); Lifecycle(); ServicesLayout(); Dropdowns(); BrowserAndPrompt(); ManualUpdateButton(); Pass("native WPF desktop regression suite"); return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); File.WriteAllText(Path.Combine(Output, "failure.txt"), e.ToString()); return 1; }
-        finally { foreach (System.Windows.Window w in app.Windows.Cast<System.Windows.Window>().ToArray()) { if (w is MainWindow m) m.Exit(); else w.Close(); } app.Shutdown(); File.Delete(settings); }
+        finally { foreach (System.Windows.Window w in app.Windows.Cast<System.Windows.Window>().ToArray()) { switch (w) {
+            case MainWindow m: m.ExitForSetup(); break;
+            case ResumeWindow r: r.ExitForSetup(); break;
+            case WelcomeWindow login: login.ExitForSetup(); break;
+            case ClubWindow club: club.Exit(); break;
+            default: w.Close(); break;
+        } } app.Shutdown(); File.Delete(settings); }
     }
 }
