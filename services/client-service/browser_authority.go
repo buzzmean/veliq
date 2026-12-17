@@ -9,7 +9,6 @@ import (
 	wp "github.com/buzzmean/veliq/platform/windows"
 	"net"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -24,7 +23,8 @@ type browserAuthorityRuntime struct {
 	server        *browserproxy.Server
 	compatibility map[string]*browserproxy.Server
 	endpoints     []authorityListenerPublished
-	applied       bool
+	migrated      bool
+	localReady    bool
 	appliedAt     time.Time
 	verifiedAt    time.Time
 	checked       time.Time
@@ -35,14 +35,14 @@ type browserAuthorityRuntime struct {
 type browserAuthorityPublished struct {
 	server     *browserproxy.Server
 	listeners  []authorityListenerPublished
-	applied    bool
+	localReady bool
 	appliedAt  time.Time
 	verifiedAt time.Time
 	reason     string
 }
 
 func (a *browserAuthorityRuntime) publish() {
-	a.published.Store(&browserAuthorityPublished{server: a.server, listeners: append([]authorityListenerPublished(nil), a.endpoints...), applied: a.applied, appliedAt: a.appliedAt, verifiedAt: a.verifiedAt, reason: a.lastError})
+	a.published.Store(&browserAuthorityPublished{server: a.server, listeners: append([]authorityListenerPublished(nil), a.endpoints...), localReady: a.localReady, appliedAt: a.appliedAt, verifiedAt: a.verifiedAt, reason: a.lastError})
 }
 
 func (c *Controller) authorityOwner(ctx context.Context, source, local netip.AddrPort) (browserproxy.Owner, error) {
@@ -309,23 +309,17 @@ func (c *Controller) authorityLeasePath() string {
 	return filepath.Join(filepath.Dir(c.customPath), "browser-owner-proxy.json")
 }
 
-// One shared owner lane is needed because Windows exposes one HTTP proxy per
-// user. Unselected programs pass through their own normal policy, never through
-// a browser profile. Existing per-browser owned PAC listeners remain valid.
+// Keep the owner-checked local endpoint for clients that already use it.
+// Neither app discovery, a network change nor a game pause can opt all of
+// Windows into it. Unrelated applications keep their normal network path.
 func (c *Controller) RetryBrowserAuthority() {
 	c.retryBrowserAuthority(false)
 }
+
 func (c *Controller) retryBrowserAuthority(force bool) {
-	if c.customPath == "" || c.BrowserOwnerSID == "" || c.ctx.Err() != nil {
+	if c.customPath == "" || c.BrowserOwnerSID == "" || c.ctx.Err() != nil || c.shuttingDown.Load() {
 		return
 	}
-	c.browser.mu.Lock()
-	chromeOwned := append([]string{}, c.browser.silent.Owned...)
-	edgeOwned := []string{}
-	if c.browser.edge != nil {
-		edgeOwned = append(edgeOwned, c.browser.edge.saved.Owned...)
-	}
-	c.browser.mu.Unlock()
 	a := &c.browser.authority
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -334,87 +328,43 @@ func (c *Controller) retryBrowserAuthority(force bool) {
 		return
 	}
 	a.checked = time.Now()
+	a.localReady = false
+	// Logon can be later than SCM. Reconcile old leases even when the
+	// current user is not activated. Never bind a new listener on that path.
+	if !a.migrated {
+		if err := c.restoreLegacyProxyLocked(a); err != nil {
+			a.lastError = err.Error()
+			return
+		}
+		a.migrated = true
+	}
 	c.mu.Lock()
-	automatic := c.settings.Automatic
-	enabled := c.enabled && automatic
+	enabled := c.enabled && c.settings.Automatic
 	c.mu.Unlock()
-	// В AUTO при возможной выгрузке драйвера заранее держим системный
-	// прокси владельца для приложений, включая отдельный клиент Codex.
-	wanted := c.antiCheat != nil
-	chromeWanted, edgeWanted := false, false
-	for _, p := range c.Profiles.List() {
-		if nativeBrowserProfile(p) {
-			wanted = true
-			if edgeProfile(p) {
-				edgeWanted = true
-			} else {
-				chromeWanted = true
-			}
-		}
-	}
-	exchange := a.exchange
-	if exchange == nil {
-		exchange = exchangeOwnerProxy
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	if !automatic || !wanted || !enabled && c.activation.stopAutomatic.Load() {
-		if err := releaseOwnerProxy(ctx, c.authorityLeasePath(), c.BrowserOwnerSID, exchange, c.authorityLoopback()); err != nil {
-			a.lastError = err.Error()
-		} else {
-			a.applied = false
-			a.guardRequired.Store(false)
-			a.appliedAt = time.Time{}
-			a.lastError = ""
-		}
+	if !enabled || !c.activationNetworkAllowed() || c.activation.stopAutomatic.Load() {
+		a.lastError = "AUTHORITY_DISABLED"
+		a.appliedAt = time.Time{}
+		a.verifiedAt = time.Time{}
 		return
 	}
-	if !enabled || !c.activationNetworkAllowed() {
-		if err := c.restoreAuthorityListenerLocked(a, true); err != nil {
-			a.lastError = err.Error()
-		} else {
-			a.lastError = "AUTHORITY_WAITING_FOR_ACTIVATION"
-		}
+	if c.antiCheat == nil && (!c.nativeBackendConfigured() || (!c.nativeAuthorityLane(false) && !c.nativeAuthorityLane(true))) {
+		a.lastError = "AUTHORITY_NOT_REQUESTED"
 		return
 	}
-	// Системному прокси в режиме защиты античита драйвер не требуется.
-	if !c.activationNetworkAllowed() || (!c.nativeBackendConfigured() && c.antiCheat == nil) {
-		a.lastError = "AUTHORITY_ACTIVATION_PENDING"
-		return
-	}
-	if a.exchange == nil {
-		if chromeWanted {
-			if err := wp.OwnerBrowserProxyPolicyAvailable(c.BrowserOwnerSID, false, chromeOwned); err != nil {
-				a.lastError = err.Error()
-				return
-			}
-		}
-		if edgeWanted {
-			if err := wp.OwnerBrowserProxyPolicyAvailable(c.BrowserOwnerSID, true, edgeOwned); err != nil {
-				a.lastError = err.Error()
-				return
-			}
-		}
-	}
+	old := a.server
 	if err := c.restoreAuthorityListenerLocked(a, false); err != nil && err.Error() != "AUTHORITY_COMPAT_LISTENER_UNAVAILABLE" {
 		a.lastError = err.Error()
 		return
 	}
-	at := time.Now()
-	if a.appliedAt.IsZero() {
-		a.appliedAt = at
-	}
-	if c.ctx.Err() != nil {
+	if c.ctx.Err() != nil || !c.activationNetworkAllowed() || a.server == nil || !a.server.Listening() {
+		a.lastError = "AUTHORITY_LISTENER_UNAVAILABLE"
 		return
 	}
-	desired := authorityFixedState(a.server.Address())
-	if err := acquireOwnerProxyState(ctx, c.authorityLeasePath(), c.BrowserOwnerSID, desired, exchange, c.authorityLoopback()); err != nil {
-		a.lastError = err.Error()
-		a.applied = false
-		return
+	if old != a.server || a.appliedAt.IsZero() {
+		a.appliedAt = time.Now()
 	}
-	a.applied = true
 	a.guardRequired.Store(true)
+	a.localReady = true
 	a.verifiedAt = time.Now()
 	a.lastError = ""
 }
@@ -438,35 +388,27 @@ func (c *Controller) releaseBrowserAuthority() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	defer a.publish()
+	a.localReady = false
+	a.verifiedAt = time.Time{}
+	a.appliedAt = time.Time{}
+	if err := c.restoreLegacyProxyLocked(a); err != nil {
+		a.lastError = err.Error()
+		return err
+	}
+	a.guardRequired.Store(false)
+	a.migrated = true
+	a.lastError = ""
+	return nil
+}
+
+func (c *Controller) restoreLegacyProxyLocked(a *browserAuthorityRuntime) error {
 	exchange := a.exchange
 	if exchange == nil {
 		exchange = exchangeOwnerProxy
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	err := releaseOwnerProxy(ctx, c.authorityLeasePath(), c.BrowserOwnerSID, exchange, c.authorityLoopback())
-	if errors.Is(err, errOwnerProxyForeign) {
-		a.applied = false
-		a.guardRequired.Store(false)
-		a.appliedAt = time.Time{}
-		a.lastError = errOwnerProxyForeign.Error()
-		// The deliberate OFF/uninstall operation no longer owns this Windows
-		// configuration. Preserve it and discard only our stale local journal.
-		removeErr := os.Remove(c.authorityLeasePath())
-		if removeErr != nil && !os.IsNotExist(removeErr) {
-			return errors.New("OWNER_PROXY_JOURNAL_REMOVE_FAILED")
-		}
-		return nil
-	}
-	if err == nil {
-		a.applied = false
-		a.guardRequired.Store(false)
-		a.lastError = ""
-		a.appliedAt = time.Time{}
-	} else {
-		a.lastError = err.Error()
-	}
-	return err
+	return releaseOwnerProxy(ctx, c.authorityLeasePath(), c.BrowserOwnerSID, exchange, c.authorityLoopback())
 }
 
 // RestoreOwnerBrowserProxy is the explicit installer/uninstaller cleanup path.
@@ -484,6 +426,7 @@ func (c *Controller) stopBrowserProxyListeners() {
 		servers = append(servers, s)
 	}
 	a.server, a.compatibility, a.endpoints = nil, nil, nil
+	a.localReady = false
 	a.publish()
 	a.mu.Unlock()
 	c.browser.mu.Lock()

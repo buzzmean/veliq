@@ -346,33 +346,35 @@ func TestAntiCheatIPCWhileCaptureStopHangs(t *testing.T) {
 	}
 }
 
-func TestAntiCheatRetainsOwnerSystemProxyWithoutBrowserProfile(t *testing.T) {
+func TestAntiCheatNeverTakesSystemProxy(t *testing.T) {
 	c, backend, _ := safeFixture(t, true)
 	path, _, state, exchange := authorityLeaseFixture(t)
 	c.customPath, c.BrowserOwnerSID = path, "owner"
 	c.browser.authority.exchange = exchange
 	c.settings.Automatic = true
+	original := *state
 	c.retryBrowserAuthority(true)
-	installed := *state
-	if installed.Server == "" || !c.authorityStatus().Applied {
-		t.Fatal("системный прокси не готов до остановки захвата", c.authorityStatus().Reason)
+	assert := func(wantLocal bool) {
+		t.Helper()
+		view := c.authorityStatus()
+		if view.LocalReady != wantLocal || view.Applied || *state != original {
+			t.Fatal("listener and Windows ownership are independent", view.State, view.Reason)
+		}
 	}
+	assert(true)
 	c.antiCheat.observe(c, time.Now(), []string{"cod.exe"}, nil)
 	waitAntiCheatStop(t, c.antiCheat)
 	c.retryBrowserAuthority(true)
-	if backend.Status().Ready || *state != installed || !c.authorityStatus().Applied || !c.browser.authority.server.Snapshot().Listening {
-		t.Fatal("остановка драйвера нарушила прокси владельца")
+	assert(true)
+	if backend.Status().Ready || !c.browser.authority.server.Listening() {
+		t.Fatal("capture did not stop independently of the local listener")
 	}
 	c.mu.Lock()
 	c.enabled = false
 	c.mu.Unlock()
 	c.retryBrowserAuthority(true)
-	if *state != installed || !c.authorityGuardPending() {
-		t.Fatal("временная недоступность AUTO сняла защиту")
-	}
+	assert(false)
 	c.activation.stopAutomatic.Store(true)
 	c.retryBrowserAuthority(true)
-	if *state == installed {
-		t.Fatal("явное выключение не восстановило исходные настройки")
-	}
+	assert(false)
 }

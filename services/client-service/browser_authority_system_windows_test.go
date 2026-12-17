@@ -18,8 +18,8 @@ import (
 
 type ownerProxySystemFixture struct{ Owner, Worker string }
 type ownerProxySystemProof struct {
-	System, OwnerPrimary, Restored bool
-	Error                          string
+	System, OwnerPrimary, Rejected, Unchanged bool
+	Error                                     string
 }
 
 // Opt-in test executable launched as a temporary SYSTEM service. It deliberately
@@ -68,20 +68,15 @@ func TestWindowsOwnerProxySYSTEMChild(t *testing.T) {
 		proof.Error = "FIXTURE_FOREIGN_PROXY_PRESERVED"
 		return
 	}
-	desired := original
-	desired.Flags = (desired.Flags | 1) ^ 8 // Only toggle WPAD detection in the disposable owner session.
-	actual, err := exchange(wp.OwnerProxyCommand{Owner: config.Owner, Expected: &original, Desired: &desired})
-	if err != nil || actual != desired {
-		proof.Error = "FIXTURE_OWNER_SET_FAILED"
-		return
+	// New clients must reject even a no-op user setting without a
+	// VELIQ-owned expected state. Never toggle WPAD in this test.
+	_, err = exchange(wp.OwnerProxyCommand{Owner: config.Owner, Expected: &original, Desired: &original})
+	proof.Rejected = err != nil
+	actual, err := exchange(wp.OwnerProxyCommand{Owner: config.Owner})
+	proof.Unchanged = err == nil && actual == original
+	if !proof.Rejected || !proof.Unchanged {
+		proof.Error = "FIXTURE_UNOWNED_WRITE"
 	}
-	defer func() {
-		restore, err := exchange(wp.OwnerProxyCommand{Owner: config.Owner, Expected: &desired, Desired: &original})
-		proof.Restored = err == nil && restore == original
-		if !proof.Restored {
-			proof.Error = "FIXTURE_OWNER_RESTORE_FAILED"
-		}
-	}()
 }
 
 func TestWindowsOwnerProxyWorkerFromSYSTEM(t *testing.T) {
@@ -140,10 +135,10 @@ func TestWindowsOwnerProxyWorkerFromSYSTEM(t *testing.T) {
 		raw, err := os.ReadFile(filepath.Join(root, "owner-system-result.json"))
 		if err == nil {
 			var proof ownerProxySystemProof
-			if json.Unmarshal(raw, &proof) != nil || !proof.System || !proof.OwnerPrimary || !proof.Restored || proof.Error != "" {
+			if json.Unmarshal(raw, &proof) != nil || !proof.System || !proof.OwnerPrimary || !proof.Rejected || !proof.Unchanged || proof.Error != "" {
 				t.Fatal("SYSTEM owner worker failed", proof.Error)
 			}
-			t.Log("OWNER_PROXY_SYSTEM_PROOF parent_system=true child_real_owner=true wininet_roundtrip=true full_original_restored=true")
+			t.Log("OWNER_PROXY_SYSTEM_PROOF parent_system=true child_real_owner=true unowned_write_rejected=true full_original_unchanged=true")
 			return
 		}
 		time.Sleep(50 * time.Millisecond)

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	wp "github.com/buzzmean/veliq/platform/windows"
+	clientservice "github.com/buzzmean/veliq/services/client-service"
 	"io"
 )
 
@@ -23,6 +24,9 @@ func runOwnerSystemProxy(input io.Reader, output io.Writer) error {
 	var reply wp.OwnerProxyReply
 	var err error
 	if command.Desired != nil {
+		if !clientservice.ValidLegacyRestore(*command.Expected, *command.Desired) {
+			return errors.New("OWNER_PROXY_RESTORE_ONLY")
+		}
 		err = wp.CompareSetOwnerSystemProxy(command.Owner, *command.Expected, *command.Desired)
 	}
 	if err == nil {

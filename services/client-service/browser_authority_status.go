@@ -12,6 +12,7 @@ type browserAuthorityView struct {
 	Listeners       []authorityListenerView `json:"listeners"`
 	State           string                  `json:"state"`
 	Reason          string                  `json:"reason,omitempty"`
+	LocalReady      bool                    `json:"local_listener_ready"`
 	Applied         bool                    `json:"system_proxy_applied"`
 	verifiedAt      time.Time
 	AppliedAt       time.Time               `json:"applied_at"`
@@ -126,18 +127,21 @@ func (c *Controller) authorityStatus() browserAuthorityView {
 		return v
 	}
 	v.Reason = s.reason
-	v.Applied = s.applied
+	v.Applied = false // Backwards-compatible diagnostic. No system proxy.
 	v.AppliedAt = s.appliedAt
 	v.verifiedAt = s.verifiedAt
 	listeners := s.listeners
 	if len(listeners) == 0 && s.server != nil {
 		listeners = []authorityListenerPublished{{Role: "primary", Address: s.server.Address(), Server: s.server}}
 	}
-	var records []browserproxy.Record
+	batches := make([][]browserproxy.Record, 0, len(listeners))
 	for _, listener := range listeners {
 		view, current := authorityListenerSnapshot(listener)
 		v.Listeners = append(v.Listeners, view)
-		records = append(records, current...)
+		batches = append(batches, current)
+	}
+	if s.verifiedAt.IsZero() || !s.localReady {
+		return v
 	}
 	if time.Since(s.verifiedAt) > 15*time.Second {
 		v.Applied = false
@@ -147,44 +151,49 @@ func (c *Controller) authorityStatus() browserAuthorityView {
 	if s.server == nil {
 		return v
 	}
-	snapshot := s.server.Snapshot()
-	if !snapshot.Listening {
+	if !s.server.Listening() {
 		v.State = "AUTHORITY_LISTENER_UNAVAILABLE"
 		return v
 	}
+	v.LocalReady = true
 	proofs := map[string]authorityProfileProof{}
 	network := ""
 	if n := c.network.Load(); n != nil && n.Error == "" && time.Since(n.ObservedAt) <= 45*time.Second {
 		network = n.Fingerprint
 	}
-	for _, r := range records {
-		if !s.applied || r.Started.Before(s.appliedAt) || r.Plan.Network != network || !r.Active && time.Since(r.Started) > 45*time.Second {
-			continue
-		}
-		if !wp.IsCurrent(browserIdentity(browserproxy.Request{Owner: r.Owner})) {
-			continue
-		}
-		p, ok := c.matchApplication(browserIdentity(browserproxy.Request{Owner: r.Owner}))
-		if !ok || p.ID != r.Owner.Profile || !nativeBrowserProfile(p) {
-			v.OtherRequests++
-			continue
-		}
-		proof := proofs[p.ID]
-		proof.Profile = p.ID
-		proof.Requests++
-		if r.Sent > 0 && r.Received > 0 {
-			proof.Exchanges++
-		}
-		proofs[p.ID] = proof
-		if edgeProfile(p) {
-			v.EdgeRequests++
-			if r.Sent > 0 && r.Received > 0 {
-				v.EdgeExchanges++
+	// Consume the existing snapshots without copying record payloads.
+	for _, batch := range batches {
+		for i := range batch {
+			r := &batch[i]
+			if r.Started.Before(s.appliedAt) || r.Plan.Network != network || !r.Active && time.Since(r.Started) > 45*time.Second {
+				continue
 			}
-		} else {
-			v.ChromeRequests++
+			id := browserIdentity(browserproxy.Request{Owner: r.Owner})
+			if !wp.IsCurrent(id) {
+				continue
+			}
+			p, ok := c.matchApplication(id)
+			if !ok || p.ID != r.Owner.Profile || !nativeBrowserProfile(p) {
+				v.OtherRequests++
+				continue
+			}
+			proof := proofs[p.ID]
+			proof.Profile = p.ID
+			proof.Requests++
 			if r.Sent > 0 && r.Received > 0 {
-				v.ChromeExchanges++
+				proof.Exchanges++
+			}
+			proofs[p.ID] = proof
+			if edgeProfile(p) {
+				v.EdgeRequests++
+				if r.Sent > 0 && r.Received > 0 {
+					v.EdgeExchanges++
+				}
+			} else {
+				v.ChromeRequests++
+				if r.Sent > 0 && r.Received > 0 {
+					v.ChromeExchanges++
+				}
 			}
 		}
 	}
@@ -192,9 +201,7 @@ func (c *Controller) authorityStatus() browserAuthorityView {
 		v.Profiles = append(v.Profiles, proof)
 	}
 	sort.Slice(v.Profiles, func(i, j int) bool { return v.Profiles[i].Profile < v.Profiles[j].Profile })
-	if s.applied {
-		v.State = "AUTHORITY_PROXY_APPLIED_UPTAKE_PENDING"
-	}
+	v.State = "LOCAL_LISTENER_UPTAKE_PENDING"
 	if v.ChromeRequests+v.EdgeRequests > 0 {
 		v.State = "AUTHORITY_REQUEST_OBSERVED"
 	}

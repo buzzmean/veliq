@@ -68,8 +68,9 @@ func TestStaleOwnerProxyWithoutLease(t *testing.T) {
 	for _, flags := range []uint32{1, 3} {
 		*state = authorityFixedState(ep.Primary)
 		state.Flags = flags
-		if err := releaseOwnerProxy(context.Background(), path, "owner", exchange); err != nil || state.Flags != 1 || state.Server != "" {
-			t.Fatal(state, err)
+		before := *state
+		if err := releaseOwnerProxy(context.Background(), path, "owner", exchange); !errors.Is(err, recoveryMissing) || *state != before {
+			t.Fatal("address alone authorized a write", err)
 		}
 	}
 	foreign := authorityFixedState("127.0.0.1:23457")

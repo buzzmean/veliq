@@ -63,7 +63,7 @@ func TestYouTubeLocalBetaUsesWindowsOwnerIdentityAndChromeAUTO(t *testing.T) {
 	if status := c.youtubeLocalBetaStatus(); status.Reason != "WAITING_FOR_CHROME_AUTHORITY" || status.Active {
 		t.Fatalf("capture and network alone are insufficient: %+v", status)
 	}
-	c.browser.authority.published.Store(&browserAuthorityPublished{applied: true, server: &browserproxy.Server{}})
+	c.browser.authority.published.Store(&browserAuthorityPublished{localReady: true, server: &browserproxy.Server{}})
 	if status := c.youtubeLocalBetaStatus(); status.Reason != "READY" || !status.Active {
 		t.Fatalf("normal Chrome authority with capture and valid network: %+v", status)
 	}

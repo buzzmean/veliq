@@ -11,6 +11,7 @@ import (
 // Windows settings lease. The installation's protected state directory owns
 // this file; neither IPC nor a caller-supplied port can add an endpoint.
 type ownerAuthorityEndpoints struct {
+	LocalOnly     bool     `json:"local_only,omitempty"`
 	Version       int      `json:"version"`
 	Owner         string   `json:"owner"`
 	Primary       string   `json:"primary"`

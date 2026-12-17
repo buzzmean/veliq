@@ -861,7 +861,7 @@ func (c *Controller) Snapshot() Snapshot {
 		snapshot.AntiCheat = c.antiCheat.view.Load()
 		if snapshot.AntiCheat.Suspended && snapshot.CapturePermitted {
 			snapshot.Optimizing = enabled
-			snapshot.OwnerProxyReady = enabled && c.ownerProxyReadyDuringPause(time.Now())
+			snapshot.OwnerProxyReady = enabled && c.localListenerReady(time.Now())
 			snapshot.Connected = controlPlaneURL == "" || c.relayConnected()
 			snapshot.CaptureBlockedReason = "SUSPENDED_BY_ANTICHEAT"
 		}

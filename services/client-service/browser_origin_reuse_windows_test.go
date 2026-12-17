@@ -470,8 +470,8 @@ func runOriginReuseController(t *testing.T, chrome, mode string, requiredFirst b
 						return exchangeOwnerProxyWithBinary(ctx, q, helper)
 					}
 					c.RetryBrowserAuthority()
-					if !c.authorityStatus().Applied {
-						t.Fatal("authority PAC not applied", c.authorityStatus())
+					if !c.authorityStatus().LocalReady {
+						t.Fatal("local listener not ready", c.authorityStatus())
 					}
 					proxy = c.browser.authority.server
 					t.Cleanup(func() {

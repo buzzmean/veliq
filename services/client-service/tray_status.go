@@ -11,7 +11,7 @@ func (c *Controller) trayStatus() string {
 		return "off"
 	}
 	if c.antiCheat != nil && c.antiCheat.view.Load().Suspended {
-		if c.activationNetworkAllowed() && c.ownerProxyReadyDuringPause(time.Now()) {
+		if c.activationNetworkAllowed() && c.localListenerReady(time.Now()) {
 			return "partial"
 		}
 		return "paused"

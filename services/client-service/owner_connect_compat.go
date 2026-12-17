@@ -115,11 +115,11 @@ func (c *Controller) compatibleOwnerConnect(id wp.ProcessIdentity, t wp.Tuple, q
 	return wp.Decision{Policy: r, Network: final.Network, Route: final.Route, BlockOnFailure: final.BlockOnFailure}
 }
 
-// The lease is verified periodically. A live service alone does not prove
+// The local listener is verified periodically. A live service alone does not prove
 // that the proxy is listening, nor does listening prove a remote exchange.
-func (c *Controller) ownerProxyReadyDuringPause(now time.Time) bool {
+func (c *Controller) localListenerReady(now time.Time) bool {
 	s := c.browser.authority.published.Load()
-	if s == nil || !s.applied || s.reason != "" || s.server == nil || s.verifiedAt.IsZero() {
+	if s == nil || !s.localReady || s.reason != "" || s.server == nil || s.verifiedAt.IsZero() {
 		return false
 	}
 	age := now.Sub(s.verifiedAt)

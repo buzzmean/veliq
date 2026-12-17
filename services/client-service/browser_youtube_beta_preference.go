@@ -169,7 +169,7 @@ func (c *Controller) youtubeLocalBetaReadiness() string {
 					return "WAITING_FOR_LOCAL_GUARD"
 				}
 				authority := c.browser.authority.published.Load()
-				if authority != nil && authority.applied && authority.reason == "" && authority.server != nil {
+				if authority != nil && authority.localReady && authority.reason == "" && authority.server != nil {
 					return "READY"
 				}
 				c.browser.mu.Lock()

@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestUpgradeProxyClearsLegacyPACWithoutLease(t *testing.T) {
+func TestUpgradeProxyPreservesLegacyPACWithoutLease(t *testing.T) {
 	path, pac, state, exchange := authorityLeaseFixture(t)
 	dir := filepath.Dir(path)
 	if err := writeAuthorityEndpoints(dir, ownerAuthorityEndpoints{Version: 1, Owner: "owner", Primary: authorityAddress(pac)}); err != nil {
@@ -16,11 +16,9 @@ func TestUpgradeProxyClearsLegacyPACWithoutLease(t *testing.T) {
 	state.Flags = 5
 	state.PAC = pac
 	state.Server = ""
-	if err := releaseOwnerProxy(context.Background(), path, "owner", exchange); err != nil {
-		t.Fatal(err)
-	}
-	if state.PAC != "" || state.Server != "" || state.Flags&6 != 0 {
-		t.Fatal(*state)
+	before := *state
+	if err := releaseOwnerProxy(context.Background(), path, "owner", exchange); err != recoveryMissing || *state != before {
+		t.Fatal("unproven PAC claimed", err)
 	}
 }
 
@@ -48,7 +46,7 @@ func TestUpgradeProxyBindFailureRestoresOwner(t *testing.T) {
 	}
 }
 
-func TestUpgradeProxyWatchdogPreservesLiveAndClearsDead(t *testing.T) {
+func TestUpgradeProxyWatchdogRetiresLegacyDependencyEvenWithListeningSocket(t *testing.T) {
 	path, _, state, exchange := authorityLeaseFixture(t)
 	dir := filepath.Dir(path)
 	path = filepath.Join(dir, "browser-owner-proxy.json")
@@ -61,13 +59,12 @@ func TestUpgradeProxyWatchdogPreservesLiveAndClearsDead(t *testing.T) {
 	if err := acquireOwnerProxyState(context.Background(), path, "owner", authorityFixedState(listener.Addr().String()), exchange); err != nil {
 		t.Fatal(err)
 	}
-	installed := *state
 	m := Manifest{StateDirectory: dir, OwnerSID: "owner"}
 	if err := cleanupDeadOwnerProxy(context.Background(), m, exchange); err != nil {
 		t.Fatal(err)
 	}
-	if *state != installed {
-		t.Fatal("живой прокси сброшен при недоступном IPC")
+	if *state != original {
+		t.Fatal("TCP accept alone cannot justify a system-wide proxy")
 	}
 	listener.Close()
 	if err := cleanupDeadOwnerProxy(context.Background(), m, exchange); err != nil {

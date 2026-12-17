@@ -36,6 +36,14 @@ func TestWindowsOwnerAuthorityWorkerAndOtherApplications(t *testing.T) {
 	}
 	sid := user.User.Sid.String()
 	exchange := func(ctx context.Context, q wp.OwnerProxyCommand) (wp.OwnerProxyState, error) {
+		// Only this opt-in owner test can seed the former state. The product
+		// worker may query and restore it but must refuse to install a proxy.
+		if q.Expected != nil && q.Desired != nil && !ValidLegacyRestore(*q.Expected, *q.Desired) {
+			if err := wp.CompareSetOwnerSystemProxy(q.Owner, *q.Expected, *q.Desired); err != nil {
+				return wp.OwnerProxyState{}, err
+			}
+			return wp.ReadOwnerSystemProxy(q.Owner)
+		}
 		return exchangeOwnerProxyWithBinary(ctx, q, helper)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -185,6 +193,14 @@ func TestWindowsAuthorityControllerStartAndCrashGuard(t *testing.T) {
 	}
 	sid := user.User.Sid.String()
 	exchange := func(ctx context.Context, q wp.OwnerProxyCommand) (wp.OwnerProxyState, error) {
+		// Only this opt-in owner test can seed the former state. The product
+		// worker may query and restore it but must refuse to install a proxy.
+		if q.Expected != nil && q.Desired != nil && !ValidLegacyRestore(*q.Expected, *q.Desired) {
+			if err := wp.CompareSetOwnerSystemProxy(q.Owner, *q.Expected, *q.Desired); err != nil {
+				return wp.OwnerProxyState{}, err
+			}
+			return wp.ReadOwnerSystemProxy(q.Owner)
+		}
 		return exchangeOwnerProxyWithBinary(ctx, q, helper)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -213,12 +229,16 @@ func TestWindowsAuthorityControllerStartAndCrashGuard(t *testing.T) {
 	seed.Backend = backend
 	seed.enabled = true
 	seed.retryBrowserAuthority(true)
-	if !seed.authorityStatus().Applied {
+	if !seed.authorityStatus().LocalReady || seed.authorityStatus().Applied {
 		seed.Close()
 		t.Fatal("owned proxy seed unavailable", seed.authorityStatus().Reason)
 	}
+	if err := acquireOwnerProxyState(ctx, seed.authorityLeasePath(), sid, authorityFixedState(seed.browser.authority.server.Address()), exchange); err != nil {
+		seed.Close()
+		t.Fatal(err)
+	}
 	installed, err := exchange(ctx, wp.OwnerProxyCommand{Owner: sid})
-	if err != nil {
+	if err != nil || installed == original {
 		seed.Close()
 		t.Fatal(err)
 	}
@@ -236,20 +256,13 @@ func TestWindowsAuthorityControllerStartAndCrashGuard(t *testing.T) {
 			t.Error("startup fixture restore", err)
 		}
 	})
+	// Host cleanup precedes active workers. Simulate delayed migration of
+	// a cached compatibility listener without scheduling network workers.
+	c.retryBrowserAuthority(true)
 	c.Start()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		c.browser.authority.mu.Lock()
-		checked := c.browser.authority.checked
-		c.browser.authority.mu.Unlock()
-		if !checked.IsZero() {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
 	actual, err := exchange(ctx, wp.OwnerProxyCommand{Owner: sid})
-	if err != nil || actual != installed {
-		t.Fatal("Controller.Start withdrew the guard while activation was pending")
+	if err != nil || actual != original || c.authorityStatus().Applied {
+		t.Fatal("legacy settings were not restored while activation pending")
 	}
 	var requests atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

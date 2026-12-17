@@ -328,7 +328,7 @@ func (c *Controller) browserPolicyHealth() BrowserPolicyHealth {
 		if authority.verifiedAt.After(v.LastCheck) {
 			v.LastCheck = authority.verifiedAt
 		}
-		ready := authority.Applied && exchanges > 0
+		ready := authority.LocalReady && exchanges > 0
 		reason := "AUTHORITY_TRANSPORT_PENDING"
 		if ready {
 			reason = "AUTHORITY_EXCHANGE_OBSERVED"

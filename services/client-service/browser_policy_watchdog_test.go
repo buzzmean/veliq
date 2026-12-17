@@ -74,3 +74,22 @@ func TestActivationWatchdogRecoveryRespectsIntentionalStopAndStartupGrace(t *tes
 		t.Fatal("new PID bypassed startup grace")
 	}
 }
+
+func TestDisabledWatchdogIdle(t *testing.T) {
+	now := time.Now()
+	s := InactiveSnapshot("OFF")
+	if got := browserPolicyCleanupMask(&s, now); got != [2]bool{} {
+		t.Fatal("idle owner preferences still being reconciled")
+	}
+	for _, state := range []string{"STOPPING", "CLEANUP_FAILED", "SAVE_FAILED", ""} {
+		s = InactiveSnapshot(state)
+		if got := browserPolicyCleanupMask(&s, now); got != [2]bool{true, true} {
+			t.Fatal("skipped unconfirmed cleanup", state)
+		}
+	}
+	s = InactiveSnapshot("OFF")
+	s.Backend.Ready = true
+	if got := browserPolicyCleanupMask(&s, now); got != [2]bool{true, true} {
+		t.Fatal("contradictory status trusted")
+	}
+}

@@ -68,12 +68,12 @@ func (c *Controller) restoreAuthorityListenerLocked(a *browserAuthorityRuntime, 
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
 			cleanupErr := releaseOwnerProxy(ctx, c.authorityLeasePath(), c.BrowserOwnerSID, exchange, c.authorityLoopback())
-			a.applied = false
+			a.localReady = false
 			a.verifiedAt = time.Time{}
 			return errors.Join(errors.New("AUTHORITY_LISTENER_UNAVAILABLE"), cleanupErr)
 		}
 		if endpoints == nil {
-			endpoints = &ownerAuthorityEndpoints{Version: 1, Owner: c.BrowserOwnerSID, Primary: server.Address()}
+			endpoints = &ownerAuthorityEndpoints{LocalOnly: lease == nil, Version: 1, Owner: c.BrowserOwnerSID, Primary: server.Address()}
 			if err := writeAuthorityEndpoints(directory, *endpoints); err != nil {
 				server.Close()
 				return err
@@ -82,7 +82,7 @@ func (c *Controller) restoreAuthorityListenerLocked(a *browserAuthorityRuntime, 
 		a.server = server
 	}
 	if endpoints == nil {
-		endpoints = &ownerAuthorityEndpoints{Version: 1, Owner: c.BrowserOwnerSID, Primary: a.server.Address()}
+		endpoints = &ownerAuthorityEndpoints{LocalOnly: lease == nil, Version: 1, Owner: c.BrowserOwnerSID, Primary: a.server.Address()}
 		if err := writeAuthorityEndpoints(directory, *endpoints); err != nil {
 			return err
 		}

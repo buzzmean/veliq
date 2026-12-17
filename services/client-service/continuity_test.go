@@ -101,15 +101,15 @@ func TestContinuityProxyReadiness(t *testing.T) {
 	c.customPath, c.BrowserOwnerSID = path, "owner"
 	c.browser.authority.exchange = exchange
 	c.settings.Automatic = true
-	if c.ownerProxyReadyDuringPause(time.Now()) {
+	if c.localListenerReady(time.Now()) {
 		t.Fatal("no listener yet")
 	}
 	c.retryBrowserAuthority(true)
-	if !c.ownerProxyReadyDuringPause(time.Now()) || c.ownerProxyReadyDuringPause(time.Now().Add(time.Minute)) {
+	if !c.localListenerReady(time.Now()) || c.localListenerReady(time.Now().Add(time.Minute)) {
 		t.Fatal("freshness")
 	}
 	c.browser.authority.server.Close()
-	if c.ownerProxyReadyDuringPause(time.Now()) {
+	if c.localListenerReady(time.Now()) {
 		t.Fatal("closed listener")
 	}
 }

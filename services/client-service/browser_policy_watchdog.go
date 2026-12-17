@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,36 +60,15 @@ func RunBrowserPolicyWatchdog(ctx context.Context, manifestPath string) error {
 	}
 }
 
-// IPC может временно не отвечать при живом прокси. Очищаем только настройку
-// из журнала владельца, когда её точный локальный слушатель недоступен.
+// This client no longer publishes a system proxy. A legacy dependency
+// should be retired even if some process accepts TCP but refuses CONNECT.
+// Never send requests to an unverified local listener as a health check.
 func cleanupDeadOwnerProxy(ctx context.Context, m Manifest, exchange ownerProxyExchange) error {
-	path := filepath.Join(m.StateDirectory, "browser-owner-proxy.json")
-	lease, err := readOwnerProxyLease(path, m.OwnerSID)
-	if err != nil {
-		return err
-	}
-	address := authorityLeaseEndpoint(lease)
-	if address == "" {
-		ep, err := readAuthorityEndpoints(m.StateDirectory, m.OwnerSID)
-		if err != nil || ep == nil {
-			return err
-		}
-		address = ep.Primary
-	}
-	probe, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
-	defer cancel()
-	conn, err := (&net.Dialer{}).DialContext(probe, "tcp", address)
-	if err == nil {
-		conn.Close()
-		return nil
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
 	attempt, stop := context.WithTimeout(ctx, 8*time.Second)
 	defer stop()
-	return releaseOwnerProxy(attempt, path, m.OwnerSID, exchange, newNativeLoopback(m.StateDirectory))
+	return releaseOwnerProxy(attempt, filepath.Join(m.StateDirectory, "browser-owner-proxy.json"), m.OwnerSID, exchange, newNativeLoopback(m.StateDirectory))
 }
+
 func readPolicyWatchdogStatus(ctx context.Context, m Manifest) (Snapshot, error) {
 	var out Snapshot
 	token, err := os.ReadFile(m.TokenFile)
@@ -135,6 +113,12 @@ func readPolicyWatchdogStatus(ctx context.Context, m Manifest) (Snapshot, error)
 }
 
 func browserPolicyCleanupMask(s *Snapshot, now time.Time) [2]bool {
+	// OFF is acknowledged only after cleanup. Do not reconcile stale
+	// journals every second while the user is working without VELIQ.
+	if s != nil && s.Lifecycle == "OFF" && s.ConnectionReason == "USER_DISABLED" &&
+		!s.Optimizing && !s.Connected && !s.Backend.Ready && !s.CaptureActive && !s.CapturePermitted {
+		return [2]bool{}
+	}
 	if s == nil || !s.Connected || !s.Optimizing || (!s.Backend.Ready && !(s.AntiCheat != nil && s.AntiCheat.Suspended)) || !s.CapturePermitted || s.BrowserPolicy.LastCheck.IsZero() || now.Sub(s.BrowserPolicy.LastCheck) > 15*time.Second {
 		return [2]bool{true, true}
 	}
