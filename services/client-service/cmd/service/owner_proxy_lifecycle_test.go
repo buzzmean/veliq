@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestOwnerProxyCleanupOnEveryExit(t *testing.T) {
+func TestOwnerProxyFinalCleanupOnEveryExit(t *testing.T) {
 	for _, mode := range []string{"stop", "error", "panic"} {
 		t.Run(mode, func(t *testing.T) {
 			sequence := ""
@@ -19,7 +19,7 @@ func TestOwnerProxyCleanupOnEveryExit(t *testing.T) {
 				}
 				return nil
 			})
-			if sequence != "CRC" || (err == nil) != (mode == "stop") {
+			if sequence != "RC" || (err == nil) != (mode == "stop") {
 				t.Fatalf("sequence=%s error=%v", sequence, err)
 			}
 		})

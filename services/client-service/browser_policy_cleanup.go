@@ -102,7 +102,8 @@ func (c *Controller) CloseForHost(parent context.Context) error {
 		guardErr := c.publishBrowserGuard(false)
 		authorityErr := c.releaseBrowserAuthority()
 		c.browser.mu.Lock()
-		cleanup = errors.Join(guardErr, authorityErr, c.cleanupOwnedBrowserPoliciesLocked(nil))
+		cleanup = errors.Join(recoveryError(recoveryGuard, guardErr), recoveryError(recoveryProxy, authorityErr),
+			recoveryError(recoveryPolicy, c.cleanupOwnedBrowserPoliciesLocked(nil)))
 		c.browser.mu.Unlock()
 		c.activationMu.Unlock()
 	}

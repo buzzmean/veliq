@@ -422,11 +422,11 @@ func (c *Controller) closeResources() {
 	// Join worker registration before waiting, including a concurrent Start.
 	c.workersOnce.Do(func() {})
 	if err := c.continuity.shutdown(c.ctx); err != nil {
-		c.shutdownError = errors.Join(c.shutdownError, err)
+		c.shutdownError = errors.Join(c.shutdownError, recoveryError(recoveryHosts, err))
 		c.ObserveDiagnosticError("CONTINUITY_CLEANUP", err)
 	}
 	if err := c.warzone.set(c.ctx, false); err != nil {
-		c.shutdownError = errors.Join(c.shutdownError, err)
+		c.shutdownError = errors.Join(c.shutdownError, recoveryError(recoveryHosts, err))
 		c.ObserveDiagnosticError("WARZONE_HOSTS_CLEANUP", err)
 	}
 	if c.Engine != nil && c.Engine.GameQoS != nil {
@@ -464,7 +464,7 @@ func (c *Controller) closeResources() {
 		server.Close()
 	}
 	if c.Backend != nil {
-		c.shutdownError = errors.Join(c.shutdownError, c.stopCapture())
+		c.shutdownError = errors.Join(c.shutdownError, recoveryError(recoveryCapture, c.stopCapture()))
 	}
 	c.wg.Wait()
 	// A manual retry releases the IPC thread before the HTTP request ends.
@@ -596,6 +596,9 @@ func (c *Controller) Classify(identity windowsplatform.ProcessIdentity, t window
 }
 
 func (c *Controller) classifyRequest(identity windowsplatform.ProcessIdentity, t windowsplatform.Tuple, connect *browserproxy.Request) windowsplatform.Decision {
+	if !c.activationNetworkAllowed() {
+		return windowsplatform.Decision{}
+	}
 	if c.gameAuto != nil {
 		if d, ok := c.gameAutopilotDecision(identity, t); ok {
 			return d

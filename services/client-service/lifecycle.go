@@ -32,7 +32,12 @@ func CleanupInactive(m Manifest) error {
 	defer c.Close()
 	c.BrowserOwnerSID = m.OwnerSID
 	c.customPath = filepath.Join(m.StateDirectory, "profiles.json")
-	return errors.Join(c.CleanupOwnedBrowserPolicies(), c.RestoreOwnerBrowserProxy(), ResetWarzoneHosts(), ResetContinuityHosts())
+	return errors.Join(
+		recoveryError(recoveryPolicy, c.CleanupOwnedBrowserPolicies()),
+		recoveryError(recoveryProxy, c.RestoreOwnerBrowserProxy()),
+		recoveryError(recoveryHosts, ResetWarzoneHosts()),
+		recoveryError(recoveryHosts, ResetContinuityHosts()),
+	)
 }
 
 // A retry must check the actual backend even if a previous stop timed out.
@@ -44,11 +49,11 @@ func (c *Controller) VerifyStopped() error {
 			pending := a.stopping != nil
 			a.mu.Unlock()
 			if pending {
-				return errors.New("CAPTURE_STOP_PENDING")
+				return recoveryError(recoveryCapture, errors.New("CAPTURE_STOP_PENDING"))
 			}
 		}
 		if c.Backend.Status().Ready {
-			return errors.New("CAPTURE_STILL_ACTIVE")
+			return recoveryError(recoveryCapture, errors.New("CAPTURE_STILL_ACTIVE"))
 		}
 	}
 	return nil
