@@ -97,8 +97,46 @@ func (c *Controller) authorityPlan(ctx context.Context, q browserproxy.Request) 
 	return c.authorityPlanForOwner(ctx, id, q)
 }
 
+// A stop can precede OS cleanup. The capture driver's empty decision leaves
+// the OS alone. It must never authorize a fresh tunnel on a draining listener.
+func (c *Controller) ownerSessionCurrent(epoch uint64) bool {
+	return c.activationNetworkAllowed() && !c.activation.stopAutomatic.Load() &&
+		c.activation.stopEpoch.Load() == epoch
+}
+
+func inactiveOwnerPlan() browserproxy.Plan {
+	return browserproxy.Plan{Policy: flowpolicy.Result{
+		Action: flowpolicy.Block, Fallback: flowpolicy.FailBlock, Source: "owner_inactive",
+	}}
+}
+
+var errOwnerInactive = errors.New("OWNER_PROXY_INACTIVE")
+
+// A dial may finish after shutdown has begun. Never expose that connection.
+func (c *Controller) finishOwnerOpen(epoch uint64, conn net.Conn, err error) (net.Conn, error) {
+	if c.ownerSessionCurrent(epoch) {
+		return conn, err
+	}
+	if conn != nil {
+		_ = conn.Close()
+	}
+	return nil, errOwnerInactive
+}
+
 // The public authority entry authenticates PID, birth and SID before planning.
 func (c *Controller) authorityPlanForOwner(ctx context.Context, id wp.ProcessIdentity, q browserproxy.Request) (browserproxy.Plan, error) {
+	epoch := c.activation.stopEpoch.Load()
+	if !c.ownerSessionCurrent(epoch) {
+		return inactiveOwnerPlan(), nil
+	}
+	plan, err := c.planCurrentOwner(ctx, id, q)
+	if !c.ownerSessionCurrent(epoch) {
+		return inactiveOwnerPlan(), nil
+	}
+	return plan, err
+}
+
+func (c *Controller) planCurrentOwner(ctx context.Context, id wp.ProcessIdentity, q browserproxy.Request) (browserproxy.Plan, error) {
 	c.mu.Lock()
 	active := c.enabled
 	c.mu.Unlock()
@@ -191,6 +229,15 @@ func (c *Controller) authorityPlanForOwner(ctx context.Context, id wp.ProcessIde
 	return browserproxy.Plan{Enabled: enabled, Network: d.Network, Destination: destination, Policy: r}, nil
 }
 func (c *Controller) authorityOpen(ctx context.Context, q browserproxy.Request, plan browserproxy.Plan) (net.Conn, error) {
+	epoch := c.activation.stopEpoch.Load()
+	if !c.ownerSessionCurrent(epoch) {
+		return nil, errOwnerInactive
+	}
+	conn, err := c.openCurrentOwner(ctx, q, plan)
+	return c.finishOwnerOpen(epoch, conn, err)
+}
+
+func (c *Controller) openCurrentOwner(ctx context.Context, q browserproxy.Request, plan browserproxy.Plan) (net.Conn, error) {
 	id, err := c.authorityCurrent(q)
 	if err != nil {
 		return nil, err
@@ -278,6 +325,10 @@ func (c *Controller) authorityOpen(ctx context.Context, q browserproxy.Request, 
 	return c.Engine.OpenTCP(ctx, d.Flow)
 }
 func (c *Controller) authorityOpenPlan(ctx context.Context, q browserproxy.Request, plan browserproxy.Plan) (net.Conn, browserproxy.Plan, error) {
+	epoch := c.activation.stopEpoch.Load()
+	if !c.ownerSessionCurrent(epoch) {
+		return nil, plan, errOwnerInactive
+	}
 	if priorityProxyPlan(plan) {
 		conn, err := c.authorityOpen(ctx, q, plan)
 		return conn, plan, err
@@ -288,6 +339,7 @@ func (c *Controller) authorityOpenPlan(ctx context.Context, q browserproxy.Reque
 			return conn, plan, err
 		}
 		conn, actual, err := c.browserOpenPlan(ctx, q, plan)
+		conn, err = c.finishOwnerOpen(epoch, conn, err)
 		actual.BrowserRecoveryAuthorized = plan.BrowserRecoveryAuthorized
 		return conn, actual, err
 	}
@@ -296,13 +348,14 @@ func (c *Controller) authorityOpenPlan(ctx context.Context, q browserproxy.Reque
 }
 
 func (c *Controller) authorityWatchDirect(q browserproxy.Request, plan browserproxy.Plan) bool {
-	if !plan.BrowserRecoveryAuthorized {
+	epoch := c.activation.stopEpoch.Load()
+	if !plan.BrowserRecoveryAuthorized || !c.ownerSessionCurrent(epoch) {
 		return false
 	}
 	if _, err := c.authorityCurrent(q); err != nil {
 		return false
 	}
-	return c.authorityBrowser(q)
+	return c.authorityBrowser(q) && c.ownerSessionCurrent(epoch)
 }
 
 func (c *Controller) authorityLeasePath() string {
