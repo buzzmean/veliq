@@ -29,7 +29,14 @@ func discoveredApplication(id wp.ProcessIdentity) (profiles.Profile, bool) {
 	}
 	// Chrome/Edge have an independently authenticated authority lane. Discovery
 	// must not invent a legacy browser profile before that lane is activated.
-	if path.Base(name) == "chrome.exe" || path.Base(name) == "msedge.exe" {
+	switch path.Base(name) {
+	case "chrome.exe", "msedge.exe":
+		return profiles.Profile{}, false
+	// A second network client's upstream is not an implicit AUTO target.
+	// This is not a trusted identity or an exemption from explicit profiles.
+	// automaticProfile resolves those, including BLOCK, before discovery.
+	case "exitlag.exe", "exitlagservice.exe", "exitlagservice64.exe",
+		"xray.exe", "sing-box.exe", "openvpn.exe", "wireguard.exe":
 		return profiles.Profile{}, false
 	}
 	sum := sha256.Sum256([]byte(name))
