@@ -11,6 +11,8 @@ public partial class WelcomeWindow : Window
     readonly SubscriptionModel subscription;
     readonly Action connected;
     readonly bool shutdownOnClose;
+    readonly IServiceClient service;
+    bool closingReady, disconnecting;
     readonly Func<Uri, INativeAccountClient> nativeFactory;
     PersonalCabinetSession? personalSession;
     readonly CancellationTokenSource lifetime = new();
@@ -29,6 +31,7 @@ public partial class WelcomeWindow : Window
     internal WelcomeWindow(IServiceClient service, Action connected, bool shutdownOnClose,
         Func<Uri, INativeAccountClient>? nativeFactory = null, bool forceSignIn = false, PersonalCabinetSession? session = null)
     {
+        this.service = service;
         this.connected = connected; this.shutdownOnClose = shutdownOnClose; this.forceSignIn = forceSignIn;
         personalSession = session;
         this.nativeFactory = nativeFactory ?? (uri => {
@@ -39,8 +42,16 @@ public partial class WelcomeWindow : Window
         var welcomeService = new WelcomeServiceClient(service);
         account = new(welcomeService); activation = new(welcomeService); subscription = new(welcomeService);
         InitializeComponent(); WindowTheme.UseDarkCaption(this); Render();
+        // The extra sign-in dialog already has a main window and a tray.
+        if (forceSignIn) Disconnect.Visibility = Visibility.Collapsed;
+        Disconnect.Requested += Exit;
+        Closing += (_, args) => {
+            if (closingReady || transitioned || startupTray is null) return;
+            args.Cancel = true;
+            Hide();
+        };
         var polling = new WindowPolling(timer.Start, timer.Stop, () => _ = RefreshAsync());
-        void SyncPolling() => polling.SetVisible(IsLoaded && IsVisible && WindowState != WindowState.Minimized && !transitioned);
+        void SyncPolling() => polling.SetVisible(IsLoaded && IsVisible && WindowState != WindowState.Minimized && !transitioned && !disconnecting);
         Loaded += (_, _) => { started = true; SyncPolling(); };
         IsVisibleChanged += (_, _) => SyncPolling();
         StateChanged += (_, _) => SyncPolling();
@@ -62,18 +73,19 @@ public partial class WelcomeWindow : Window
     {
         if (started) return;
         started = true;
-        if (quiet)
+        if (!forceSignIn)
         {
             startupIcon = TrayIcons.Load("connecting");
-            startupTray = new() { Icon = startupIcon, Text = "VELIQ: проверяем подключение", Visible = true };
+            startupTray = new() { Icon = startupIcon, Text = "VELIQ: проверяем подключение" };
             var menu = new System.Windows.Forms.ContextMenuStrip();
             menu.Items.Add(Text.Get("OpenApp"), null, (_, _) => Dispatcher.Invoke(ShowFromTray));
             menu.Items.Add(Text.Get("Exit"), null, (_, _) => Dispatcher.Invoke(Exit));
             TrayMenuRenderer.Apply(menu); startupTray.ContextMenuStrip = menu;
+            TrayRegistrationWindows.Attach(startupTray);
             startupTray.MouseClick += (_, args) => { if (args.Button == System.Windows.Forms.MouseButtons.Left) Dispatcher.Invoke(ShowFromTray); };
         }
         await RefreshAsync();
-        if (transitioned || lifetime.IsCancellationRequested) return;
+        if (transitioned || closingReady || Disconnect.Pending || lifetime.IsCancellationRequested) return;
         if (!quiet) ShowFromTray();
     }
     void DisposeStartupTray()
@@ -84,7 +96,7 @@ public partial class WelcomeWindow : Window
     bool Ready => access.CanContinue && (!forceSignIn || nativeApproved);
     internal async Task RefreshAsync(bool recheck = false)
     {
-        if (refreshing || busy || lifetime.IsCancellationRequested) return;
+        if (refreshing || busy || disconnecting || lifetime.IsCancellationRequested) return;
         refreshing = true;
         try
         {
@@ -288,9 +300,33 @@ public partial class WelcomeWindow : Window
     async void Retry(object sender, RoutedEventArgs e) { Feedback.Text = ""; await RefreshAsync(true); }
     void Enter()
     {
-        if (transitioned || !Ready) return;
+        if (transitioned || closingReady || disconnecting || !Ready) return;
         transitioned = true; timer.Stop(); DisposeStartupTray(); connected(); Close();
     }
     public void ShowFromTray() { ForegroundRequested = true; Show(); WindowState = WindowState.Normal; Activate(); }
-    public void Exit() => Close();
+    internal bool DismissForDisabledStartup()
+    {
+        if (closingReady || transitioned || busy || !IsEnabled || Disconnect.Pending || forceSignIn) return false;
+        transitioned = true;
+        Close();
+        return true;
+    }
+    internal void ExitForSetup() { closingReady = true; Close(); }
+    internal async void Exit()
+    {
+        if (closingReady || transitioned || Disconnect.Pending) return;
+        disconnecting = true;
+        timer.Stop();
+        FormPanel.IsEnabled = false;
+        FormPanel.Visibility = FooterNote.Visibility = Visibility.Collapsed;
+        System.Windows.Controls.Grid.SetRow(ExitFooter, 1);
+        ExitFooter.VerticalAlignment = VerticalAlignment.Center;
+        if (!IsVisible || WindowState == WindowState.Minimized) ShowFromTray();
+        var stopped = await Disconnect.TryStopAsync(service, ct => GuiRoutingLifetime.DisableAsync(service, ct));
+        if (closingReady || transitioned) return;
+        if (stopped) { closingReady = true; Close(); return; }
+        // A late successful login cannot replace the recovery screen.
+        if (startupTray != null) startupTray.Text = TrayIcons.Tooltip("Отключение не подтверждено");
+        ShowFromTray();
+    }
 }

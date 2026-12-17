@@ -1,0 +1,11 @@
+<UserControl x:Class="Veliq.Desktop.DisconnectPanel"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:ui="clr-namespace:Veliq.Desktop">
+ <StackPanel>
+  <Button x:Name="ActionButton" Content="{ui:Tr Exit}" Click="Disconnect" HorizontalContentAlignment="Center" MinHeight="40" Margin="0"
+          ToolTip="{ui:Tr ExitHint}"/>
+  <TextBlock x:Name="Explanation" Visibility="Collapsed" TextWrapping="Wrap" TextAlignment="Center"
+             AutomationProperties.LiveSetting="Polite" Style="{StaticResource Caption}" Margin="0,6,0,0"/>
+ </StackPanel>
+</UserControl>

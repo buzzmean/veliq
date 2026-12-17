@@ -1,5 +1,5 @@
 <Window x:Class="Veliq.Desktop.WelcomeWindow"
- xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:ui="clr-namespace:Veliq.Desktop" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  Title="VELIQ — подключение" Width="560" Height="640" MinWidth="520" MinHeight="580"
  WindowStartupLocation="CenterScreen" Background="{StaticResource Bg}" Foreground="{StaticResource Text}"
  FontFamily="{StaticResource VeliqFont}" FontSize="14" Icon="Assets/VELIQ.ico">
@@ -53,6 +53,9 @@
     <Button x:Name="RetryButton" Content="Проверить подключение" Click="Retry" Style="{StaticResource Quiet}" Visibility="Collapsed" Margin="0,8,0,0"/>
    </StackPanel>
   </ScrollViewer>
-  <TextBlock x:Name="FooterNote" Grid.Row="2" Text="Без пароля. Подключение сохранится на этом ПК." Style="{StaticResource Caption}" TextWrapping="Wrap" TextAlignment="Center" Margin="0,22,0,0"/>
+  <StackPanel x:Name="ExitFooter" Grid.Row="2">
+   <TextBlock x:Name="FooterNote" Text="Без пароля. Подключение сохранится на этом ПК." Style="{StaticResource Caption}" TextWrapping="Wrap" TextAlignment="Center" Margin="0,12,0,0"/>
+   <ui:DisconnectPanel x:Name="Disconnect" Margin="0,10,0,0"/>
+  </StackPanel>
  </Grid>
 </Window>

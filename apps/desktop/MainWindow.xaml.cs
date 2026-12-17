@@ -7,6 +7,7 @@ namespace Veliq.Desktop;
 public partial class MainWindow : Window
 {
     readonly WindowPolling polling;
+    readonly HiddenTray hiddenTray;
     readonly DispatcherTimer toast = new() { Interval = TimeSpan.FromSeconds(3.5) };
     bool refreshOnReturn;
     CancellationTokenSource? activePoll;
@@ -47,20 +48,20 @@ public partial class MainWindow : Window
         tray = new()
         {
             Icon = trayImage,
-            Text = "VELIQ",
-            Visible = true
+            Text = "VELIQ"
         };
         var menu = new System.Windows.Forms.ContextMenuStrip();
         menu.Items.Add(Text.Get("OpenApp"), null, (_, _) => Dispatcher.Invoke(ShowFromTray));
         var enable = menu.Items.Add(Text.Get("TrayEnable"), null, async (_, _) => await Execute(EnableOptimizationAsync));
         var disable = menu.Items.Add(Text.Get("TrayDisable"), null, async (_, _) => await Execute(() => model.OptimizeAsync(false, lifetime.Token)));
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-        menu.Items.Add(Text.Get("TrayDiagnostics"), null, (_, _) => Dispatcher.Invoke(() => { ShowFromTray(); ShowPage("Diagnostics"); }));
+        var diagnostics = menu.Items.Add(Text.Get("TrayDiagnostics"), null, (_, _) => Dispatcher.Invoke(() => { ShowFromTray(); ShowPage("Diagnostics"); }));
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         menu.Items.Add(Text.Get("Exit"), null, (_, _) => Dispatcher.Invoke(Exit));
         TrayMenuRenderer.Apply(menu);
-        menu.Opening += (_, _) => { enable.Enabled = model.Available && !model.Busy && !model.Optimizing; disable.Enabled = model.Available && !model.Busy && model.Optimizing; };
+        menu.Opening += (_, _) => { diagnostics.Enabled = !exiting; enable.Enabled = !exiting && model.Available && !model.Busy && !model.Optimizing; disable.Enabled = !exiting && model.Available && !model.Busy && model.Optimizing; };
         tray.ContextMenuStrip = menu;
+        TrayRegistrationWindows.Attach(tray);
         tray.MouseClick += (_, args) => { if (args.Button == System.Windows.Forms.MouseButtons.Left) Dispatcher.Invoke(ShowFromTray); };
         model.PropertyChanged += (_, _) => UpdateTrayState();
         UpdateTrayState();
@@ -70,7 +71,7 @@ public partial class MainWindow : Window
             if (refreshingWindow) refreshOnReturn = true;
             else _ = Refresh();
         });
-        var hiddenTray = new HiddenTray(service, false, reading => {
+        hiddenTray = new HiddenTray(service, false, reading => {
             if (!exiting && !model.Busy) RenderTray(reading.Icon, reading.Label);
         });
         void SyncPolling() {
@@ -96,6 +97,7 @@ public partial class MainWindow : Window
         };
         IsVisibleChanged += (_, _) => SyncPolling();
         timer.Tick += async (_, _) => await Refresh();
+        Disconnect.Requested += Exit;
         Closing += OnClosing;
         StateChanged += (_, _) => {
             if (WindowState == WindowState.Minimized && preferences.MinimizeToTray) Hide();
@@ -113,7 +115,7 @@ public partial class MainWindow : Window
     System.Drawing.Icon? stateIcon; string trayState = "";
     void UpdateTrayState()
     {
-        RenderTray(TrayIcons.State(model), model.OptimizationStatus);
+        if (!exiting) RenderTray(TrayIcons.State(model), model.OptimizationStatus);
     }
     void RenderTray(string state, string label)
     {
@@ -143,7 +145,6 @@ public partial class MainWindow : Window
         new LocalPreferences { StartMinimized = startMinimized, MinimizeToTray = minimizeToTray, ShowTechnical = preferences.ShowTechnical }.Save(preferencesPath);
         preferences.StartMinimized = startMinimized;
         preferences.MinimizeToTray = minimizeToTray;
-        tray.Visible = true; // Presence in the tray is independent of hiding the window.
         if (!minimizeToTray && !IsVisible)
         {
             // Disabling tray mode restores a taskbar window immediately.
@@ -160,32 +161,58 @@ public partial class MainWindow : Window
             WindowState = WindowState.Normal;
         Activate();
     }
-    internal void Exit()
+    bool closingReady;
+    internal void ExitForSetup()
     {
-        exiting = true;
+        if (closingReady) return;
+        // Installer teardown is temporary. Do not change the user preference.
+        exiting = closingReady = true;
         Close();
     }
-    bool closingReady, closingPending;
-    async void OnClosing(object? sender, CancelEventArgs e)
+    void UserDisconnect(object sender, RoutedEventArgs e) => Exit();
+    void HideDisconnect(object sender, RoutedEventArgs e) => Hide();
+
+    internal async void Exit()
+    {
+        if (closingReady || Disconnect.Pending) return;
+        exiting = true;
+        hiddenTray.SetHidden(false);
+        polling.SetVisible(false);
+        timer.Stop();
+        activePoll?.Cancel();
+        // Keep only the retry surface active. A late refresh, hidden tray
+        // response or login prompt must not revive the old "working" state.
+        SidebarRail.Visibility = PageContent.Visibility = Visibility.Collapsed;
+        SubscriptionPanel.IsEnabled = ActivationPanel.IsEnabled = false;
+        ExitPanel.Visibility = ExitProgress.Visibility = Visibility.Visible;
+        if (!IsVisible || WindowState == WindowState.Minimized) ShowFromTray();
+        Disconnect.Visibility = Visibility.Collapsed;
+        ExitHeading.Text = Disconnect.CheckOnly ? "Проверяем состояние" : "Отключаем VELIQ";
+        ExitDetail.Text = Disconnect.CheckOnly ? "Ждём ответ службы. Настройки не изменятся."
+            : "Завершаем соединения и возвращаем настройки сети. Окно закроется автоматически.";
+        RenderTray("connecting", ExitHeading.Text);
+        var stopped = await Disconnect.TryStopAsync(service, model.DisableRoutingForExitAsync);
+        if (closingReady) return;
+        if (stopped)
+        {
+            closingReady = true;
+            _ = Dispatcher.BeginInvoke(new Action(Close));
+            return;
+        }
+
+        ExitHeading.Text = "Отключение не подтверждено";
+        ExitDetail.Text = Disconnect.Explanation.Text;
+        ExitProgress.Visibility = Disconnect.Explanation.Visibility = Visibility.Collapsed;
+        Disconnect.Visibility = Visibility.Visible;
+        RenderTray("error", ExitHeading.Text);
+        ShowFromTray();
+        Disconnect.ActionButton.Focus();
+    }
+    void OnClosing(object? sender, CancelEventArgs e)
     {
         if (closingReady) return;
         e.Cancel = true;
-        // Крестик скрывает только окно: соединения и оптимизация продолжают работать.
-        if (!exiting) { Hide(); return; }
-        if (closingPending) return;
-        closingPending = true;
-        timer.Stop(); // Do not let polling re-prepare a lane during shutdown.
-        try {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-            await GuiRoutingLifetime.StopAsync(() => model.DisableRoutingForExitAsync(deadline.Token));
-            {
-                // StopAsync may complete synchronously (e.g. no service). Never
-                // re-enter Window.Close while WPF is raising Closing.
-                closingReady = true;
-                _ = Dispatcher.BeginInvoke(new Action(Close));
-            }
-        } catch (Exception error) { model.ReportActionFailure(error); }
-        finally { closingPending = false; if (!closingReady && polling.Awake) timer.Start(); }
+        Hide();
     }
     async Task Execute(Func<Task> action)
     {
@@ -199,7 +226,7 @@ public partial class MainWindow : Window
     bool presetsLoaded,refreshingWindow;
     async Task Refresh()
     {
-        if(refreshingWindow || !IsVisible || WindowState == WindowState.Minimized)return;refreshingWindow=true;
+        if(exiting || refreshingWindow || !IsVisible || WindowState == WindowState.Minimized)return;refreshingWindow=true;
         using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         activePoll = request;
         try{

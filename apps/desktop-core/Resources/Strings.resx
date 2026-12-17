@@ -334,7 +334,7 @@
     <value>Выключить</value>
   </data>
   <data name="Exit" xml:space="preserve">
-    <value>Выйти из VELIQ</value>
+    <value>Отключить и выйти</value>
   </data>
   <data name="TrayHint" xml:space="preserve">
     <value>VELIQ работает в области уведомлений</value>
@@ -698,4 +698,8 @@
  <data name="SessionInvalid" xml:space="preserve"><value>Выберите локальный EXE-файл приложения. Запуск доступен только в обычном пользовательском режиме.</value></data>
  <data name="SessionSent" xml:space="preserve"><value>Приложению передан адрес прокси. Использование пока не подтверждено.</value></data>
  <data name="SessionFailed" xml:space="preserve"><value>Не удалось запустить приложение.</value></data>
+  <data name="ExitHint" xml:space="preserve"><value>Остановить обработку соединений до следующего ручного включения VELIQ</value></data>
+  <data name="ExitToTray" xml:space="preserve"><value>Свернуть в трей</value></data>
+  <data name="ResumeHeading" xml:space="preserve"><value>Проверяем состояние VELIQ</value></data>
+  <data name="ResumeClose" xml:space="preserve"><value>Закрыть окно</value></data>
 </root>
