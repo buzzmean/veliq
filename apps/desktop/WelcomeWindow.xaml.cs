@@ -304,13 +304,6 @@ public partial class WelcomeWindow : Window
         transitioned = true; timer.Stop(); DisposeStartupTray(); connected(); Close();
     }
     public void ShowFromTray() { ForegroundRequested = true; Show(); WindowState = WindowState.Normal; Activate(); }
-    internal bool DismissForDisabledStartup()
-    {
-        if (closingReady || transitioned || busy || !IsEnabled || Disconnect.Pending || forceSignIn) return false;
-        transitioned = true;
-        Close();
-        return true;
-    }
     internal void ExitForSetup() { closingReady = true; Close(); }
     internal async void Exit()
     {

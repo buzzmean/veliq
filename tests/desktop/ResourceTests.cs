@@ -30,7 +30,7 @@ public sealed class ResourceTests
     [Fact]
     public void VisibleXamlStringsUseExistingResources()
     {
-        var windows = new[] { "MainWindow.xaml", "AddApplicationWindow.xaml", "DisconnectPanel.xaml" }.Select(name => XDocument.Load(Path.Combine(Root(), "apps/desktop", name)));
+        var windows = new[] { "MainWindow.xaml", "AddApplicationWindow.xaml", "DisconnectPanel.xaml", "ResumeWindow.xaml" }.Select(name => XDocument.Load(Path.Combine(Root(), "apps/desktop", name)));
         foreach (var a in windows.SelectMany(xaml => xaml.Descendants().Attributes()).Where(a => new[] { "Text", "Content", "Header", "Title", "ToolTip" }.Contains(a.Name.LocalName)))
         {
             if (a.Value.StartsWith("{ui:Tr "))

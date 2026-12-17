@@ -49,15 +49,25 @@ public partial class App : System.Windows.Application
             return;
         }
         LocalPreferences.MigrateLegacyUserData();
+        var freshReport = FreshPCSetupArguments(e.Args);
+        bool automatic = DesktopStartup.IsAutomatic(e.Args, freshReport is not null);
+        var startup = new ResumeWindow(new WindowsServiceClient(), quiet => StartClient(quiet, freshReport));
+        MainWindow = startup;
+        _ = ListenForActivation(lifetime.Token);
+        await startup.BeginAsync(automatic);
+    }
+
+    async void StartClient(bool automatic, string? freshReport)
+    {
+        if (lifetime.IsCancellationRequested || SetupUpdateBarrier.IsActive(AppContext.BaseDirectory)) { Shutdown(); return; }
         if (ClubWindow.IsClubInstallation())
         {
-            MainWindow = new ClubWindow(); // Starts in tray, no end-user prompts.
-            _ = ListenForActivation(lifetime.Token);
+            var club = new ClubWindow();
+            MainWindow = club;
+            if (!automatic) club.ShowFromTray();
             return;
         }
-        var freshReport = FreshPCSetupArguments(e.Args);
         var preferences = LocalPreferences.Load();
-        bool automatic = DesktopStartup.IsAutomatic(e.Args, freshReport is not null);
         WelcomeWindow? welcome = null;
         welcome = new WelcomeWindow(() => {
             var window = new MainWindow(preferences, freshReport is null, true);
@@ -66,7 +76,6 @@ public partial class App : System.Windows.Application
             if (freshReport is not null) _ = window.RunFreshPCSetupAsync(freshReport);
         });
         MainWindow = welcome;
-        _ = ListenForActivation(lifetime.Token);
         await welcome.StartAsync(automatic);
     }
     async Task ListenForActivation(CancellationToken ct)
@@ -89,8 +98,27 @@ public partial class App : System.Windows.Application
             catch (IOException) { await Task.Delay(200, ct).ConfigureAwait(false); }
         }
     }
-    void ShowCurrentWindow(){if(MainWindow is ClubWindow club)club.ShowFromTray();else if(MainWindow is MainWindow main)main.ShowFromTray();else if(MainWindow is WelcomeWindow welcome)welcome.ShowFromTray();}
-    void ExitCurrentWindow(){if(MainWindow is ClubWindow club)club.Exit();else if(MainWindow is MainWindow main)main.ExitForSetup();else if(MainWindow is WelcomeWindow welcome)welcome.ExitForSetup();}
+    void ShowCurrentWindow()
+    {
+        switch (MainWindow)
+        {
+            case ClubWindow club: club.ShowFromTray(); break;
+            case MainWindow main: main.ShowFromTray(); break;
+            case WelcomeWindow welcome: welcome.ShowFromTray(); break;
+            case ResumeWindow startup: startup.ShowFromTray(); break;
+        }
+    }
+
+    void ExitCurrentWindow()
+    {
+        switch (MainWindow)
+        {
+            case ClubWindow club: club.Exit(); break;
+            case MainWindow main: main.ExitForSetup(); break;
+            case WelcomeWindow welcome: welcome.ExitForSetup(); break;
+            case ResumeWindow startup: startup.ExitForSetup(); break;
+        }
+    }
     protected override void OnExit(ExitEventArgs e)
     {
         lifetime.Cancel();

@@ -701,5 +701,4 @@
   <data name="ExitHint" xml:space="preserve"><value>Остановить обработку соединений до следующего ручного включения VELIQ</value></data>
   <data name="ExitToTray" xml:space="preserve"><value>Свернуть в трей</value></data>
   <data name="ResumeHeading" xml:space="preserve"><value>Проверяем состояние VELIQ</value></data>
-  <data name="ResumeClose" xml:space="preserve"><value>Закрыть окно</value></data>
 </root>

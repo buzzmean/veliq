@@ -1,0 +1,18 @@
+<Window x:Class="Veliq.Desktop.ResumeWindow" x:ClassModifier="internal"
+ xmlns:ui="clr-namespace:Veliq.Desktop" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="VELIQ" Width="500" SizeToContent="Height" ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen"
+ Background="{StaticResource Bg}" Foreground="{StaticResource Text}" FontFamily="{StaticResource VeliqFont}"
+ FontSize="14" Icon="Assets/VELIQ.ico">
+ <ScrollViewer MaxHeight="560" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+  <StackPanel Margin="32">
+   <Image Source="{StaticResource VeliqWordmark}" Height="36" HorizontalAlignment="Left"/>
+   <TextBlock x:Name="Heading" Text="{ui:Tr ResumeHeading}" FontSize="26" FontWeight="Bold" Margin="0,24,0,8" TextWrapping="Wrap"/>
+   <TextBlock x:Name="StatusLine" Style="{StaticResource Small}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+   <ProgressBar x:Name="Progress" Height="5" Margin="0,20,0,0" IsIndeterminate="True"
+                Background="{StaticResource LineStrong}" Foreground="{StaticResource Accent}" BorderThickness="0"/>
+   <Button x:Name="ContinueButton" Style="{StaticResource Primary}" Margin="0,24,0,0" MinHeight="44" Click="Continue"/>
+   <ui:DisconnectPanel x:Name="Disconnect" Margin="0,10,0,0"/>
+   <Button Content="{ui:Tr ExitToTray}" Style="{StaticResource Quiet}" Margin="0,8,0,0" MinHeight="38" Click="Dismiss"/>
+  </StackPanel>
+ </ScrollViewer>
+</Window>

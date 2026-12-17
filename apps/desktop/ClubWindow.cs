@@ -165,12 +165,6 @@ public sealed class ClubWindow : Window
     public void ShowFromTray(){Show();WindowState=WindowState.Normal;Activate();}
     // Only close the GUI here. Setup and the two stop commands own their respective service transitions.
     public void Exit() => CloseClient(shutdownOnClose);
-    internal bool DismissForDisabledStartup()
-    {
-        if (exiting || disconnect.Pending || !IsEnabled) return false;
-        CloseClient(false);
-        return true;
-    }
     void CloseClient(bool shutdown)
     {
         if(exiting) return;
