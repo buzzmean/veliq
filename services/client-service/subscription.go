@@ -76,10 +76,14 @@ type subscriptionSource interface {
 
 func (c *Controller) runSubscription(ctx context.Context, cp subscriptionSource) {
 	wake := c.subscription.wakeChannel()
-	for {
+	for ctx.Err() == nil {
 		checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		st, err := cp.SubscriptionStatus(checkCtx)
 		cancel()
+		// A replaced identity can return a late reply on the old connection.
+		if ctx.Err() != nil || c.shuttingDown.Load() {
+			return
+		}
 		next := subscriptionCheckInterval
 		if err == nil {
 			c.applySubscription(st, time.Now())
@@ -110,23 +114,27 @@ func (c *Controller) applySubscription(st controlclient.SubscriptionStatus, now 
 	case expired:
 		view.State = "EXPIRED"
 	}
+	// Only the current subscription worker publishes transitions. Block new
+	// admissions before looking at c.enabled and let an in-flight mutation
+	// finish before taking the snapshot used to decide whether to resume.
+	suspend := expired && !c.subscription.suspended.Swap(true)
 	c.subscription.mu.Lock()
 	c.subscription.view = view
 	c.subscription.mu.Unlock()
-	if expired && !c.subscription.suspended.Load() {
+	if suspend {
+		c.activationMu.Lock()
+		defer c.activationMu.Unlock()
 		c.mu.Lock()
 		wasEnabled := c.enabled
 		c.mu.Unlock()
 		c.subscription.mu.Lock()
-		c.subscription.resume = wasEnabled
+		c.subscription.resume = wasEnabled && !c.activation.stopAutomatic.Load()
 		c.subscription.mu.Unlock()
-		// Block first so no automatic path can re-enable in between.
-		c.subscription.suspended.Store(true)
-		if wasEnabled {
-			_, _ = c.Handle(context.WithValue(c.ctx, subscriptionSuspendContext{}, true), "optimize", []byte(`{"enabled":false}`))
-		} else {
-			_ = c.releaseBrowserAuthority()
-			_ = c.CleanupOwnedBrowserPolicies()
+		// The internal stop does not count as a user opt-out. Re-entering
+		// Handle here would acquire activationMu twice.
+		ctx := context.WithValue(c.ctx, subscriptionSuspendContext{}, true)
+		if _, err := c.handleOptimize(ctx, []byte(`{"enabled":false}`)); err != nil {
+			c.ObserveDiagnosticError("SUBSCRIPTION_CLEANUP", err)
 		}
 		return
 	}
