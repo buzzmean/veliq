@@ -92,6 +92,7 @@ func (c *Controller) CloseForHost(parent context.Context) error {
 	if c.emergencyClosed.Load() {c.Close();return nil}
 	var cleanup error
 	if parent.Err() != nil {
+		c.PrepareShutdown()
 		c.activationMu.Lock()
 		c.activation.stopAutomatic.Store(true)
 		c.mu.Lock()
@@ -106,7 +107,7 @@ func (c *Controller) CloseForHost(parent context.Context) error {
 		c.activationMu.Unlock()
 	}
 	c.Close()
-	return cleanup
+	return errors.Join(cleanup, c.shutdownError)
 }
 
 // Only a credential-less ActivationOnly installation may discard stale policy

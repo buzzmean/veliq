@@ -55,7 +55,7 @@ func newAntiCheat(m Manifest) *antiCheat {
 	return a
 }
 
-// Вызывается после установки backend, до публикации IPC и первого Start.
+// Синхронно проверяет процессы перед первым разрешением захвата.
 func (c *Controller) StartAntiCheatMonitor() {
 	a := c.antiCheat
 	if a == nil {
@@ -241,6 +241,9 @@ func stopForAntiCheat(stop func() error) (err error) {
 }
 
 func (c *Controller) startCapture(classify wp.Classifier, deferDuringPause bool) error {
+	if !c.activationNetworkAllowed() {
+		return errors.New("ACTIVATION_REQUIRED")
+	}
 	if a := c.antiCheat; a != nil {
 		a.mu.Lock()
 		defer a.mu.Unlock()

@@ -50,6 +50,7 @@ type activationRuntime struct {
 	account              atomic.Pointer[accountConnectionStatus]
 	networkBlocked       atomic.Bool
 	stopAutomatic        atomic.Bool
+	stopEpoch            atomic.Uint64
 	preactivationCleanup bool
 	policyCleanup        string
 	diagnostics          enrollment.HardwareDiagnostics
@@ -133,6 +134,13 @@ func protectedActivationWrite(path string, raw []byte) error {
 }
 func readActivationRecord(path string) (activationRecord, error) {
 	var r activationRecord
+	st, e := os.Lstat(path)
+	if e != nil {
+		return r, e
+	}
+	if !st.Mode().IsRegular() || st.Size() > 4096 {
+		return r, errors.New("ACTIVATION_STORAGE_FAILED")
+	}
 	b, e := os.ReadFile(path)
 	if e != nil {
 		return r, e
@@ -154,16 +162,14 @@ func readActivationRecord(path string) (activationRecord, error) {
 }
 func pendingActivationFile(m Manifest) string { return activationFile(m) + ".pending" }
 func readActivation(m Manifest) (activationRecord, error) {
-	if _, e := os.Stat(pendingActivationFile(m)); e == nil {
-		return readActivationRecord(pendingActivationFile(m))
+	r, err := readActivationRecord(pendingActivationFile(m))
+	if !os.IsNotExist(err) {
+		return r, err
 	}
 	return readActivationRecord(activationFile(m))
 }
 func validActivationIdentity(m Manifest) bool {
-	if _, e := os.Stat(m.DeviceIdentityFile); e != nil {
-		return false
-	}
-	_, key, e := security.LoadOrCreateIdentity(m.DeviceIdentityFile)
+	_, key, e := security.LoadIdentity(m.DeviceIdentityFile)
 	if e != nil {
 		return false
 	}
@@ -208,7 +214,7 @@ func (c *Controller) ConfigureActivation(m Manifest) bool {
 	if m.ControlPlaneURL == "" || m.DeviceIdentityFile == "" || m.DeviceCertificate == "" {
 		c.activation.status.State = "UNAVAILABLE"
 		c.activation.networkBlocked.Store(true)
-		return false
+		return true
 	}
 	c.activation.manifest = m
 	c.activation.configured = true
@@ -221,11 +227,17 @@ func (c *Controller) ConfigureActivation(m Manifest) bool {
 	_, recordError := readActivation(m)
 	_, identityErr := os.Stat(m.DeviceIdentityFile)
 	_, certErr := os.Stat(m.DeviceCertificate)
-	managed := recordError == nil || identityErr != nil || certErr != nil
+	// Existing files can contain expired, mismatched or damaged credentials.
+	// Only a validated legacy identity with no enrollment record can bypass
+	// the managed activation worker. Unreadable state never grants permission.
+	managed := !valid || !os.IsNotExist(recordError)
 	c.activation.preactivationCleanup = os.IsNotExist(identityErr) && os.IsNotExist(certErr)
 	c.activation.networkBlocked.Store(managed)
 	if recordError == nil {
 		c.activation.status.State = "ACTIVATING"
+	} else if !os.IsNotExist(recordError) {
+		c.activation.status.State = "ACTIVATION_ERROR"
+		c.activation.status.Error = "ACTIVATION_STORAGE_FAILED"
 	}
 	if m.ClubImage && !clubBootReady(m) {
 		c.activation.paused = true
@@ -240,7 +252,7 @@ func (c *Controller) ConfigureActivation(m Manifest) bool {
 	go func() { defer c.wg.Done(); defer close(c.activation.done); c.activationLoop(managed) }()
 	// A pending replacement must not prevent a valid legacy identity connecting.
 	_, activeErr := readActivationRecord(activationFile(m))
-	return managed && !(valid && activeErr != nil)
+	return managed && !(valid && recordError == nil && os.IsNotExist(activeErr))
 }
 func (c *Controller) handleActivation(method string, raw json.RawMessage) (any, error) {
 	if method == "activation.status" {
@@ -431,8 +443,12 @@ func (c *Controller) activationLoop(managed bool) {
 		}
 		captureRetry := false
 		r, e := readActivation(m)
+		valid := c.checkActiveIdentity(func() bool { return validActivationIdentity(m) })
+		if !valid && c.withdrawInvalidIdentity(rev) {
+			connected, automaticStarted = false, false
+		}
 		if e == nil && (managed || r.Pending) {
-			if r.Pending && !connected && validActivationIdentity(m) {
+			if r.Pending && !connected && valid {
 				if previous, err := readActivationRecord(activationFile(m)); err == nil && previous.Salt != "" {
 					checkCtx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
 					salt, se := hex.DecodeString(previous.Salt)
@@ -448,7 +464,6 @@ func (c *Controller) activationLoop(managed bool) {
 				}
 			}
 
-			valid := validActivationIdentity(m)
 			// Verify hardware binding on every boot, even for an accidentally cloned
 			// valid certificate. Legacy installations without a code are unaffected.
 			bound := valid && !r.Pending && connected
@@ -510,8 +525,10 @@ func (c *Controller) activationLoop(managed bool) {
 			}
 			// Also cover an authenticated previous identity while replacing a code.
 			// Do not re-enable after an unsuccessful enrollment or connectivity check.
-			if connected && e == nil && c.activation.networkBlocked.Swap(false) {
-				_ = c.RestoreBrowserTransport()
+			if connected && e == nil {
+				if err := c.acceptActivation(rev); err != nil {
+					e = err
+				}
 			}
 			c.activation.mu.Lock()
 			if rev == c.activation.revision {
@@ -532,15 +549,17 @@ func (c *Controller) activationLoop(managed bool) {
 			}
 		} else if os.IsNotExist(e) {
 			c.activation.mu.Lock()
-			c.activation.status.HasIdentity = validActivationIdentity(m)
-			if !c.activation.status.HasIdentity {
-				c.activation.status.State = "CODE_REQUIRED"
-			} else {
-				c.activation.status.State = "ACTIVATED"
+			if rev == c.activation.revision && !c.activation.paused {
+				c.activation.status.HasIdentity = valid
+				if !valid || c.activation.networkBlocked.Load() {
+					c.activation.status.State = "CODE_REQUIRED"
+				} else {
+					c.activation.status.State = "ACTIVATED"
+				}
 			}
 			c.activation.mu.Unlock()
 		}
-		if time.Now().After(nextMetadata) && c.ctx.Err() == nil {
+		if c.activationNetworkAllowed() && time.Now().After(nextMetadata) && c.ctx.Err() == nil {
 			metadataCtx, cancel := context.WithTimeout(c.ctx, 3*time.Second)
 			metadata, err := activationDeadlines(metadataCtx, m)
 			cancel()

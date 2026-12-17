@@ -58,6 +58,7 @@ type Settings struct {
 	YouTubeViaRelay bool `json:"youtube_via_relay,omitempty"`
 }
 type Snapshot struct {
+	Lifecycle string `json:"lifecycle,omitempty"`
 	Warzone *warzoneStatus `json:"warzone_updates,omitempty"`
 	AutoUpdater   silentUpdateStatus `json:"auto_updater"`
 	GameAutopilot *gameAutoStatus    `json:"game_autopilot,omitempty"`
@@ -124,7 +125,10 @@ type Controller struct {
 	emergencyHandler  func(context.Context, string, json.RawMessage) (any, error)
 	emergencyStopped  atomic.Bool
 	emergencyClosed   atomic.Bool
+	shuttingDown      atomic.Bool
+	shutdownError     error
 	closeOnce         sync.Once
+	workersOnce       sync.Once
 	updater           atomic.Pointer[updater]
 	traffic           *traffic.Client
 	remoteTraffic     remoteTrafficState
@@ -194,6 +198,8 @@ type Controller struct {
 	localProfiles               map[string]profiles.Profile
 	acceptanceRelays            map[string]acceptanceRelaySource
 	transportDrops              map[string]func() map[string]telemetry.Metric
+	updateCtx                   context.Context
+	stopUpdates                 context.CancelFunc
 	ctx                         context.Context
 	cancel                      context.CancelFunc
 	wg                          sync.WaitGroup
@@ -207,6 +213,7 @@ func New(ctx context.Context) *Controller {
 func NewForManifest(ctx context.Context, manifest Manifest) *Controller {
 	ctx, cancel := context.WithCancel(ctx)
 	c := &Controller{adaptiveSplitV1: manifest.AdaptiveSplitV1, clubDampingV1: manifest.ClubDampingV1, traffic: traffic.NewClient(), catalog: newClientCatalog(), relayPrimary: newRelayPrimary(), browser: newBrowserRuntime(manifest.ClubDampingV1 || manifest.BrowserAutopilotV1), relayPools: map[string]*transport.Pool{}, AutoLearned: flowpolicy.NewLearning(), groupBindings: map[uint32]groupBinding{}, autoJobs: map[string]autoLease{}, discovery: windowsplatform.NewDiscovery(), Local: localstrategy.New(), Learned: localstrategy.NewCache(1024), Engine: routing.New(4096), Selector: optimizer.New(optimizer.DefaultParameters()), Measurements: measurement.New(measurement.Defaults()), Profiles: profiles.New(profiles.Defaults()), recentApps: make(map[string]time.Time), localProfiles: make(map[string]profiles.Profile), acceptanceRelays: make(map[string]acceptanceRelaySource), transportDrops: make(map[string]func() map[string]telemetry.Metric), settings: Settings{Automatic: true, Failover: "DIRECT", UpdateChannel: "stable"}, ctx: ctx, cancel: cancel}
+	c.updateCtx, c.stopUpdates = context.WithCancel(ctx)
 	c.games.items = map[string]*gameEntry{}
 	c.games.budget = &gameudp.Budget{}
 	c.selfExecutable, _ = os.Executable()
@@ -348,7 +355,27 @@ func (c *Controller) syncPolicies() {
 		c.Engine.SetPolicy(p.ID, policy)
 	}
 }
+// Service startup and a successful enrollment can race. Only a permitted
+// controller may start the process, DNS, measurement and network workers.
 func (c *Controller) Start() {
+	if c.activationNetworkAllowed() {
+		c.workersOnce.Do(c.startWorkers)
+	}
+}
+
+func (c *Controller) startWorkers() {
+	if c.ctx.Err() != nil || c.shuttingDown.Load() || c.emergencyStopped.Load() {
+		return
+	}
+	// The initial process check is synchronous and precedes capture.
+	c.StartAntiCheatMonitor()
+	c.StartTrialControl()
+	if d := c.diagnostics.Load(); d != nil {
+		c.wg.Add(3)
+		go func() { defer c.wg.Done(); d.upload(c.ctx) }()
+		go func() { defer c.wg.Done(); d.observeInternet(c.ctx) }()
+		go func() { defer c.wg.Done(); d.observeClubLinks(c.ctx) }()
+	}
 	c.wg.Add(1)
 	go func() { defer c.wg.Done(); c.watchTrafficAccounting() }()
 	c.wg.Add(1)
@@ -391,8 +418,17 @@ func (c *Controller) Close() {
 	c.closeOnce.Do(c.closeResources)
 }
 func (c *Controller) closeResources() {
-	if err := c.continuity.shutdown(c.ctx); err != nil { c.ObserveDiagnosticError("CONTINUITY_CLEANUP", err) }
-	if err := c.warzone.set(c.ctx, false); err != nil { c.ObserveDiagnosticError("WARZONE_HOSTS_CLEANUP", err) }
+	c.PrepareShutdown()
+	// Join worker registration before waiting, including a concurrent Start.
+	c.workersOnce.Do(func() {})
+	if err := c.continuity.shutdown(c.ctx); err != nil {
+		c.shutdownError = errors.Join(c.shutdownError, err)
+		c.ObserveDiagnosticError("CONTINUITY_CLEANUP", err)
+	}
+	if err := c.warzone.set(c.ctx, false); err != nil {
+		c.shutdownError = errors.Join(c.shutdownError, err)
+		c.ObserveDiagnosticError("WARZONE_HOSTS_CLEANUP", err)
+	}
 	if c.Engine != nil && c.Engine.GameQoS != nil {
 		c.Engine.GameQoS.Hold(true)
 	}
@@ -428,9 +464,15 @@ func (c *Controller) closeResources() {
 		server.Close()
 	}
 	if c.Backend != nil {
-		c.stopCapture()
+		c.shutdownError = errors.Join(c.shutdownError, c.stopCapture())
 	}
 	c.wg.Wait()
+	// A manual retry releases the IPC thread before the HTTP request ends.
+	// Drain its operation too, before the host may confirm OFF.
+	if u := c.updater.Load(); u != nil {
+		u.op.Lock()
+		u.op.Unlock()
+	}
 	if d := c.diagnostics.Load(); d != nil && d.done != nil {
 		timer := time.NewTimer(2 * time.Second)
 		select {
@@ -942,6 +984,8 @@ func (c *Controller) handleRequest(ctx context.Context, method string, raw json.
 			if v.Enabled {
 				return nil, errors.New("ACTIVATION_REQUIRED")
 			}
+			c.activationMu.Lock()
+			defer c.activationMu.Unlock()
 			return c.handleOptimize(ctx, raw)
 		}
 	}
@@ -951,6 +995,9 @@ func (c *Controller) handleRequest(ctx context.Context, method string, raw json.
 		defer c.activationMu.Unlock()
 		if c.emergencyStopped.Load() {
 			return nil, errors.New("EMERGENCY_STOP_IN_PROGRESS")
+		}
+		if activationNetworkMutation(method) && !c.activationNetworkAllowed() {
+			return nil, errors.New("ACTIVATION_REQUIRED")
 		}
 		// Include guard-publication failures before/after handleEdge in the same
 		// bounded status diagnostic; otherwise a failure before listener was invisible.
@@ -978,6 +1025,13 @@ func (c *Controller) handleRequest(ctx context.Context, method string, raw json.
 		defer c.activationMu.Unlock()
 		if c.emergencyStopped.Load() {
 			return nil, errors.New("EMERGENCY_STOP_IN_PROGRESS")
+		}
+		if epoch, automatic := ctx.Value(automaticCaptureRequest{}).(uint64); automatic &&
+			(epoch != c.activation.stopEpoch.Load() || c.activation.stopAutomatic.Load() || !c.activationNetworkAllowed() || c.ctx.Err() != nil) {
+			return nil, errAutomaticCaptureCancelled
+		}
+		if activationNetworkMutation(method) && !c.activationNetworkAllowed() {
+			return nil, errors.New("ACTIVATION_REQUIRED")
 		}
 		if e := c.publishBrowserGuard(true); e != nil {
 			return nil, e
@@ -1011,7 +1065,7 @@ func (c *Controller) handleRequest(ctx context.Context, method string, raw json.
 		return nil, errors.New("UPDATE_NOT_STARTED")
 	case "update.retry":
 		if u := c.updater.Load(); u != nil {
-			go u.check(c.ctx)
+			go u.check(c.updateCtx)
 			return u.snapshot(), nil
 		}
 		return nil, errors.New("UPDATE_NOT_STARTED")

@@ -62,7 +62,6 @@ func runService(ctx context.Context, manifest clientservice.Manifest, ready func
 	controller.BrowserOwnerSID = manifest.OwnerSID
 	controller.ConfigureContinuity(manifest.ContinuityHTTPSNames)
 	controller.Backend = windowsplatform.NewWinDivert(manifest.Driver, controller.Engine)
-	controller.StartAntiCheatMonitor()
 	controller.ConfigurePersistentDiagnostics(manifest)
 	if e = controller.SetCustomPath(manifest.StateDirectory + string(os.PathSeparator) + "profiles.json"); e != nil {
 		return e
@@ -124,9 +123,8 @@ func runService(ctx context.Context, manifest clientservice.Manifest, ready func
 		}
 		if initCtx.Err()!=nil {return}
 		controller.Start()
-		controller.StartTrialControl()
 		if !managedActivation && controller.Snapshot().Settings.Automatic {
-			if _, e := controller.Handle(ctx, "optimize", []byte(`{"enabled":true}`)); e != nil {
+			if e := controller.StartAutomaticCapture(); e != nil {
 				slog.Warn("automatic capture unavailable; networking remains DIRECT", "error", e)
 			}
 		}

@@ -99,6 +99,7 @@ type diagnosticStatus struct {
 	Events        []clubhealth.Diagnostic `json:"events"`
 }
 type persistentDiagnostics struct {
+	allowNetwork func() bool
 	proxyFailures proxyEvidence
 	smart      *smartClientFilter
 	flight     atomic.Pointer[flightRecorderRuntime]
@@ -148,7 +149,7 @@ func (c *Controller) ConfigurePersistentDiagnostics(m Manifest) {
 	if source == "" {
 		source = "unknown"
 	}
-	d := &persistentDiagnostics{done: make(chan struct{}), input: make(chan diagnosticInput, clubhealth.InputEvents), uploads: make(chan diagnosticUpload, 1),
+	d := &persistentDiagnostics{allowNetwork: c.activationNetworkAllowed, done: make(chan struct{}), input: make(chan diagnosticInput, clubhealth.InputEvents), uploads: make(chan diagnosticUpload, 1),
 		clubInputs: make(chan diagnosticInput, 2*clubLinkPeers), uploadWake: make(chan struct{}, 1),
 		base: clubhealth.Diagnostic{PC: pc, Version: currentReleaseVersion(), Source: source, Session: session, ServicePID: uint32(os.Getpid())}}
 	if m.SmartTelemetryV1 {
@@ -160,14 +161,11 @@ func (c *Controller) ConfigurePersistentDiagnostics(m Manifest) {
 	deviceID := installedDeviceID(m.DeviceIdentityFile)
 	c.ConfigureFlightRecorder(m)
 	go d.run(c.ctx, filepath.Join(m.StateDirectory, "club-health-journal.json"), deviceID)
-	go d.upload(c.ctx)
 	if d.smart != nil {
 		go c.runResourceWatchdog(c.ctx, d, m, wp.NewResourceSampler(0))
 	}
 	go c.observeDiagnosticLocal(c.ctx, d)
 	go c.observeDiagnosticWindows(c.ctx, d)
-	go d.observeInternet(c.ctx)
-	go d.observeClubLinks(c.ctx)
 	d.note("SERVICE", "SERVICE_LIFECYCLE", "ready", "SERVICE_STARTED", 0, "service")
 }
 
@@ -414,7 +412,7 @@ func (d *persistentDiagnostics) upload(ctx context.Context) {
 			return
 		}
 		cp := d.cp.Load()
-		if cp == nil {
+		if cp == nil || !d.networkPermitted() {
 			continue
 		}
 		reply := make(chan clubhealth.Batch, 1)
@@ -429,7 +427,7 @@ func (d *persistentDiagnostics) upload(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		}
-		if b.Protocol != 1 {
+		if b.Protocol != 1 || !d.networkPermitted() || d.cp.Load() != cp {
 			continue
 		}
 		request, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -595,6 +593,10 @@ func diagnosticNextWindow(since, started time.Time, err error) (time.Time, bool)
 	return since, true
 }
 
+func (d *persistentDiagnostics) networkPermitted() bool {
+	return d.allowNetwork == nil || d.allowNetwork()
+}
+
 func (d *persistentDiagnostics) observeInternet(ctx context.Context) {
 	// Direct service traffic is excluded from capture. This is a reachability
 	// observation, not proof that every Internet route works or VELIQ is at fault.
@@ -602,6 +604,9 @@ func (d *persistentDiagnostics) observeInternet(ctx context.Context) {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	for {
 		for index, target := range []string{"https://www.microsoft.com/", "https://www.mozilla.org/"} {
+			if !d.networkPermitted() {
+				break
+			}
 			req, err := http.NewRequestWithContext(ctx, "HEAD", target, nil)
 			if err != nil {
 				continue

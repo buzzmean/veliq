@@ -97,21 +97,28 @@ func NewID() (string, error) {
 	}
 	return hex.EncodeToString(b[:]), nil
 }
-func LoadOrCreateIdentity(path string) (Identity, ed25519.PrivateKey, error) {
+
+// LoadIdentity checks an existing identity without provisioning a replacement.
+func LoadIdentity(path string) (Identity, ed25519.PrivateKey, error) {
 	b, e := os.ReadFile(path)
-	if e == nil {
-		var i Identity
-		if e = Parse(b, &i); e != nil {
-			return i, nil, e
-		}
-		seed, e := base64.RawURLEncoding.DecodeString(i.Seed)
-		if e != nil || len(seed) != ed25519.SeedSize {
-			return i, nil, errors.New("invalid device seed")
-		}
-		return i, ed25519.NewKeyFromSeed(seed), nil
-	}
-	if !os.IsNotExist(e) {
+	if e != nil {
 		return Identity{}, nil, e
+	}
+	var i Identity
+	if e = Parse(b, &i); e != nil {
+		return i, nil, e
+	}
+	seed, e := base64.RawURLEncoding.DecodeString(i.Seed)
+	if e != nil || len(seed) != ed25519.SeedSize {
+		return i, nil, errors.New("invalid device seed")
+	}
+	return i, ed25519.NewKeyFromSeed(seed), nil
+}
+
+func LoadOrCreateIdentity(path string) (Identity, ed25519.PrivateKey, error) {
+	existing, private, e := LoadIdentity(path)
+	if !os.IsNotExist(e) {
+		return existing, private, e
 	}
 	_, key, e := ed25519.GenerateKey(rand.Reader)
 	if e != nil {
@@ -122,7 +129,7 @@ func LoadOrCreateIdentity(path string) (Identity, ed25519.PrivateKey, error) {
 		return Identity{}, nil, e
 	}
 	i := Identity{id, base64.RawURLEncoding.EncodeToString(key.Seed())}
-	b, _ = json.Marshal(i)
+	b, _ := json.Marshal(i)
 	if e = os.MkdirAll(filepath.Dir(path), 0700); e != nil {
 		return Identity{}, nil, e
 	}

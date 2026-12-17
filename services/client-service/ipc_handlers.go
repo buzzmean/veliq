@@ -356,14 +356,16 @@ func (c *Controller) handleOptimize(ctx context.Context, raw json.RawMessage) (a
 	if e := security.Parse(raw, &v); e != nil {
 		return nil, e
 	}
-	if !v.Enabled && ctx.Value(subscriptionSuspendContext{}) != true {
+	if v.Enabled {
+		if !c.activationNetworkAllowed() {
+			return nil, errors.New("ACTIVATION_REQUIRED")
+		}
+	} else if ctx.Value(subscriptionSuspendContext{}) != true {
+		c.activation.stopEpoch.Add(1)
+		c.activation.stopAutomatic.Store(true)
 		c.subscription.mu.Lock()
 		c.subscription.resume = false
 		c.subscription.mu.Unlock()
-	}
-	c.activation.stopAutomatic.Store(!v.Enabled)
-	if v.Enabled && !c.activationNetworkAllowed() {
-		return nil, errors.New("ACTIVATION_REQUIRED")
 	}
 	if !c.browser.readiness.enforced.Load() && v.Enabled {
 		c.mu.Lock()
@@ -375,7 +377,7 @@ func (c *Controller) handleOptimize(ctx context.Context, raw json.RawMessage) (a
 			}
 		}
 	}
-	if !c.Demo && c.Backend == nil {
+	if v.Enabled && !c.Demo && c.Backend == nil {
 		return nil, errors.New("Windows capture backend is not configured")
 	}
 	c.mu.Lock()
@@ -384,9 +386,7 @@ func (c *Controller) handleOptimize(ctx context.Context, raw json.RawMessage) (a
 	c.mu.Unlock()
 	var cleanupErr error
 	if !v.Enabled {
-		cleanupErr = errors.Join(c.publishBrowserGuard(false), c.releaseBrowserAuthority(), c.cleanupBrowserPoliciesForMutation())
-		cleanupErr = errors.Join(cleanupErr, c.continuity.set(c.ctx, false), c.warzone.set(c.ctx, false))
-		c.stopBrowserProxyListeners()
+		cleanupErr = c.detachApplicationTransports()
 	}
 	c.nativeBrowserActivation(v.Enabled, wasEnabled, activationStarted)
 	if c.Backend != nil {
@@ -409,7 +409,10 @@ func (c *Controller) handleOptimize(ctx context.Context, raw json.RawMessage) (a
 	c.enabled = v.Enabled
 	c.captureStartError = ""
 	c.mu.Unlock()
-	c.Measurements.Active.Store(v.Enabled)
+	if v.Enabled && !c.shuttingDown.Load() {
+		c.activation.stopAutomatic.Store(false)
+	}
+	c.Measurements.Active.Store(v.Enabled && c.activationNetworkAllowed())
 	if cleanupErr != nil { return nil, cleanupErr }
 
 	if v.Enabled && !wasEnabled {

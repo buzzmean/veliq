@@ -895,7 +895,9 @@ func (c *Controller) saveBrowserAddress() error {
 // Restore the existing non-secret local port before normal service startup
 // starts capture. A service restart must not require changing Chrome's PAC.
 func (c *Controller) RestoreBrowserTransport() error {
-	if !c.activationNetworkAllowed() {
+	c.activationMu.Lock()
+	defer c.activationMu.Unlock()
+	if c.activation.stopAutomatic.Load() || !c.activationNetworkAllowed() {
 		return nil
 	}
 	c.restoreEdgeTransport() // Edge failure is diagnosed separately; never prevents Chrome restore.

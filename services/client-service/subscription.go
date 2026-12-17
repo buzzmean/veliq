@@ -131,6 +131,7 @@ func (c *Controller) applySubscription(st controlclient.SubscriptionStatus, now 
 		return
 	}
 	if !expired && c.subscription.suspended.Load() {
+		epoch := c.activation.stopEpoch.Load()
 		c.subscription.suspended.Store(false)
 		c.subscription.mu.Lock()
 		resume := c.subscription.resume
@@ -138,7 +139,7 @@ func (c *Controller) applySubscription(st controlclient.SubscriptionStatus, now 
 		c.subscription.mu.Unlock()
 		_ = c.RestoreBrowserTransport()
 		if resume {
-			_, _ = c.Handle(c.ctx, "optimize", []byte(`{"enabled":true}`))
+			_ = c.requestAutomaticCapture(epoch)
 		}
 	}
 }

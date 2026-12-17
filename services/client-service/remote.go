@@ -48,7 +48,7 @@ func (c *Controller) ConnectRemote(ctx context.Context, m Manifest) error {
 		}
 		keys[id] = key
 	}
-	identity, key, e := security.LoadOrCreateIdentity(m.DeviceIdentityFile)
+	identity, key, e := security.LoadIdentity(m.DeviceIdentityFile)
 	if e != nil {
 		return e
 	}
@@ -152,7 +152,7 @@ func (c *Controller) ConnectRemote(ctx context.Context, m Manifest) error {
 		u.relay = c.relayHTTPClient()
 		c.updater.Store(u)
 		c.wg.Add(1)
-		go func() { defer c.wg.Done(); u.run(c.ctx) }()
+		go func() { defer c.wg.Done(); u.run(c.updateCtx) }()
 	}
 	renewer.fetch = cp.RenewCertificate
 	c.wg.Add(1)
@@ -246,14 +246,8 @@ func (s *remoteState) checkRevocation(cfg security.Config) error {
 			c.activation.status.State = "ACTIVATION_ERROR"
 			c.activation.status.Error = "DEVICE_REVOKED"
 			c.activation.mu.Unlock()
-			cleanupErr := errors.Join(c.CleanupOwnedBrowserPolicies(), c.continuity.set(c.ctx, false), c.warzone.set(c.ctx, false))
 			c.activation.stopAutomatic.Store(true)
-			c.mu.Lock()
-			c.enabled = false
-			c.mu.Unlock()
-			if c.Backend != nil {
-				_ = c.stopCapture()
-			}
+			cleanupErr := c.stopUnlicensedRouting()
 			s.close() // Revocation must still close sessions if registry access failed.
 			if cleanupErr != nil {
 				return fmt.Errorf("DEVICE_REVOKED_POLICY_CLEANUP: %w", cleanupErr)
