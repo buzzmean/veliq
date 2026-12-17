@@ -95,40 +95,59 @@ func activationFile(m Manifest) string {
 	}
 	return filepath.Join(filepath.Dir(m.DeviceIdentityFile), "activation-code.json")
 }
+
+// Keep only a fixed step and a permission bit. Underlying errors can contain
+// the account path. Never expose them through IPC, status, or log messages.
+type activationWriteError struct {
+	step   string
+	denied bool
+}
+
+func (activationWriteError) Error() string { return "ACTIVATION_STORAGE_FAILED" }
+
+func activationWriteFailure(step string, err error) error {
+	return activationWriteError{step: step, denied: errors.Is(err, os.ErrPermission)}
+}
+
 func protectedActivationWrite(path string, raw []byte) error {
 	if !filepath.IsAbs(path) {
-		return errors.New("ACTIVATION_STORAGE_FAILED")
+		return activationWriteFailure("path", nil)
 	}
 	if e := os.MkdirAll(filepath.Dir(path), 0700); e != nil {
-		return errors.New("ACTIVATION_STORAGE_FAILED")
+		return activationWriteFailure("directory", e)
 	}
 	if st, e := os.Lstat(path); e == nil && st.Mode()&os.ModeSymlink != 0 {
-		return errors.New("ACTIVATION_STORAGE_FAILED")
+		return activationWriteFailure("link", nil)
+	} else if e != nil && !os.IsNotExist(e) {
+		return activationWriteFailure("stat", e)
 	}
 	f, e := os.CreateTemp(filepath.Dir(path), ".activation-*")
 	if e != nil {
-		return errors.New("ACTIVATION_STORAGE_FAILED")
+		return activationWriteFailure("create", e)
 	}
 	name := f.Name()
 	defer os.Remove(name)
+	step := "mode"
 	if e = f.Chmod(0600); e == nil {
+		step = "write"
 		_, e = f.Write(raw)
 	}
 	if e == nil {
+		step = "sync"
 		e = f.Sync()
 	}
 	ce := f.Close()
-	if e == nil {
-		e = ce
-	}
-	if e == nil {
-		e = wp.ProtectActivationFile(name)
-	}
-	if e == nil {
-		e = os.Rename(name, path)
-	}
 	if e != nil {
-		return errors.New("ACTIVATION_STORAGE_FAILED")
+		return activationWriteFailure(step, e)
+	}
+	if ce != nil {
+		return activationWriteFailure("close", ce)
+	}
+	if e = wp.ProtectActivationFile(name); e != nil {
+		return activationWriteFailure("protect", e)
+	}
+	if e = os.Rename(name, path); e != nil {
+		return activationWriteFailure("replace", e)
 	}
 	return nil
 }

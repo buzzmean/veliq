@@ -5,7 +5,9 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -108,10 +110,57 @@ func TestLossOfActivationStopsAdmittedTraffic(t *testing.T) {
 	}
 }
 
+// Exercise activation.set all the way through the real protected write.
+// Windows must run this case with the same storage rights as the service.
 func TestValidLegacyIdentitySurvivesUnavailableControl(t *testing.T) {
+	checkUnavailableControl(t, func(c *Controller, code string) {
+		if _, err := c.handleActivation("activation.set", []byte(`{"code":"`+code+`"}`)); err != nil {
+			var failure activationWriteError
+			if errors.As(err, &failure) {
+				t.Fatalf("ACTIVATION_STORAGE_FAILED step=%s denied=%t", failure.step, failure.denied)
+			}
+			t.Fatal(err)
+		}
+	})
+}
+
+// Independently exercise the running worker in an ordinary user session.
+// The input is a generated, non-working pending record in the temporary
+// fixture. No persistence result or control response is mocked as successful.
+func TestLegacyPendingWorkerSurvivesUnavailableControl(t *testing.T) {
+	checkUnavailableControl(t, func(c *Controller, code string) {
+		id, err := security.NewID()
+		if err != nil {
+			t.Fatal("fixture id")
+		}
+		raw, err := json.Marshal(activationRecord{Code: code, RequestID: id, Pending: true})
+		if err != nil {
+			t.Fatal("fixture data")
+		}
+		c.activation.mu.Lock()
+		defer c.activation.mu.Unlock()
+		path := pendingActivationFile(c.activation.manifest)
+		if err = os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal("temporary input")
+		}
+		if saved, err := readActivation(c.activation.manifest); err != nil || saved.RequestID != id || !saved.Pending {
+			t.Fatal("pending input unreadable")
+		}
+		c.activation.revision++
+		c.activation.wake <- struct{}{}
+	})
+}
+
+func checkUnavailableControl(t *testing.T, queue func(*Controller, string)) {
+	t.Helper()
 	m := activationLossIdentity(t)
 	failures := make(chan struct{}, 4)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/enroll/policy" || r.Method != http.MethodGet {
+			t.Error("unexpected control request")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		select {
 		case failures <- struct{}{}:
 		default:
@@ -143,16 +192,14 @@ func TestValidLegacyIdentitySurvivesUnavailableControl(t *testing.T) {
 	}
 	code, err := enrollment.NewCode()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("fixture code")
 	}
-	if _, err := c.handleActivation("activation.set", []byte(`{"code":"`+code+`"}`)); err != nil {
-		t.Fatal(err)
-	}
+	queue(c, code)
 	end := time.Now().Add(5 * time.Second)
 	for {
 		a := c.activationStatus()
 		if a.State == "ACTIVATION_ERROR" {
-			if !a.CapturePermitted || !a.HasIdentity || !b.active.Load() || !validActivationIdentity(m) {
+			if a.Error != "ACTIVATION_UNAVAILABLE" || !a.CapturePermitted || !a.HasIdentity || !b.active.Load() || !validActivationIdentity(m) {
 				t.Fatal("remote error discarded a valid device")
 			}
 			break
@@ -206,5 +253,61 @@ func TestIdentityCheckReadOnlyAndRevisionBound(t *testing.T) {
 	reads = 0
 	if c.checkActiveIdentity(validAfterRotation) || reads != 1 {
 		t.Fatal("unauthorized device entered the retry path")
+	}
+}
+
+// Isolate an unavailable store from a control outage. The service instance,
+// device, endpoint and failing path are temporary fixtures.
+func TestValidLegacyIdentitySurvivesDeniedReplacementStore(t *testing.T) {
+	m := activationLossIdentity(t)
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer s.Close()
+	m.ControlPlaneURL = s.URL
+	root := filepath.Join(m.StateDirectory, "unavailable")
+	m.ActivationCodeFile = filepath.Join(root, "pending-fixture.json")
+	c := New(context.Background())
+	defer c.Close()
+	b := &activationCaptureFixture{}
+	b.active.Store(true)
+	c.enabled, c.Backend = true, b
+	if c.ConfigureActivation(m) {
+		t.Fatal("valid legacy identity refused")
+	}
+	if err := os.WriteFile(root, []byte("file in place of directory"), 0600); err != nil {
+		t.Fatal("fixture")
+	}
+	code, err := enrollment.NewCode()
+	if err != nil {
+		t.Fatal("fixture generation")
+	}
+	c.activation.mu.Lock()
+	before := c.activation.revision
+	c.activation.mu.Unlock()
+	_, err = c.handleActivation("activation.set", []byte("{\"code\":\""+code+"\"}"))
+	if err == nil || err.Error() != "ACTIVATION_STORAGE_FAILED" {
+		t.Fatal("unsupported replacement result")
+	}
+	var failure activationWriteError
+	if !errors.As(err, &failure) || failure.step != "directory" {
+		t.Fatal("wrong write stage")
+	}
+	c.activation.mu.Lock()
+	defer c.activation.mu.Unlock()
+	if c.activation.revision != before || !c.activationNetworkAllowed() ||
+		!b.active.Load() || !validActivationIdentity(m) {
+		t.Fatal("denied write damaged previous identity or capture")
+	}
+}
+
+func TestActivationWriteFailuresRedactPath(t *testing.T) {
+	err := activationWriteFailure("replace", &os.PathError{Op: "rename", Path: "private-fixture", Err: os.ErrPermission})
+	var failure activationWriteError
+	if !errors.As(err, &failure) || failure.step != "replace" || !failure.denied || err.Error() != "ACTIVATION_STORAGE_FAILED" || activationSafeError(err) != err.Error() || errors.Unwrap(err) != nil {
+		t.Fatal("unredacted file error")
+	}
+	if err = protectedActivationWrite("relative", nil); !errors.As(err, &failure) || failure.step != "path" || failure.denied {
+		t.Fatal("invalid path classification")
 	}
 }
