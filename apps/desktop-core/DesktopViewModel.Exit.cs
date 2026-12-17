@@ -1,16 +1,19 @@
 namespace Veliq.Desktop;
-public sealed partial class DesktopViewModel {
- // Unlike the ordinary button action, failure must propagate to Closing.
- public async Task DisableRoutingForExitAsync(CancellationToken ct = default) {
-  SuppressAutomaticBrowserStartup();
-  InvalidateBrowserPreparation();
-  await gate.WaitAsync(ct);
-  try {
-   InvalidateBrowserPreparation();
-   var status = await client.Call<Snapshot>("optimize", new { enabled = false }, ct);
-   if (status.Optimizing)
-    throw new ServiceException(ServiceFailure.Rejected, "Routing shutdown was not confirmed");
-   Apply(status);
-  } finally { gate.Release(); }
- }
+
+public sealed partial class DesktopViewModel
+{
+    bool routingExitRequested;
+
+    // Do not queue Stop behind a slow diagnostic read. The service revokes
+    // admission before it drains accepted calls. A late view cannot undo it.
+    public async Task DisableRoutingForExitAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        routingExitRequested = true;
+        SuppressAutomaticBrowserStartup();
+        InvalidateBrowserPreparation();
+        await GuiRoutingLifetime.DisableAsync(client, ct);
+        InvalidateBrowserPreparation();
+        Apply(new Snapshot { Lifecycle = "OFF" });
+    }
 }

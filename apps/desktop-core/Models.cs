@@ -118,6 +118,7 @@ public sealed record LocalQosView(bool QosActive);
 public sealed record AntiCheatView(bool Active, string? TriggerProcess, bool CaptureSuspended = false, string? Error = null, bool DriverUnloaded = false);
 public sealed class Snapshot
 {
+    public string Lifecycle { get; set; } = "";
     public ulong? RecoveredPackets { get; set; }
     public ulong? VoicePacketsRecovered { get; set; }
     public ulong? FailoverCount { get; set; }

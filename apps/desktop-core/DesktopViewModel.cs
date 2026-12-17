@@ -193,12 +193,13 @@ public sealed partial class DesktopViewModel : Observable
     }
     public async Task RefreshAsync(CancellationToken ct = default)
     {
-        if (!await gate.WaitAsync(0, ct))
+        if (routingExitRequested || !await gate.WaitAsync(0, ct))
             return;
         var phase="ipc.status";
         try
         {
             var status = await client.Call<Snapshot>("status", cancellationToken: ct);
+            if (routingExitRequested) return;
             if (status.Demo)
                 throw new ServiceException(ServiceFailure.Incompatible);
             if (status.Profiles.Length == 0 || Applications.Any(a => !status.Profiles.Any(p => p.Id == a.Profile.Id)))
@@ -227,6 +228,7 @@ public sealed partial class DesktopViewModel : Observable
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception error) { ReportAuxiliaryFailure(error,"ipc.capture"); }
+            if (routingExitRequested) return;
             phase="status.apply";
             try { Apply(status, processes, capture); }
             catch (Exception error) when (processes is not null || capture is not null) {
@@ -248,6 +250,7 @@ public sealed partial class DesktopViewModel : Observable
     }
     public void Apply(Snapshot status, ProcessIdentity[]? processes = null, CaptureEvidence? capture = null)
     {
+        if (routingExitRequested && status.Lifecycle != "OFF") return;
         var previous = HomeValues();
         ObserveBrowserControlState(status);
         Snapshot = status;
