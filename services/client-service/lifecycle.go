@@ -57,3 +57,21 @@ func (c *Controller) VerifyStopped() error {
 	}
 	return nil
 }
+
+// RetryHostStop is invoked by the serialized host, only after CloseForHost
+// returned. Ready=false alone cannot clear a previous Stop failure: WinDivert
+// clears it before joining its workers. stopCapture also refuses a second
+// call while a timed-out stop is still in progress.
+func (c *Controller) RetryHostStop(previous error) error {
+	if !c.shuttingDown.Load() || c.ctx.Err() == nil {
+		return errors.New("HOST_NOT_CLOSED")
+	}
+	var guard, capture error
+	if errors.Is(previous, recoveryGuard) {
+		guard = recoveryError(recoveryGuard, c.publishBrowserGuard(false))
+	}
+	if c.Backend != nil && (errors.Is(previous, recoveryCapture) || c.Backend.Status().Ready) {
+		capture = recoveryError(recoveryCapture, c.stopCapture())
+	}
+	return errors.Join(guard, capture, c.VerifyStopped())
+}

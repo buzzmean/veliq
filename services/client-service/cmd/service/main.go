@@ -147,6 +147,7 @@ func startServiceRun(ctx context.Context, manifest clientservice.Manifest) (run 
 		slog.Info("service initialization complete")
 	}
 	started, closed := false, false
+	var stopErr error
 	return &serviceRun{
 		begin: func() {
 			// Publish only an admitted instance. Even a late activation
@@ -163,10 +164,14 @@ func startServiceRun(ctx context.Context, manifest clientservice.Manifest) (run 
 				<-initDone
 			}
 			if closed {
-				return errors.Join(controller.VerifyStopped(), clientservice.CleanupInactive(manifest))
+				stopErr = controller.RetryHostStop(stopErr)
+			} else {
+				closed = true
+				stopErr = errors.Join(controller.CloseForHost(initCtx), controller.VerifyStopped())
 			}
-			closed = true
-			return errors.Join(controller.CloseForHost(initCtx), controller.VerifyStopped())
+			// Recheck disk after the last worker has exited. A pending cleanup
+			// must stay visible and be retryable even without a live controller.
+			return errors.Join(stopErr, clientservice.CleanupInactive(manifest))
 		},
 	}, nil
 }
