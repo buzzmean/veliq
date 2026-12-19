@@ -1,0 +1,63 @@
+name: VELIQ 889 browser candidate - public one-shot build
+on:
+  push:
+    branches: ['ci/browser-recovery-889-windows-once-20261219']
+permissions:
+  contents: read
+jobs:
+  verify-windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.0'
+          cache: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Fetch exact public source and apply checked patch
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          $sha='c35b08e329dd238ecfb5fb3f91b8bb52b3d64cae'
+          $patch=Join-Path $env:GITHUB_WORKSPACE 'ci-fixtures/veliq-889-browser-recovery.patch'
+          if ((git hash-object --no-filters $patch) -ne 'b16e6ff462ce88919fa272122736349e1b5bf4f2') { throw 'Patch blob mismatch' }
+          git -c init.defaultBranch=main init candidate
+          git -C candidate fetch --depth 1 https://github.com/buzzmean/veliq.git $sha
+          git -C candidate -c advice.detachedHead=false checkout --detach FETCH_HEAD
+          if ((git -C candidate rev-parse HEAD) -ne $sha) { throw 'Source commit mismatch' }
+          git -C candidate apply --check -- $patch
+          git -C candidate apply -- $patch
+      - name: Compile service and test browser activation policy
+        working-directory: candidate
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          $out=Join-Path $env:GITHUB_WORKSPACE 'candidate-output'
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          go build -trimpath -o (Join-Path $out 'veliq-service-test.exe') ./services/client-service/cmd/service
+          go test -count=1 -v -timeout 120s ./services/client-service -run '^(TestBrowserAutoRepairRejectsStaleNonAutoMode|TestActivationBrowserPolicyRequiresCaptureRelayAndBothCONNECTChecks|TestActivationBrowserAutomaticOffAndProfileDIRECTDoNotReapplyPAC)$'
+      - name: Test desktop browser policy and publish unsigned test binaries
+        working-directory: candidate
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          $env:DOTNET_CLI_TELEMETRY_OPTOUT='1'
+          dotnet test tests/desktop/Veliq.Client.Tests.csproj -c Release --filter 'FullyQualifiedName~BrowserSilentActivationTests' --logger 'console;verbosity=normal'
+          dotnet publish apps/desktop/Veliq.Desktop.csproj -c Release -r win-x64 --self-contained true -o (Join-Path $env:GITHUB_WORKSPACE 'candidate-output/desktop')
+          $out=Join-Path $env:GITHUB_WORKSPACE 'candidate-output'
+          Get-ChildItem -LiteralPath $out -Recurse -File | Sort-Object FullName | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant() + '  ' + [IO.Path]::GetRelativePath($out,$_.FullName) } | Set-Content (Join-Path $out 'SHA256SUMS.txt')
+          'Unsigned test binaries. Not an installer. Not approved for live replacement.' | Set-Content (Join-Path $env:GITHUB_WORKSPACE 'candidate-output/TEST-ONLY.txt')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VELIQ-889-browser-candidate-UNSIGNED-TEST-ONLY
+          path: candidate-output/
+          if-no-files-found: error
+          retention-days: 2
