@@ -1,0 +1,354 @@
+diff --git a/apps/desktop-core/BrowserNative.cs b/apps/desktop-core/BrowserNative.cs
+index 0dae84c..a08cf0a 100644
+--- a/apps/desktop-core/BrowserNative.cs
++++ b/apps/desktop-core/BrowserNative.cs
+@@ -114,11 +114,12 @@ public sealed partial class DesktopViewModel
+         return codes.OrderByDescending(c=>c.Length).FirstOrDefault(c => error.Message.Contains(c, StringComparison.Ordinal))
+             ?? (error.Message.Contains("unsupported IPC", StringComparison.OrdinalIgnoreCase) ? "NATIVE_IPC_UNSUPPORTED" : "NATIVE_ACTIVATION_FAILED");
+     }
+-    public async Task EnableNativeBrowserAsync(Profile p, CancellationToken ct = default)
++    public async Task EnableNativeBrowserAsync(Profile p, CancellationToken ct = default, bool existingAuto = false)
+     {
+         // Endpoint validates owner/capture; authority PAC uptake is observed separately.
+         // A refusal never starts or closes browser processes.
+-        await client.Call<JsonElement>("browser.native.enable", new { profile_id = p.Id }, ct);
++        object request = existingAuto ? new { profile_id = p.Id, existing_auto = true } : new { profile_id = p.Id };
++        await client.Call<JsonElement>("browser.native.enable", request, ct);
+         startupChromeProfiles.Remove(p.Id);
+         await RefreshAsync(ct);
+     }
+diff --git a/apps/desktop-core/BrowserSilentActivation.cs b/apps/desktop-core/BrowserSilentActivation.cs
+index 13508ac..df4dc47 100644
+--- a/apps/desktop-core/BrowserSilentActivation.cs
++++ b/apps/desktop-core/BrowserSilentActivation.cs
+@@ -11,6 +11,25 @@ public sealed class BrowserSilentActivation {
+ }
+ public sealed partial class DesktopViewModel {
+  public Task<JsonElement> GuardSilentChromeAsync(Profile p,CancellationToken ct=default)=>client.Call<JsonElement>("browser.silent.guard",new{profile_id=p.Id},ct);
++ public static bool CanRepairAutomaticBrowserPolicy(Profile p) =>
++  p.Mode == "AUTO" && NativeBrowser(p) && (BrowserCatalog.IsChrome(p) || BrowserCatalog.IsEdge(p)) &&
++  !(p.PolicyData is {} data && data.TryGetValue("browser_auto_disabled", out var off) && off.ValueKind == JsonValueKind.True);
++ public async Task RepairSilentAutoPolicyAsync(Profile p,bool edge,CancellationToken ct=default){
++  var ticket=CaptureBrowserPreparation();
++  if(!CanRepairAutomaticBrowserPolicy(p) || (edge ? !BrowserCatalog.IsEdge(p) : !BrowserCatalog.IsChrome(p)))
++   throw new BrowserPreparationDeferredException();
++  CheckBrowserPreparation(ticket);
++  // Repair policy only: never rewrite the profile or roll back a later user choice.
++  var reply=await client.Call<JsonElement>(edge?"edge.silent.apply":"browser.silent.apply",new{profile_id=p.Id,existing_auto=true},ct);
++  CheckBrowserPreparation(ticket);
++  if(reply.TryGetProperty("state",out var state) && state.ValueKind == JsonValueKind.String &&
++    state.GetString() is "POLICY_SUSPENDED" or "POLICY_OR_LISTENER_UNAVAILABLE"){
++   var code=reply.TryGetProperty("reason",out var reason) && reason.ValueKind == JsonValueKind.String
++    ? FreshBrowserDiagnostics.SafeCode(reason.GetString()) : "BROWSER_PAC_NOT_READY";
++   if(edge)throw new EdgeActivationException("edge.silent.apply",code,"Browser policy not ready");
++   throw new ChromeActivationException("Browser policy not ready","chrome.silent.apply",code);
++  }
++ }
+  public async Task ApplySilentBrowserAsync(Profile original,bool edge,CancellationToken ct=default){
+   var ticket=CaptureBrowserPreparation();
+   var copy=original.Copy();copy.Mode="AUTO";copy.PolicyData??=new();
+diff --git a/apps/desktop-core/FreshBrowserDiagnostics.cs b/apps/desktop-core/FreshBrowserDiagnostics.cs
+index 298296e..d60fa48 100644
+--- a/apps/desktop-core/FreshBrowserDiagnostics.cs
++++ b/apps/desktop-core/FreshBrowserDiagnostics.cs
+@@ -15,6 +15,9 @@ public static class FreshBrowserDiagnostics
+         "EDGE_RECOVERY_FAILED", "EDGE_BROWSER_POLICY_NOT_OBSERVED", "EDGE_POLICY_MANAGED", "EDGE_POLICY_ACCESS_DENIED",
+         "EDGE_OWNER_SID_REQUIRED", "EDGE_LISTENER_BIND_FAILED", "EDGE_OPERATION_FAILED", "EDGE_IPC_ACCESS_DENIED",
+         "EDGE_IPC_UNSUPPORTED", "EDGE_SERVICE_UNAVAILABLE", "EDGE_LAUNCH_FAILED", "EDGE_GUARD_STATE_WRITE_FAILED",
++        "BROWSER_PROFILE_NOT_AUTO", "CONNECT_CHECK_PENDING", "CONNECT_CHECK_NOT_CONFIGURED",
++        "CONNECT_LISTENER_UNAVAILABLE", "CONNECT_CHECK_REJECTED", "CONNECT_CHECK_UNEXPECTED_BYTES",
++        "CONNECT_CHECK_TLS_FAILED", "CONNECT_CHECK_HTTP_FAILED", "CONNECT_CHECK_HEALTH_FAILED",
+         "NATIVE_OWNED_PAC_GUARD_REQUIRED", "BROWSER_SERVICE_UNAVAILABLE", "BROWSER_SETUP_FAILED", "BROWSER_OPTIMIZE_FAILED"
+     };
+     public static string SafeCode(string? value) => Codes.FirstOrDefault(c =>
+diff --git a/apps/desktop/BrowserNative.cs b/apps/desktop/BrowserNative.cs
+index b29846f..87023b7 100644
+--- a/apps/desktop/BrowserNative.cs
++++ b/apps/desktop/BrowserNative.cs
+@@ -12,14 +12,17 @@ public partial class MainWindow
+         {
+             foreach (var p in model.Applications.Select(a => a.Profile.Copy()).Where(model.NativeBrowserCandidate).ToArray())
+             {
++                await EnsureAutomaticBrowserPolicyAsync(p);
++                var latest = model.Applications.FirstOrDefault(a => a.Profile.Id == p.Id)?.Profile;
++                if (latest is null || latest.Mode != p.Mode || !model.NativeBrowserCandidate(latest)) continue;
+                 // Idempotent enable repairs an owned Edge guard/listener after service restart.
+                 if (!forOptimize && nativeBrowserRetry.TryGetValue(p.Id, out var at) && at > DateTimeOffset.UtcNow) continue;
+                 // Native ingress never waits for browser policy or PAC uptake.
+-                nativeBrowserRetry[p.Id] = DateTimeOffset.UtcNow.AddSeconds(2);
++                nativeBrowserRetry[p.Id] = DateTimeOffset.UtcNow.AddSeconds(30);
+                 var browser=BrowserCatalog.IsEdge(p)?"edge":"chrome";
+                 var phase=browser+".native.enable";
+                 try {
+-                    await model.EnableNativeBrowserAsync(p, lifetime.Token);
++                    await model.EnableNativeBrowserAsync(latest, lifetime.Token, existingAuto: p.Mode == "AUTO");
+                     model.ClearBrowserPreparationFailure(phase);
+                     nativeBrowserRetry[p.Id]=DateTimeOffset.UtcNow.AddSeconds(30);
+                     phase=browser+".native.recovery";
+@@ -36,6 +39,8 @@ public partial class MainWindow
+                 catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { throw; }
+                 catch (Exception error)
+                 {
++                    // Start the backoff after a slow failure, not before waiting for IPC.
++                    nativeBrowserRetry[p.Id] = DateTimeOffset.UtcNow.AddSeconds(30);
+                     model.ReportBrowserPreparationFailure(error,phase);
+                 }
+             }
+diff --git a/apps/desktop/BrowserSilentActivation.cs b/apps/desktop/BrowserSilentActivation.cs
+index 6fbdcff..ad65381 100644
+--- a/apps/desktop/BrowserSilentActivation.cs
++++ b/apps/desktop/BrowserSilentActivation.cs
+@@ -1,22 +1,45 @@
+ namespace Veliq.Desktop;
+ public partial class MainWindow {
+  bool silentPolicyRefreshRequested;
+- async Task EnsureSilentBrowserLanesAsync(){
+-  if(!model.BrowserPreparationAllowed)return;
+-  foreach(var p in model.Applications.Select(a=>a.Profile.Copy()).Where(p=>model.NativeBrowserCandidate(p)&&!DesktopViewModel.NativeBrowser(p)).ToArray()){
+-   if(!model.BrowserPreparationAllowed)return;
+-   if(BrowserCatalog.IsEdge(p)){
+-    var status=await model.EdgeStatusAsync(lifetime.Token);
+-    if(status.Listening&&status.PolicyReady&&status.SilentActivation.ConfiguredProfiles.Contains(p.Id))continue;
+-    await ActivateEdgeSites(p);
+-   }else{
+-    var status=await model.ChromeStatusAsync(lifetime.Token);
+-    if(status.Listening&&status.PolicyReady&&status.SilentActivation.ConfiguredProfiles.Contains(p.Id))continue;
+-    var row=model.Applications.FirstOrDefault(a=>a.Profile.Id==p.Id);
+-    if(row is not null)await ActivateChromeSites(row);
++ // Since the retirement of the owner-wide Windows proxy, AUTO needs
++ // its own browser-scoped policy when no existing live path was observed.
++ readonly Dictionary<string, DateTimeOffset> browserPolicyRepairAfter = [];
++ async Task EnsureAutomaticBrowserPolicyAsync(Profile current) {
++  if (!model.BrowserPreparationAllowed || !DesktopViewModel.CanRepairAutomaticBrowserPolicy(current)) return;
++  if (browserPolicyRepairAfter.TryGetValue(current.Id, out var retry) && retry > DateTimeOffset.UtcNow) return;
++  var edge = BrowserCatalog.IsEdge(current);
++  var phase = edge ? "edge.auto.policy" : "chrome.auto.policy";
++  var ticket = model.CaptureBrowserPreparation();
++  try {
++   // Use the ordinary poll. Do not depend on the failing native-status IPC
++   // just to start repairing the browser.
++   if (model.Snapshot?.BrowserPolicy is {} health && (edge ? health.EdgeReady : health.ChromeReady)) {
++    model.ClearBrowserPreparationFailure(phase);
++    return;
+    }
++   BrowserSilentActivation? state = null;
++   try {
++    state = edge ? (await model.EdgeStatusAsync(lifetime.Token)).SilentActivation
++                 : (await model.ChromeStatusAsync(lifetime.Token)).SilentActivation;
++   }
++   catch (ServiceException error) when (error.Failure is ServiceFailure.TimedOut or ServiceFailure.Unavailable) {
++    // The policy transaction performs its own admission. A stale status read
++    // must not suppress a bounded repair attempt; access denials still stop it.
++   }
++   if (state is not null && state.ConfiguredProfiles.Contains(current.Id) &&
++       state.State is "POLICY_PENDING_BROWSER_REFRESH" or "PAC_REQUEST_OBSERVED") {
++    model.ClearBrowserPreparationFailure(phase);
++    return; // Desired policy already exists. Never restart the browser for uptake.
++   }
++   model.CheckBrowserPreparation(ticket);
++   var row = model.Applications.FirstOrDefault(a => a.Profile.Id == current.Id);
++   if (row is null || !DesktopViewModel.CanRepairAutomaticBrowserPolicy(row.Profile)) return;
++   bool prepared = edge ? await ActivateEdgeSites(row.Profile.Copy(), repairExistingAuto: true)
++                        : await ActivateChromeSites(row, repairExistingAuto: true);
++   if (prepared) model.ClearBrowserPreparationFailure(phase);
+   }
+-  // Refresh requests user GP processing only, not browser navigation or restart.
+-  if(!silentPolicyRefreshRequested){BrowserNativePolicy.RequestRefresh();silentPolicyRefreshRequested=true;}
++  catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { throw; }
++  catch (Exception error) { model.ReportBrowserPreparationFailure(error, phase); }
++  finally { browserPolicyRepairAfter[current.Id] = DateTimeOffset.UtcNow.AddSeconds(60); }
+  }
+ }
+diff --git a/apps/desktop/ChromeRouting.cs b/apps/desktop/ChromeRouting.cs
+index e68cf93..6596533 100644
+--- a/apps/desktop/ChromeRouting.cs
++++ b/apps/desktop/ChromeRouting.cs
+@@ -42,9 +42,9 @@ public partial class MainWindow {
+   await BrowserOptimizationSequence.RunAsync(()=>model.OptimizeAsync(true,lifetime.Token),()=>model.Optimizing,()=>model.Snapshot?.Settings.Automatic==true,()=>Task.CompletedTask,()=>PrepareNativeBrowsersAsync());
+  }
+  async Task EnableOptimizationCoreAsync()=>await EnableOptimizationAsync();
+- async Task<bool> ActivateChromeSites(ApplicationRow row){
++ async Task<bool> ActivateChromeSites(ApplicationRow row,bool repairExistingAuto=false){
+   if(chromeActivating)throw new ChromeActivationException("Chrome activation already running", "chrome.activation", "CHROME_ACTIVATION_BUSY");chromeActivating=true;chromeActivationPhase="chrome.activation";
+-  try{return await ActivateChromeSitesCore(row);}
++  try{return await ActivateChromeSitesCore(row,repairExistingAuto);}
+   catch(BrowserPreparationDeferredException error){model.ReportBrowserPreparationFailure(error,"chrome.prepare");return false;}
+   catch(Exception error){
+    var code=error is ChromeActivationException own && own.Code!="CHROME_ACTIVATION_FAILED"?own.Code:chromeActivationPhase switch {
+@@ -87,7 +87,7 @@ public partial class MainWindow {
+    }else{ChromePolicy.RecordOptimization(model.Optimizing);}
+   }finally{chromeMonitoring=false;}
+  }
+- async Task<bool> ActivateChromeSitesCore(ApplicationRow row){
++ async Task<bool> ActivateChromeSitesCore(ApplicationRow row,bool repairExistingAuto){
+   var original=row.Profile.Copy();
+   var exe=original.Executables.FirstOrDefault(p=>p.Replace('\\','/').Split('/').Last().Equals("chrome.exe",StringComparison.OrdinalIgnoreCase));
+   if(exe is null||!Path.IsPathFullyQualified(exe)||!File.Exists(exe))throw new InvalidOperationException(Text.Get("SelectChromeAuto"));
+@@ -103,7 +103,8 @@ public partial class MainWindow {
+   await chromeRecovery.ConfigureAsync(launch.RecoverySettings,lifetime.Token);
+   model.CheckBrowserPreparation(ticket);
+   chromeActivationPhase="browser.silent.apply";
+-  await model.ApplySilentBrowserAsync(original,false,lifetime.Token);
++  if(repairExistingAuto)await model.RepairSilentAutoPolicyAsync(original,false,lifetime.Token);
++  else await model.ApplySilentBrowserAsync(original,false,lifetime.Token);
+   BrowserNativePolicy.RequestRefresh();silentPolicyRefreshRequested=true;
+   model.SetNotice(BrowserSilentActivation.PendingNotice);
+   return true;
+diff --git a/apps/desktop/EdgeRouting.cs b/apps/desktop/EdgeRouting.cs
+index 79f5615..54e3d91 100644
+--- a/apps/desktop/EdgeRouting.cs
++++ b/apps/desktop/EdgeRouting.cs
+@@ -40,7 +40,7 @@ public partial class MainWindow {
+   var ordinary=applied.TryGetProperty("ordinary_direct",out var allowed)&&allowed.ValueKind==JsonValueKind.True;
+   model.SetNotice("Рабочий PAC Edge заменён защитным: "+(ordinary?"обычные сайты DIRECT; защищённые домены закрыты до успешной активации.":"строгие/custom ограничения сохранены.")+" ProxySettings остаётся ради защиты всех запросов, включая подресурсы. Чужая политика и Chrome не изменены. Новая политика применяется браузером без управления его процессами.");
+  });
+- async Task<bool> ActivateEdgeSites(Profile original){
++ async Task<bool> ActivateEdgeSites(Profile original,bool repairExistingAuto=false){
+   if(edgeActivating)return false;edgeActivating=true;
+   var phase="edge.prepare";
+   try{
+@@ -58,7 +58,9 @@ public partial class MainWindow {
+    launch.RecoverySettings.Executable=exe;
+    await edgeRecovery.ConfigureAsync(launch.RecoverySettings,lifetime.Token);
+    model.CheckBrowserPreparation(ticket);
+-   phase="edge.silent.apply";await model.ApplySilentBrowserAsync(original,true,lifetime.Token);
++   phase="edge.silent.apply";
++   if(repairExistingAuto)await model.RepairSilentAutoPolicyAsync(original,true,lifetime.Token);
++   else await model.ApplySilentBrowserAsync(original,true,lifetime.Token);
+    BrowserNativePolicy.RequestRefresh();silentPolicyRefreshRequested=true;
+    edgeNeedsActivation=false;model.SetNotice(BrowserSilentActivation.PendingNotice);return true;
+   }catch(BrowserPreparationDeferredException error){model.ReportBrowserPreparationFailure(error,phase);return false;}
+diff --git a/services/client-service/browser_native.go b/services/client-service/browser_native.go
+index 25aec86..2d9662f 100644
+--- a/services/client-service/browser_native.go
++++ b/services/client-service/browser_native.go
+@@ -263,6 +263,7 @@ func (c *Controller) handleNativeBrowser(ctx context.Context, method string, raw
+ 	var q struct {
+ 		Profile       string `json:"profile_id"`
+ 		Compatibility bool   `json:"compatibility"`
++		ExistingAuto  bool   `json:"existing_auto"`
+ 	}
+ 	if err := security.Parse(raw, &q); err != nil {
+ 		return nil, err
+@@ -292,6 +293,9 @@ func (c *Controller) handleNativeBrowser(ctx context.Context, method string, raw
+ 	if !found || (!chromeProfile(p) && !edgeProfile(p)) || p.Trial != nil || (p.Mode != profiles.Direct && p.Mode != profiles.Auto) {
+ 		return nil, errors.New("NATIVE_BROWSER_PROFILE_REQUIRED")
+ 	}
++	if q.ExistingAuto && p.Mode != profiles.Auto {
++		return nil, errors.New("BROWSER_PROFILE_NOT_AUTO")
++	}
+ 	defer func() {
+ 		if edgeProfile(p) {
+ 			c.browser.mu.Lock()
+diff --git a/services/client-service/browser_policy_readiness_test.go b/services/client-service/browser_policy_readiness_test.go
+index 90c07f3..cd90167 100644
+--- a/services/client-service/browser_policy_readiness_test.go
++++ b/services/client-service/browser_policy_readiness_test.go
+@@ -231,3 +231,29 @@ func TestActivationStartupRetriesCaptureWithoutCircularPACPrerequisite(t *testin
+ 		t.Fatal("explicit off was automatically undone")
+ 	}
+ }
++
++
++// An AUTO repair from a stale GUI must not republish policy after a user mode change.
++func TestBrowserAutoRepairRejectsStaleNonAutoMode(t *testing.T) {
++	for _, edge := range []bool{false, true} {
++		t.Run(map[bool]string{false: "chrome", true: "edge"}[edge], func(t *testing.T) {
++			c, value, _, calls := policyReadyFixture(t, edge)
++			for _, p := range c.Profiles.List() {
++				if p.ID == "browser" {
++					p.Mode = profiles.Direct
++					if err := c.Profiles.Upsert(p); err != nil {
++						t.Fatal(err)
++					}
++				}
++			}
++			method := "browser.silent.apply"
++			if edge {
++				method = "edge.silent.apply"
++			}
++			_, err := c.handleBrowserSilent(method, []byte(`{"profile_id":"browser","existing_auto":true}`))
++			if err == nil || err.Error() != "BROWSER_PROFILE_NOT_AUTO" || *value != "" || calls.Load() != 0 {
++				t.Fatalf("stale repair reached policy mutation: %v", err)
++			}
++		})
++	}
++}
+diff --git a/services/client-service/browser_silent.go b/services/client-service/browser_silent.go
+index f7355d4..3380e85 100644
+--- a/services/client-service/browser_silent.go
++++ b/services/client-service/browser_silent.go
+@@ -103,7 +103,8 @@ func (c *Controller) silentViewLocked(edge bool, snapshot browserproxy.Snapshot)
+ }
+ func (c *Controller) handleBrowserSilent(method string, raw json.RawMessage) (any, error) {
+ 	var q struct {
+-		Profile string `json:"profile_id"`
++		Profile      string `json:"profile_id"`
++		ExistingAuto bool `json:"existing_auto"`
+ 	}
+ 	if err := security.Parse(raw, &q); err != nil {
+ 		return nil, err
+@@ -123,6 +124,10 @@ func (c *Controller) handleBrowserSilent(method string, raw json.RawMessage) (an
+ 	found := false
+ 	for _, p := range c.Profiles.List() {
+ 		if p.ID == q.Profile && p.Trial == nil && ((edge && edgeProfile(p)) || (!edge && chromeProfile(p))) {
++			// Do not apply a repair based on a GUI snapshot after the owner changed modes.
++			if q.ExistingAuto && !nativeBrowserProfile(p) {
++				return nil, errors.New("BROWSER_PROFILE_NOT_AUTO")
++			}
+ 			found = true
+ 		}
+ 	}
+diff --git a/tests/deployment/test_silent_browser_policy.py b/tests/deployment/test_silent_browser_policy.py
+index 5b83a40..4426a79 100644
+--- a/tests/deployment/test_silent_browser_policy.py
++++ b/tests/deployment/test_silent_browser_policy.py
+@@ -30,3 +30,21 @@ class SilentPolicyTests(unittest.TestCase):
+         self.assertNotIn('"--proxy-server=', source)
+         self.assertNotIn('"--proxy-pac-url=', source)
+         self.assertIn('wp.LookupTCPPeer', source)
++
++
++    def test_auto_repair_is_wired_into_real_browser_startup_without_global_proxy(self):
++        startup = (ROOT / 'apps/desktop/BrowserStartup.cs').read_text()
++        native = (ROOT / 'apps/desktop/BrowserNative.cs').read_text()
++        repair = (ROOT / 'apps/desktop/BrowserSilentActivation.cs').read_text()
++        model = (ROOT / 'apps/desktop-core/BrowserSilentActivation.cs').read_text()
++        service = (ROOT / 'services/client-service/browser_silent.go').read_text()
++        self.assertIn('await PrepareNativeBrowsersAsync()', startup)
++        self.assertIn('await EnsureAutomaticBrowserPolicyAsync(p)', native)
++        self.assertIn('repairExistingAuto: true', repair)
++        self.assertIn('AddSeconds(60)', repair)
++        self.assertIn('p.Mode == "AUTO" && NativeBrowser(p)', model)
++        method = model.split('Task RepairSilentAutoPolicyAsync', 1)[1].split('Task ApplySilentBrowserAsync', 1)[0]
++        self.assertIn('existing_auto=true', method)
++        self.assertNotIn('profile.set', method)
++        self.assertNotIn('owner-system-proxy', repair)
++        self.assertLess(service.index('q.ExistingAuto && !nativeBrowserProfile(p)'), service.index('c.reapplySilentLocked(edge)'))
+diff --git a/tests/desktop/BrowserSilentActivationTests.cs b/tests/desktop/BrowserSilentActivationTests.cs
+index 899303f..050f853 100644
+--- a/tests/desktop/BrowserSilentActivationTests.cs
++++ b/tests/desktop/BrowserSilentActivationTests.cs
+@@ -36,6 +36,22 @@ public sealed class BrowserSilentActivationTests {
+   Assert.Equal("DIRECT",Assert.Single(s.Inner.State.Profiles).Mode);Assert.Single(vm.Applications);
+   var changes=s.Inner.Calls.Where(c=>c.Method=="profile.set").ToArray();Assert.Equal(2,changes.Length);Assert.Equal("AUTO",((Profile)changes[0].Payload!).Mode);Assert.Equal("DIRECT",((Profile)changes[1].Payload!).Mode);
+  }
++ [Theory][InlineData(false)][InlineData(true)]
++ public async Task RepairOnlyAppliesPolicyForExistingAutoAndNeverWritesProfiles(bool edge){
++  var s=new Service();
++  var p=DesktopViewModel.NativeAutoProfile(new Profile{Id="browser",Mode="AUTO",Executables=[edge?"msedge.exe":"chrome.exe"]});
++  s.Inner.State.Profiles=[p];var vm=new DesktopViewModel(s);vm.Apply(s.Inner.State);
++  await vm.RepairSilentAutoPolicyAsync(p,edge);
++  var call=Assert.Single(s.Inner.Calls);
++  Assert.Equal(edge?"edge.silent.apply":"browser.silent.apply",call.Method);
++  Assert.True(JsonSerializer.SerializeToElement(call.Payload).GetProperty("existing_auto").GetBoolean());
++  Assert.Equal("AUTO",Assert.Single(s.Inner.State.Profiles).Mode);
++  foreach(var mode in new[]{"DIRECT","DIRECT_PLUS","MANUAL","BLOCK"}){
++   var changed=p.Copy();changed.Mode=mode;
++   await Assert.ThrowsAsync<BrowserPreparationDeferredException>(()=>vm.RepairSilentAutoPolicyAsync(changed,edge));
++  }
++  Assert.Single(s.Inner.Calls);
++ }
+  [Fact]public void PendingIsNotUptakeOrPagePass(){
+   var p=new BrowserSilentActivation{State="POLICY_PENDING_BROWSER_REFRESH"};Assert.Contains("следующем запуске",p.Notice);
+   p.State="PAC_REQUEST_OBSERVED";p.ApplyToRequestMs=72;Assert.Contains("72",p.Notice);Assert.Contains("не проверка",p.Notice);

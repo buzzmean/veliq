@@ -1,0 +1,149 @@
+name: VELIQ 889 browser pilot - installer only
+on:
+  push:
+    branches: ['ci/browser-recovery-889-install-pilot-20261219']
+permissions:
+  contents: read
+jobs:
+  public-trust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Recover only public CA and config from pinned official Setup
+        run: |
+          set -euo pipefail
+          git init -q upstream
+          git -C upstream fetch --depth 1 https://github.com/buzzmean/veliq.git c35b08e329dd238ecfb5fb3f91b8bb52b3d64cae
+          git -C upstream checkout --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = "c35b08e329dd238ecfb5fb3f91b8bb52b3d64cae"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends cmake make g++ libboost-filesystem-dev libboost-program-options-dev libboost-iostreams-dev libboost-date-time-dev libboost-system-dev liblzma-dev
+          python3 ci-fixtures/recover-published-889.py --output verified-889-public
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-889-public-input
+          path: |
+            verified-889-public/ca.pem
+            verified-889-public/release-config.json
+            verified-889-public/provenance.json
+          retention-days: 2
+          if-no-files-found: error
+  windows-pilot:
+    needs: public-trust
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-889-public-input
+          path: verified-889-public
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.0'
+          cache: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Pin checkout, patch and build source
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          $patch=Join-Path $env:GITHUB_WORKSPACE 'ci-fixtures/veliq-889-browser-recovery.patch'
+          if ((git hash-object --no-filters $patch) -cne 'b16e6ff462ce88919fa272122736349e1b5bf4f2') { throw 'PATCH_BLOB_MISMATCH' }
+          git -c init.defaultBranch=main init candidate
+          git -C candidate config core.autocrlf false
+          git -C candidate fetch --depth 1 https://github.com/buzzmean/veliq.git c35b08e329dd238ecfb5fb3f91b8bb52b3d64cae
+          git -C candidate checkout --detach FETCH_HEAD
+          if ((git -C candidate rev-parse HEAD) -cne 'c35b08e329dd238ecfb5fb3f91b8bb52b3d64cae') { throw 'SOURCE_COMMIT_MISMATCH' }
+          git -C candidate apply --check -- $patch
+          git -C candidate apply --index -- $patch
+          $env:GIT_AUTHOR_DATE='2026-12-19T13:21:16Z'
+          $env:GIT_COMMITTER_DATE=$env:GIT_AUTHOR_DATE
+          git -C candidate -c user.name='VELIQ CI' -c user.email='veliq-ci@users.noreply.github.com' commit -m 'Browser AUTO recovery candidate for 0.3.889'
+          if (git -C candidate status --porcelain) { throw 'BUILD_SOURCE_NOT_CLEAN' }
+      - name: Build versioned Windows service and single-file GUI
+        working-directory: candidate
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          . ./tools/windows/release-version.ps1
+          . ./tools/windows/release-fallback.ps1
+          $r=Get-VeliqReleaseVersion $PWD
+          if($r.Version -cne '0.3.889'){throw 'UNEXPECTED_VERSION'}
+          $pair=Get-VeliqReleaseFallback
+          $m='github.com/buzzmean/veliq/services/client-service.'
+          $ld="-X ${m}BuildSequence=$($r.Build) -X ${m}ReleaseVersion=$($r.Version) -X ${m}releaseControlPlaneFallbackPrimary=$($pair.Primary) -X ${m}releaseControlPlaneFallbackAddr=$($pair.Address)"
+          & ./tools/windows/service-version-resource.ps1 -Repository $PWD
+          $env:GOOS='windows'; $env:GOARCH='amd64'; $env:CGO_ENABLED='0'
+          New-Item -ItemType Directory -Force bin/windows-e2e | Out-Null
+          go build -trimpath -ldflags $ld -o bin/windows-e2e/veliq-service.exe ./services/client-service/cmd/service
+          & ./tools/windows/build-desktop.ps1
+          Assert-VeliqEmbeddedVersion bin/windows-e2e/veliq-service.exe $r.Version | Out-Null
+          Assert-VeliqEmbeddedVersion bin/release/VELIQ.exe $r.Version | Out-Null
+          go test -count=1 -v -timeout 120s ./services/client-service -run '^(TestBrowserAutoRepairRejectsStaleNonAutoMode|TestActivationBrowserPolicyRequiresCaptureRelayAndBothCONNECTChecks|TestActivationBrowserAutomaticOffAndProfileDIRECTDoNotReapplyPAC)$'
+          dotnet test tests/desktop/Veliq.Client.Tests.csproj -c Release --filter 'FullyQualifiedName~BrowserSilentActivationTests' --logger 'console;verbosity=normal'
+          & ./tools/windows/fetch-windivert.ps1
+      - name: Install official signed Inno compiler on disposable runner
+        run: |
+          $ErrorActionPreference='Stop'
+          $ProgressPreference='SilentlyContinue'
+          $tool=Join-Path $env:RUNNER_TEMP 'innosetup-6.4.3.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_4_3/innosetup-6.4.3.exe' -OutFile $tool
+          $signature=Get-AuthenticodeSignature -LiteralPath $tool
+          if($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Jordan Russell|O=Pyrsys B\.V\.') { throw 'INNO_INSTALLER_SIGNATURE_INVALID' }
+          $homePath=Join-Path $env:RUNNER_TEMP 'veliq-inno-6.4.3'
+          $process=Start-Process -FilePath $tool -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="'+$homePath+'"')) -WindowStyle Hidden -PassThru -Wait
+          if($process.ExitCode -ne 0){throw 'INNO_INSTALL_FAILED'}
+          $compiler=Join-Path $homePath 'ISCC.exe'
+          if(!(Test-Path -LiteralPath $compiler)){throw 'INNO_COMPILER_MISSING'}
+          "INNO_COMPILER=$compiler" | Out-File -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Exercise install and transactional rollback on loopback-only fixture
+        working-directory: candidate
+        env:
+          VELIQ_BETA_INSTALL_SMOKE: '1'
+          VELIQ_TEST_UNINSTALL_SLOT: '001'
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          $trust=New-Item -ItemType Directory -Path bin/fixture-trust
+          $rsa=[Security.Cryptography.RSACryptoServiceProvider]::new(2048)
+          $rsa.PersistKeyInCsp=$false
+          $request=[Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=VELIQ disposable beta installer CA',$rsa,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pkcs1)
+          $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($true,$false,0,$true))
+          $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new([Security.Cryptography.X509Certificates.X509KeyUsageFlags]::KeyCertSign,$true))
+          $cert=$request.CreateSelfSigned([DateTimeOffset]::UtcNow.AddMinutes(-5),[DateTimeOffset]::UtcNow.AddDays(2))
+          try {
+            $pem='-----BEGIN CERTIFICATE-----'+[Environment]::NewLine+[Convert]::ToBase64String($cert.RawData)+[Environment]::NewLine+'-----END CERTIFICATE-----'+[Environment]::NewLine
+            [IO.File]::WriteAllText((Join-Path $trust 'ca.pem'),$pem,[Text.UTF8Encoding]::new($false))
+          } finally { $cert.Dispose();$rsa.Dispose() }
+          & ./installer/build.ps1 -PublicTrustDirectory $trust.FullName -ControlPlaneUrl https://127.0.0.1:1 -ProbeTarget 127.0.0.1:1 -TCPProbeTarget 127.0.0.1:1 -Compiler $env:INNO_COMPILER -Output (Join-Path $PWD 'bin/fixture-setup')
+          & ./tests/windows-tools/beta-installer-smoke.ps1 -SetupExecutable bin/fixture-setup/output/VELIQ-Setup.exe -PackageDirectory bin/fixture-setup/payload -ExpectedCommit (git rev-parse HEAD)
+      - name: Package pilot using exactly the published 889 trust and endpoints
+        working-directory: candidate
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$true
+          $inputs=Join-Path $env:GITHUB_WORKSPACE 'verified-889-public'
+          $meta=Get-Content -LiteralPath (Join-Path $inputs 'release-config.json') -Raw | ConvertFrom-Json
+          $provenance=Get-Content -LiteralPath (Join-Path $inputs 'provenance.json') -Raw | ConvertFrom-Json
+          if($provenance.source_release -cne 'v0.3.889' -or $provenance.setup_sha256 -cne 'e6851f014f128aee22a132cfdb71070ae0b6ce21efbf4bead1090a3facb9e2d4' -or $meta.fixture -ne $false -or $meta.ca_der_sha256 -cne $provenance.ca_der_sha256){throw 'PUBLISHED_TRUST_MISMATCH'}
+          $trust=New-Item -ItemType Directory -Path bin/pilot-trust
+          Copy-Item -LiteralPath (Join-Path $inputs 'ca.pem') -Destination (Join-Path $trust 'ca.pem')
+          & ./installer/build.ps1 -PublicTrustDirectory $trust.FullName -ControlPlaneUrl ([string]$meta.control_plane_url) -ProbeTarget ([string]$meta.probe_target) -TCPProbeTarget ([string]$meta.tcp_probe_target) -Compiler $env:INNO_COMPILER -Output (Join-Path $PWD 'bin/pilot-setup')
+          $out='bin/pilot-setup/output'
+          @('TEST ONLY - NOT A RELEASE - DO NOT INSTALL WITHOUT APPROVAL', 'Base: c35b08e329dd238ecfb5fb3f91b8bb52b3d64cae', 'Patch blob: b16e6ff462ce88919fa272122736349e1b5bf4f2', ('Candidate: '+(git rev-parse HEAD)), 'Loopback fixture installation and rollback tested on the disposable runner. No live PC tested.') | Set-Content (Join-Path $out 'TEST-ONLY.txt')
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VELIQ-889-browser-Setup-PILOT-ONLY
+          path: candidate/bin/pilot-setup/output/
+          retention-days: 2
+          if-no-files-found: error
