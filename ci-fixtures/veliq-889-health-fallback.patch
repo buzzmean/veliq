@@ -1,0 +1,294 @@
+diff --git a/apps/desktop-core/BrowserRouting.cs b/apps/desktop-core/BrowserRouting.cs
+index 1663a1c..f8904cb 100644
+--- a/apps/desktop-core/BrowserRouting.cs
++++ b/apps/desktop-core/BrowserRouting.cs
+@@ -3,7 +3,7 @@ namespace Veliq.Desktop;
+ public sealed class ChromeActivationException(string message, string phase = "chrome.activation", string code = "CHROME_ACTIVATION_FAILED") : Exception(message) {
+  public string Phase {get;}=phase; public string Code {get;}=code;
+ }
+-public sealed class BrowserRecoverySettings {public string CheckTarget {get;set;}="";public string CheckToken {get;set;}="";public string GuardFile {get;set;}="";public string Primary {get;set;}="";public string Executable {get;set;}="";public string ProfileId {get;set;}="";public string[] ProtectedDomains {get;set;}=[];public bool Strict {get;set;}}
++public sealed class BrowserRecoverySettings {public string CheckTarget {get;set;}="";public string CheckToken {get;set;}="";public string CheckFallbackAddr {get;set;}="";public string GuardFile {get;set;}="";public string Primary {get;set;}="";public string Executable {get;set;}="";public string ProfileId {get;set;}="";public string[] ProtectedDomains {get;set;}=[];public bool Strict {get;set;}}
+ public sealed class BrowserLaunch {public string RecoveryProgram {get;set;}="";public BrowserRecoverySettings RecoverySettings {get;set;}=new();public IEnumerable<string> UserArguments()=>Arguments.Where(p=>!p.StartsWith("--proxy-",StringComparison.Ordinal)&&p!="--no-proxy-server");public string[] RecoveryArguments {get;set;}=[]; public string HealthUrl {get;set;}=""; public string[] Arguments {get;set;}=[]; public string Address {get;set;}=""; public string Scope {get;set;}=""; }
+ public sealed class BrowserTransportSnapshot {public BrowserSilentActivation SilentActivation {get;set;}=new(); public bool PolicyReady {get;set;} public string ReadinessState {get;set;}="";public string LastError {get;set;}="";public string RecoveryAddress {get;set;}="";public string[] ReadyProfiles {get;set;}=[];public Dictionary<string,ulong> Failures {get;set;}=[];public bool Listening {get;set;}public bool Truncated {get;set;}public ulong Lost {get;set;}BrowserConnection[] records=[];public BrowserConnection[] Records {get=>records;set=>records=value??[];}}
+ public sealed class BrowserOwner {public uint Pid {get;set;} public ulong CreationTime {get;set;} public string Exe {get;set;}="";public string ProfileId {get;set;}="";}
+diff --git a/core/browserproxy/connect_check.go b/core/browserproxy/connect_check.go
+index 875dc52..9f0d8f8 100644
+--- a/core/browserproxy/connect_check.go
++++ b/core/browserproxy/connect_check.go
+@@ -11,6 +11,7 @@ import (
+ 	"io"
+ 	"net"
+ 	"net/http"
++	"net/netip"
+ 	"time"
+ )
+ 
+@@ -25,14 +26,14 @@ func (s *Server) transportCheck(c net.Conn, r *http.Request, target string) bool
+ 		writeError(c, 403)
+ 		return true
+ 	}
+-	allowed, secret := s.cfg.TransportCheck()
++	allowed, secret, fallback := s.cfg.TransportCheck()
+ 	if len(secret) != 64 || subtle.ConstantTimeCompare([]byte(token), []byte(secret)) != 1 || r.Method != "CONNECT" || target != allowed || r.Header.Get("Neexitlag-Source") != "" {
+ 		writeError(c, 403)
+ 		return true
+ 	}
+ 	ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+ 	defer cancel()
+-	upstream, err := (&net.Dialer{}).DialContext(ctx, "tcp", allowed)
++	upstream, err := dialTransportCheck(ctx, allowed, fallback)
+ 	if err != nil {
+ 		writeError(c, 502)
+ 		return true
+@@ -53,6 +54,71 @@ func (s *Server) transportCheck(c net.Conn, r *http.Request, target string) bool
+ 	return true
+ }
+ 
++// dialTransportCheck changes only the physical TCP destination of the health
++// tunnel. ProbeConnect still verifies TLS for the original configured origin
++// and requires its HTTPS health response. Do not retry application traffic or
++// choose a new destination based on a client-supplied header.
++func dialTransportCheck(ctx context.Context, primary, fallback string) (net.Conn, error) {
++	dial := (&net.Dialer{}).DialContext
++	alternate, err := netip.ParseAddrPort(fallback)
++	if err != nil || alternate.Port() == 0 || alternate.Addr().Zone() != "" ||
++		alternate.Addr().IsUnspecified() || alternate.Addr().IsMulticast() ||
++		alternate.String() == primary {
++		return dial(ctx, "tcp", primary)
++	}
++	// Give primary the same head start as the ordinary control client. A failed
++	// alternate must not shorten the original primary TCP deadline.
++	raceCtx, cancel := context.WithCancel(ctx)
++	defer cancel()
++	type result struct {
++		conn net.Conn
++		err  error
++	}
++	results := make(chan result)
++	start := func(addr string) {
++		go func() {
++			conn, err := dial(raceCtx, "tcp", addr)
++			select {
++			case results <- result{conn: conn, err: err}:
++			case <-raceCtx.Done():
++				if conn != nil {
++					conn.Close()
++				}
++			}
++		}()
++	}
++	start(primary)
++	timer := time.NewTimer(200 * time.Millisecond)
++	defer timer.Stop()
++	tick := timer.C
++	backupStarted := false
++	for pending := 1; pending > 0; {
++		select {
++		case <-ctx.Done():
++			return nil, ctx.Err()
++		case <-tick:
++			tick = nil
++			backupStarted = true
++			pending++
++			start(alternate.String())
++		case v := <-results:
++			pending--
++			if v.err == nil {
++				return v.conn, nil
++			}
++			if !backupStarted {
++				tick = nil
++				backupStarted = true
++				pending++
++				start(alternate.String())
++			} else if pending == 0 {
++				return nil, v.err
++			}
++		}
++	}
++	return nil, errors.New("CONNECT_CHECK_DIAL_FAILED")
++}
++
+ // ProbeConnect proves a real CONNECT plus certificate-verified TLS/HTTP health
+ // response. A listening port or CONNECT 200 alone is deliberately insufficient.
+ func ProbeConnect(ctx context.Context, proxy, target, token string, tlsConfig *tls.Config) error {
+diff --git a/core/browserproxy/connect_check_test.go b/core/browserproxy/connect_check_test.go
+index 65dd75d..5ebf021 100644
+--- a/core/browserproxy/connect_check_test.go
++++ b/core/browserproxy/connect_check_test.go
+@@ -23,7 +23,7 @@ func TestTransportCheckRealCONNECTTLSHTTPAndFixedTarget(t *testing.T) {
+ 	defer origin.Close()
+ 	target := strings.TrimPrefix(origin.URL, "https://")
+ 	token := strings.Repeat("a", 64)
+-	proxy, err := Listen(context.Background(), Config{TransportCheck: func() (string, string) { return target, token }, Authorize: func(context.Context, netip.AddrPort, netip.AddrPort) (Owner, error) {
++	proxy, err := Listen(context.Background(), Config{TransportCheck: func() (string, string, string) { return target, token, "" }, Authorize: func(context.Context, netip.AddrPort, netip.AddrPort) (Owner, error) {
+ 		return Owner{}, errors.New("ordinary owner rejected")
+ 	}, Plan: func(context.Context, Request) (Plan, error) {
+ 		t.Error("probe reached application planner")
+@@ -51,3 +51,62 @@ func TestTransportCheckRealCONNECTTLSHTTPAndFixedTarget(t *testing.T) {
+ 		t.Fatal("self check fabricated browser evidence")
+ 	}
+ }
++
++func TestTransportCheckTCPFallbackStillRequiresFixedTargetAndVerifiedTLS(t *testing.T) {
++	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.URL.Path != "/healthz" {
++			t.Error("wrong path")
++		}
++		w.Write([]byte("{\"status\":\"ok\"}"))
++	}))
++	defer origin.Close()
++
++	unavailable, err := net.Listen("tcp4", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	target := unavailable.Addr().String()
++	if err := unavailable.Close(); err != nil {
++		t.Fatal(err)
++	}
++	fallback := strings.TrimPrefix(origin.URL, "https://")
++	token := strings.Repeat("a", 64)
++	proxy, err := Listen(context.Background(), Config{
++		TransportCheck: func() (string, string, string) { return target, token, fallback },
++		Authorize: func(context.Context, netip.AddrPort, netip.AddrPort) (Owner, error) {
++			return Owner{}, errors.New("ordinary owner rejected")
++		},
++		Plan: func(context.Context, Request) (Plan, error) {
++			t.Error("probe reached application planner")
++			return Plan{}, errors.New("not allowed")
++		},
++		Open: func(context.Context, Request, Plan) (net.Conn, error) {
++			return nil, errors.New("not allowed")
++		},
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer proxy.Close()
++
++	roots := x509.NewCertPool()
++	roots.AddCert(origin.Certificate())
++	cfg := &tls.Config{RootCAs: roots, ServerName: "example.com", MinVersion: tls.VersionTLS12}
++	if err := ProbeConnect(context.Background(), proxy.Address(), target, token, cfg); err != nil {
++		t.Fatalf("health probe could not reach verified fallback: %v", err)
++	}
++	if err := ProbeConnect(context.Background(), proxy.Address(), fallback, token, cfg); err == nil {
++		t.Fatal("fallback address was accepted as an alternative CONNECT authority")
++	}
++	if err := ProbeConnect(context.Background(), proxy.Address(), target, strings.Repeat("b", 64), cfg); err == nil {
++		t.Fatal("invalid health credential was accepted")
++	}
++	badTLS := cfg.Clone()
++	badTLS.ServerName = "wrong.invalid"
++	if err := ProbeConnect(context.Background(), proxy.Address(), target, token, badTLS); err == nil {
++		t.Fatal("fallback bypassed TLS identity validation")
++	}
++	if len(proxy.Snapshot().Records) != 0 {
++		t.Fatal("self check fabricated browser evidence")
++	}
++}
+diff --git a/core/browserproxy/proxy.go b/core/browserproxy/proxy.go
+index df402c5..9054fb9 100644
+--- a/core/browserproxy/proxy.go
++++ b/core/browserproxy/proxy.go
+@@ -165,7 +165,8 @@ type Config struct {
+ 	ContinuityRole func(string) string
+ 	// OnDiagnostic must be nonblocking. Called outside the record lock.
+ 	OnDiagnostic   func(Record)
+-	TransportCheck func() (target, token string)
++	// Target, capability and optional fixed TCP alternate are one snapshot.
++	TransportCheck func() (target, token, fallback string)
+ 
+ 	// Production enables this: TLS early/application data must never be replayed.
+ 	RequireClientHelloReplay bool
+diff --git a/core/browserproxy/recovery.go b/core/browserproxy/recovery.go
+index cd92340..e05e9e0 100644
+--- a/core/browserproxy/recovery.go
++++ b/core/browserproxy/recovery.go
+@@ -27,8 +27,9 @@ import (
+ // failed local connect BEFORE any application data permits ordinary DIRECT.
+ // Any primary HTTP rejection is final; established bytes are never replayed.
+ type RecoverySettings struct {
+-	CheckTarget string `json:"check_target,omitempty"`
+-	CheckToken  string `json:"check_token,omitempty"`
++	CheckTarget       string `json:"check_target,omitempty"`
++	CheckToken        string `json:"check_token,omitempty"`
++	CheckFallbackAddr string `json:"check_fallback_addr,omitempty"`
+ 
+ 	GuardFile  string   `json:"guard_file"`
+ 	Primary    string   `json:"primary"`
+@@ -55,13 +56,13 @@ func ListenRecovery(ctx context.Context, address string, authorize func(context.
+ 		return nil, err
+ 	}
+ 	r := &Recovery{direct: direct, token: hex.EncodeToString(nonce)}
+-	cfg := Config{Address: address, TransportCheck: func() (string, string) {
++	cfg := Config{Address: address, TransportCheck: func() (string, string, string) {
+ 		r.mu.RLock()
+ 		defer r.mu.RUnlock()
+ 		if r.settings == nil {
+-			return "", ""
++			return "", "", ""
+ 		}
+-		return r.settings.CheckTarget, r.settings.CheckToken
++		return r.settings.CheckTarget, r.settings.CheckToken, r.settings.CheckFallbackAddr
+ 	}, MetadataToken: r.token, AuthorizeMetadata: func(ctx context.Context, source, local netip.AddrPort) error {
+ 		r.mu.RLock()
+ 		auth := r.metadataOwner
+diff --git a/services/client-service/browser_policy_readiness.go b/services/client-service/browser_policy_readiness.go
+index cb85785..4f76e29 100644
+--- a/services/client-service/browser_policy_readiness.go
++++ b/services/client-service/browser_policy_readiness.go
+@@ -33,6 +33,7 @@ type browserPolicyReadiness struct {
+ 	lastEndpoints    [2]string
+ 	mu               sync.Mutex
+ 	target, token    string
++	fallbackAddr    string
+ 	tls              *tls.Config
+ 	checked          time.Time
+ 	result           string
+@@ -71,13 +72,14 @@ func (c *Controller) configureBrowserTransportCheck(m Manifest) {
+ 	}
+ 	p.target = net.JoinHostPort(u.Hostname(), port)
+ 	p.token = hex.EncodeToString(nonce)
++	p.fallbackAddr = effectiveControlPlaneFallback(m)
+ 	p.tls = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13, ServerName: u.Hostname()}
+ }
+-func (c *Controller) transportCheckSettings() (string, string) {
++func (c *Controller) transportCheckSettings() (string, string, string) {
+ 	p := &c.browser.readiness
+ 	p.mu.Lock()
+ 	defer p.mu.Unlock()
+-	return p.target, p.token
++	return p.target, p.token, p.fallbackAddr
+ }
+ func (c *Controller) relayConnected() bool {
+ 	p := &c.browser.readiness
+diff --git a/services/client-service/browser_transport.go b/services/client-service/browser_transport.go
+index 79207b7..bc77efc 100644
+--- a/services/client-service/browser_transport.go
++++ b/services/client-service/browser_transport.go
+@@ -862,7 +862,8 @@ func (c *Controller) handleBrowser(method string, raw json.RawMessage) (result a
+ 		}
+ 	}
+ 	program, _ := os.Executable()
+-	return map[string]any{"recovery_program": program, "recovery_settings": browserproxy.RecoverySettings{CheckTarget: c.browser.readiness.target, CheckToken: c.browser.readiness.token, GuardFile: c.browserGuardFile(), Primary: c.browser.server.Address(), Domains: extra, Strict: strict, Profile: q.Profile}, "health_url": healthURL, "arguments": args, "recovery_arguments": recovery, "address": c.browser.server.Address(), "scope": "Chrome launch only; system proxy unchanged", "http3": "HTTP CONNECT uses TCP; QUIC relay transport unchanged", "verification": "origin probe only; authenticated browser page result is not observed"}, nil
++	checkTarget, checkToken, checkFallback := c.transportCheckSettings()
++	return map[string]any{"recovery_program": program, "recovery_settings": browserproxy.RecoverySettings{CheckTarget: checkTarget, CheckToken: checkToken, CheckFallbackAddr: checkFallback, GuardFile: c.browserGuardFile(), Primary: c.browser.server.Address(), Domains: extra, Strict: strict, Profile: q.Profile}, "health_url": healthURL, "arguments": args, "recovery_arguments": recovery, "address": c.browser.server.Address(), "scope": "Chrome launch only; system proxy unchanged", "http3": "HTTP CONNECT uses TCP; QUIC relay transport unchanged", "verification": "origin probe only; authenticated browser page result is not observed"}, nil
+ }
+ 
+ func (c *Controller) saveBrowserAddress() error {
+diff --git a/services/client-service/edge_transport.go b/services/client-service/edge_transport.go
+index 0a8deb1..7d02dff 100644
+--- a/services/client-service/edge_transport.go
++++ b/services/client-service/edge_transport.go
+@@ -482,7 +482,8 @@ func (c *Controller) handleEdge(method string, raw json.RawMessage) (result any,
+ 			return nil, err
+ 		}
+ 		program, _ := os.Executable()
+-		return map[string]any{"arguments": args, "recovery_arguments": args, "address": e.server.Address(), "health_url": health, "recovery_program": program, "recovery_settings": browserproxy.RecoverySettings{CheckTarget: c.browser.readiness.target, CheckToken: c.browser.readiness.token, GuardFile: c.browserGuardFile(), Primary: e.server.Address(), Profile: p.ID, Domains: domains, Strict: strict}, "scope": "Edge only; Chrome and Windows proxy unchanged"}, nil
++		checkTarget, checkToken, checkFallback := c.transportCheckSettings()
++		return map[string]any{"arguments": args, "recovery_arguments": args, "address": e.server.Address(), "health_url": health, "recovery_program": program, "recovery_settings": browserproxy.RecoverySettings{CheckTarget: checkTarget, CheckToken: checkToken, CheckFallbackAddr: checkFallback, GuardFile: c.browserGuardFile(), Primary: e.server.Address(), Profile: p.ID, Domains: domains, Strict: strict}, "scope": "Edge only; Chrome and Windows proxy unchanged"}, nil
+ 	case "edge.policy":
+ 		pac := e.saved.ExpectedPAC
+ 		switch q.Operation {
