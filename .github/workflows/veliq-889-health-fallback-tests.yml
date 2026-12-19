@@ -1,0 +1,50 @@
+name: VELIQ 889 browser health fallback tests
+on:
+  push:
+    branches: ['ci/browser-health-fallback-889-tests-20261219']
+permissions:
+  contents: read
+jobs:
+  verify-windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.0'
+          cache: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Apply exact patch to clean v0.3.889
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $patch = Join-Path (Get-Location) 'ci-fixtures/veliq-889-health-fallback.patch'
+          if ((git hash-object --no-filters $patch) -ne 'e05fd38faf0f51f538e34d85fee75e8a37874e7b') { throw 'Patch digest mismatch' }
+          git init candidate
+          git -C candidate config core.autocrlf false
+          git -C candidate fetch --depth 1 https://github.com/buzzmean/veliq.git c35b08e329dd238ecfb5fb3f91b8bb52b3d64cae
+          git -C candidate checkout --detach FETCH_HEAD
+          if ((git -C candidate rev-parse HEAD) -ne 'c35b08e329dd238ecfb5fb3f91b8bb52b3d64cae') { throw 'Unexpected base' }
+          git -C candidate apply --check $patch
+          git -C candidate apply $patch
+          git -C candidate diff --check
+      - name: Go browser transport and policy regressions
+        working-directory: candidate
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          go test -count=1 -v -timeout 120s ./core/browserproxy -run '^TestTransportCheck'
+          go test -count=1 -v -timeout 120s ./services/client-service -run '^(TestReleaseControlPlaneFallbackSelection|TestActivationBrowserPolicyRequiresCaptureRelayAndBothCONNECTChecks|TestActivationBrowserAutomaticOffAndProfileDIRECTDoNotReapplyPAC)$'
+          go build -trimpath -o "$env:RUNNER_TEMP/veliq-service-test.exe" ./services/client-service/cmd/service
+      - name: Desktop policy regression tests
+        working-directory: candidate
+        run: dotnet test tests/desktop/Veliq.Client.Tests.csproj -c Release --filter FullyQualifiedName~BrowserSilentActivationTests
+      - name: Compile desktop without publishing
+        working-directory: candidate
+        run: dotnet build apps/desktop/Veliq.Desktop.csproj -c Release
