@@ -139,6 +139,34 @@ jobs:
             }
           )}
           [IO.File]::WriteAllText((Join-Path $kit 'candidate.json'),($manifest | ConvertTo-Json -Depth 6),[Text.UTF8Encoding]::new($false))
+          $smoke=Join-Path $PWD 'tests/windows-tools/beta-installer-smoke.ps1'
+          $text=[IO.File]::ReadAllText($smoke)
+          $marker=" "+'$account'+"=Invoke-ServiceIPCOnce 'account.status'"
+          if([regex]::Matches($text,[regex]::Escape($marker)).Count -ne 1){throw 'ACCOUNT_FIXTURE_ANCHOR_MISMATCH'}
+          $text=$text.Replace($marker,(@'
+           $guard=Invoke-ServiceIPCOnce 'lifecycle.status'
+           if($guard.state -cnotin @('AWAITING_ENABLE','OFF')){throw 'ACCOUNT_IMAGE_UNEXPECTED_AUTOSTART'}
+           $blocked=$false
+           try { $null=Invoke-ServiceIPCOnce 'account.status' } catch {
+            if($_.Exception.Message -cne 'ROUTING_STOPPED_BY_USER'){throw}
+            $blocked=$true
+           }
+           if(!$blocked){throw 'ACCOUNT_IMAGE_ROUTING_STOP_GUARD_MISSING'}
+           # This runner owns a disposable loopback installation. Simulate the app's
+           # explicit Enable action; do not change defaults or edit persistent state.
+           $deadline=[DateTime]::UtcNow.AddSeconds(35)
+           $null=Invoke-ServiceIPCOnce 'lifecycle.resume' @{operation=$guard.operation} -Deadline $deadline
+           do {
+            $live=Invoke-ServiceIPCOnce 'lifecycle.status' -Deadline $deadline
+            if($live.state -ceq 'RUNNING'){break}
+            if($live.state -cne 'STARTING'){throw ('ACCOUNT_IMAGE_RESUME_STATE_'+$live.state)}
+            Start-Sleep -Milliseconds 250
+           } while([DateTime]::UtcNow -lt $deadline)
+           if($live.state -cne 'RUNNING'){throw 'ACCOUNT_IMAGE_RESUME_TIMEOUT'}
+           $account=Invoke-ServiceIPCOnce 'account.status'
+           Write-Output 'BETA_ACCOUNT_IMAGE_EXPLICIT_ENABLE_PASS no autostart; protected IPC only after explicit resume'
+          '@))
+          [IO.File]::WriteAllText($smoke,$text,[Text.UTF8Encoding]::new($false))
           & ./tests/windows-tools/beta-installer-smoke.ps1 -SetupExecutable bin/fixture-setup/output/VELIQ-Setup.exe -PackageDirectory bin/fixture-setup/payload -ExpectedCommit (git rev-parse HEAD)
       - name: Package pilot using exactly the published 889 trust and endpoints
         working-directory: candidate
