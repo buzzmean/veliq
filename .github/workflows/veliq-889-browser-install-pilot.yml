@@ -158,11 +158,11 @@ jobs:
            $null=Invoke-ServiceIPCOnce 'lifecycle.resume' @{operation=$guard.operation} -Deadline $deadline
            do {
             $live=Invoke-ServiceIPCOnce 'lifecycle.status' -Deadline $deadline
-            if($live.state -ceq 'RUNNING'){break}
+            if($live.state -ceq 'ENABLED'){break}
             if($live.state -cne 'STARTING'){throw ('ACCOUNT_IMAGE_RESUME_STATE_'+$live.state)}
             Start-Sleep -Milliseconds 250
            } while([DateTime]::UtcNow -lt $deadline)
-           if($live.state -cne 'RUNNING'){throw 'ACCOUNT_IMAGE_RESUME_TIMEOUT'}
+           if($live.state -cne 'ENABLED'){throw 'ACCOUNT_IMAGE_RESUME_TIMEOUT'}
            $account=Invoke-ServiceIPCOnce 'account.status'
            Write-Output 'BETA_ACCOUNT_IMAGE_EXPLICIT_ENABLE_PASS no autostart; protected IPC only after explicit resume'
           '@))
