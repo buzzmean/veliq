@@ -126,6 +126,19 @@ jobs:
             [IO.File]::WriteAllText((Join-Path $trust 'ca.pem'),$pem,[Text.UTF8Encoding]::new($false))
           } finally { $cert.Dispose();$rsa.Dispose() }
           & ./installer/build.ps1 -PublicTrustDirectory $trust.FullName -ControlPlaneUrl https://127.0.0.1:1 -ProbeTarget 127.0.0.1:1 -TCPProbeTarget 127.0.0.1:1 -Compiler $env:INNO_COMPILER -Output (Join-Path $PWD 'bin/fixture-setup')
+          $kit=New-Item -ItemType Directory -Force bin/beta-kit
+          Copy-Item -LiteralPath docs/BETA_RESULTS.template.json -Destination (Join-Path $kit 'BETA_RESULTS.template.json')
+          $fixtureFiles=[ordered]@{
+            'veliq-service.exe'='bin/windows-e2e/veliq-service.exe'
+            'VELIQ.exe'='bin/release/VELIQ.exe'
+            'BETA_RESULTS.template.json'='bin/beta-kit/BETA_RESULTS.template.json'
+          }
+          $manifest=[ordered]@{source_commit=(git rev-parse HEAD);files=@(
+            foreach($entry in $fixtureFiles.GetEnumerator()){
+              @{path=$entry.Key;sha256=(Get-FileHash -LiteralPath $entry.Value -Algorithm SHA256).Hash.ToLowerInvariant()}
+            }
+          )}
+          [IO.File]::WriteAllText((Join-Path $kit 'candidate.json'),($manifest | ConvertTo-Json -Depth 6),[Text.UTF8Encoding]::new($false))
           & ./tests/windows-tools/beta-installer-smoke.ps1 -SetupExecutable bin/fixture-setup/output/VELIQ-Setup.exe -PackageDirectory bin/fixture-setup/payload -ExpectedCommit (git rev-parse HEAD)
       - name: Package pilot using exactly the published 889 trust and endpoints
         working-directory: candidate
